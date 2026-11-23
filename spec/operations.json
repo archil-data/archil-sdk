@@ -21,6 +21,7 @@
     "getExec": { "method": "GET", "path": "/api/exec/{execId}", "retry": "transient", "waitsForCommand": true, "response": "ApiResponse_ExecStatus" },
     "getImage": { "method": "GET", "path": "/api/images/{image_id}", "retry": "transient", "response": "ApiResponse_Image" },
     "createImage": { "method": "POST", "path": "/api/images", "retry": "transient", "request": "CreateImageRequest", "response": "ApiResponse_Image" },
+    "createImageContext": { "method": "POST", "path": "/api/images/contexts", "retry": "transient", "request": "ImageContextRequest", "response": "ApiResponse_ImageContextUpload" },
     "listSandboxes": { "method": "GET", "path": "/api/sandboxes", "retry": "transient", "response": "ApiResponse_SandboxList" },
     "getSandbox": { "method": "GET", "path": "/api/sandboxes/{sid}", "retry": "transient", "response": "ApiResponse_Sandbox" },
     "createSandbox": { "method": "POST", "path": "/api/sandboxes", "retry": "connect", "waitForCapacity": true, "request": "CreateSandboxRequest", "response": "ApiResponse_Sandbox" },

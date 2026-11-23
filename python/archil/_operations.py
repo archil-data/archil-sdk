@@ -96,6 +96,10 @@ async def create_image(transport: _Transport, *, body: schemas.CreateImageReques
     return cast("schemas.ApiResponseImage", await transport.call_operation("POST", "/api/images", retry="transient", wait_for_capacity=False if wait_for_capacity is None else wait_for_capacity, params=params, json=body, headers=headers))
 
 
+async def create_image_context(transport: _Transport, *, body: schemas.ImageContextRequest, params: Optional[dict[str, Any]] = None, headers: Optional[dict[str, str]] = None, wait_for_capacity: Optional[bool] = None) -> schemas.ApiResponseImageContextUpload:
+    return cast("schemas.ApiResponseImageContextUpload", await transport.call_operation("POST", "/api/images/contexts", retry="transient", wait_for_capacity=False if wait_for_capacity is None else wait_for_capacity, params=params, json=body, headers=headers))
+
+
 async def list_sandboxes(transport: _Transport, *, params: Optional[dict[str, Any]] = None, headers: Optional[dict[str, str]] = None, wait_for_capacity: Optional[bool] = None) -> schemas.ApiResponseSandboxList:
     return cast("schemas.ApiResponseSandboxList", await transport.call_operation("GET", "/api/sandboxes", retry="transient", wait_for_capacity=False if wait_for_capacity is None else wait_for_capacity, params=params, json=None, headers=headers))
 

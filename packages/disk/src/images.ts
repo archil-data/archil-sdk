@@ -1,16 +1,18 @@
 import type { components } from "@archildata/api-types";
+import { packContext } from "./build-context.js";
 import type { ApiClient } from "./client.js";
 import { ArchilError, ImageBuildError } from "./errors.js";
 import * as ops from "./generated/operations.js";
 
 type ImageWire = components["schemas"]["Image"];
+type CreateImageWire = components["schemas"]["CreateImageRequest"];
 
 export type ImageStatus = components["schemas"]["ImageState"];
 
 /**
  * Why a build failed. `invalid_source`: the registry reported the image missing
- * or denied access, so retrying won't help. `interrupted`: the build did not
- * finish; requesting it again starts a new build.
+ * or denied access, or the Dockerfile build failed, so retrying won't help.
+ * `interrupted`: the build did not finish; requesting it again starts a new build.
  */
 export type ImageFailureReason = NonNullable<ImageWire["failure_reason"]>;
 
@@ -30,6 +32,8 @@ export interface Image {
   canonicalSource?: string;
   /** Present only when `status` is `failed`. */
   failureReason?: ImageFailureReason;
+  /** The end of a failed Dockerfile build's output. */
+  buildLog?: string;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -38,10 +42,17 @@ export interface Image {
 export type RegistryAuth = components["schemas"]["RegistryAuth"];
 
 export interface BuildImageRequest {
-  /** OCI image reference, such as `node:24-bookworm` or `ghcr.io/owner/app@sha256:<digest>`. */
-  source: string;
+  /** OCI image reference, such as `node:24-bookworm` or `ghcr.io/owner/app@sha256:<digest>`. Set this or `dockerfile`. */
+  source?: string;
   /** Required for private images on every build request; without it `source` names the public image. */
   registryAuth?: RegistryAuth;
+  /** The text of a Dockerfile to build. Set this or `source`. */
+  dockerfile?: string;
+  /**
+   * Local directory that the Dockerfile's `COPY` and `ADD` read from. It is packed without the
+   * paths its `.dockerignore` excludes and uploaded unless the same files were uploaded before.
+   */
+  context?: string;
   /**
    * Size the build prepares sandboxes to start at from a snapshot; each size of a source is its own image.
    * Defaults to 1 vCPU and 2048 MiB. A sandbox created from the image at another size boots cold.
@@ -70,6 +81,7 @@ function imageFromWire(data: ImageWire): Image {
     digest: data.digest,
     canonicalSource: data.canonical_source,
     failureReason: data.failure_reason,
+    buildLog: data.build_log,
     vcpuCount: data.vcpu_count,
     memSizeMiB: data.mem_size_mib,
     createdAt: new Date(data.created_at),
@@ -92,17 +104,35 @@ export class Images {
   }
 
   /**
-   * Build a sandbox image from an OCI reference and wait until it is ready.
-   * Returns at once when the image is already built from a digest reference
-   * and joins a build that is already running. A tag is rebuilt on each call
-   * in case it moved, so call this once and reuse `imageId`. Interrupted
+   * Build a sandbox image from an OCI reference (`source`) or from the text of a
+   * Dockerfile (`dockerfile`), and wait until it is ready. Returns at once when the
+   * image is already built from a digest reference or the same Dockerfile and
+   * context, and joins a build that is already running. A tag is rebuilt on each
+   * call in case it moved, so call this once and reuse `imageId`. Interrupted
    * builds are requested again up to three times; other failures throw
-   * {@link ImageBuildError}.
+   * {@link ImageBuildError}, whose message ends with a failed Dockerfile build's output.
    */
   async build(request: BuildImageRequest, options: BuildImageOptions = {}): Promise<Image> {
+    if ((request.source === undefined) === (request.dockerfile === undefined)) {
+      throw new TypeError("Pass either source or dockerfile");
+    }
+    if (request.context !== undefined && request.dockerfile === undefined) {
+      throw new TypeError("context applies only to a dockerfile build");
+    }
+    if (request.registryAuth !== undefined && request.source === undefined) {
+      throw new TypeError("registryAuth applies only to a source build");
+    }
+    const target = request.dockerfile === undefined
+      ? { source: request.source, registry_auth: request.registryAuth }
+      : {
+        dockerfile: request.dockerfile,
+        context: request.context === undefined ? undefined : await this._uploadContext(request.context),
+      };
+    // Generated types require defaulted fields; omission lets the server choose them.
+    const body = { ...target, vcpu_count: request.vcpuCount, mem_size_mib: request.memSizeMiB } as CreateImageWire;
     const timeoutSeconds = options.timeoutSeconds ?? DEFAULT_BUILD_TIMEOUT_SECONDS;
     const deadline = Date.now() + timeoutSeconds * 1000;
-    let image = await this._request(request);
+    let image = await this._request(body);
     let lastRequest = Date.now();
     let retries = 0;
     let pollMs = FIRST_POLL_MS;
@@ -113,7 +143,7 @@ export class Images {
           throw new ImageBuildError(image);
         }
         retries++;
-        image = await this._request(request);
+        image = await this._request(body);
         lastRequest = Date.now();
         continue;
       }
@@ -129,21 +159,36 @@ export class Images {
       image = await this.get(image.imageId);
       // Requesting a still-building image again joins a healthy build and restarts one whose runtime host is gone.
       if (image.status === "building" && Date.now() - lastRequest >= REQUEST_AGAIN_MS) {
-        image = await this._request(request);
+        image = await this._request(body);
         lastRequest = Date.now();
       }
     }
   }
 
-  private async _request(request: BuildImageRequest): Promise<Image> {
-    const { data } = await ops.createImage(this._client, {
-      body: {
-        source: request.source,
-        registry_auth: request.registryAuth,
-        vcpu_count: request.vcpuCount,
-        mem_size_mib: request.memSizeMiB,
-      },
-    });
+  private async _request(body: CreateImageWire): Promise<Image> {
+    const { data } = await ops.createImage(this._client, { body });
     return imageFromWire(data);
+  }
+
+  /** Packs and uploads `directory` unless the control plane holds the same archive; returns its `sha256:` digest. */
+  private async _uploadContext(directory: string): Promise<string> {
+    const { data, sha256 } = await packContext(directory);
+    const { data: upload } = await ops.createImageContext(this._client, { body: { sha256, size_bytes: data.length } });
+    if (!upload.present) {
+      // The URL carries its own signature, so the API key is not sent with it.
+      const response = await fetch(upload.upload_url!, {
+        method: "PUT",
+        headers: upload.upload_headers as Record<string, string> | undefined,
+        body: new Uint8Array(data.buffer as ArrayBuffer, data.byteOffset, data.byteLength),
+      });
+      if (!response.ok) {
+        throw new ArchilError(
+          `Build context upload failed with HTTP ${response.status}: ${(await response.text()).slice(0, 200)}`,
+          response.status,
+          "CONTEXT_UPLOAD_FAILED",
+        );
+      }
+    }
+    return `sha256:${sha256}`;
   }
 }
