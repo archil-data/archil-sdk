@@ -1027,8 +1027,9 @@ def exec_vm_body(
     vcpu_count: Optional[int],
     mem_size_mib: Optional[int],
     network: Optional[SandboxNetwork],
+    timeout_seconds: Optional[int],
 ) -> dict:
-    """The exec request fields that choose the VM's image, size, and network."""
+    """The exec request fields that choose the VM's image, size, network, and time limit."""
     return _drop_none(
         {
             "baseImage": base_image,
@@ -1036,5 +1037,6 @@ def exec_vm_body(
             "vcpuCount": vcpu_count,
             "memSizeMib": mem_size_mib,
             "network": network.to_json() if network is not None else None,
+            "timeoutSeconds": timeout_seconds,
         }
     )

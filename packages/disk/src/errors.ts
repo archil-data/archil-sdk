@@ -50,6 +50,17 @@ export class ImageBuildError extends ArchilError {
   }
 }
 
+/** An exec that outlived its request ended without an exit code: it timed out, was cancelled, or couldn't run. */
+export class ExecFailedError extends ArchilError {
+  constructor(
+    readonly execId: string,
+    readonly reason: string,
+  ) {
+    super(`Exec ${execId} failed: ${reason}`, 500, "EXEC_FAILED");
+    this.name = "ExecFailedError";
+  }
+}
+
 export class SandboxFileTransferError extends ArchilError {
   readonly operation: "upload" | "download";
   readonly path: string;

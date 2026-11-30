@@ -3,7 +3,7 @@ import uuid
 import httpx
 import pytest
 
-from archil import ArchilApiError, AwsStsUser, Branch, Delegation, ExecMountSpec, S3User, TokenUser
+from archil import ArchilApiError, AwsStsUser, Branch, Delegation, ExecFailedError, ExecMountSpec, S3User, TokenUser
 from conftest import error_envelope, ok_envelope
 
 DISK_JSON = {
@@ -478,3 +478,47 @@ def test_get_branch_not_found(archil, router):
         d.get_branch("missing")
 
     assert exc.value.status == 404
+
+
+def test_exec_waits_for_a_handed_off_command(archil, router):
+    d = _disk(archil, router)
+    statuses = iter(
+        [
+            {"execId": "exec-1", "status": "running"},
+            {
+                "execId": "exec-1",
+                "status": "completed",
+                "exitCode": 3,
+                "stdout": "out",
+                "stderr": "err",
+                "executeMs": 7,
+            },
+        ]
+    )
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.method == "POST":
+            return httpx.Response(202, json={"success": True, "data": {"execId": "exec-1", "status": "running"}})
+        return ok_envelope(next(statuses))
+
+    router.set(handler)
+    res = d.exec("make", timeout_seconds=3600)
+
+    assert (res.exit_code, res.stdout, res.stderr, res.timing.execute_ms) == (3, "out", "err", 7)
+    assert res.timing.total_ms >= res.timing.queue_ms
+    post, *polls = router.requests[-3:]
+    assert (post.path, post.json) == ("/api/disks/dsk-1/exec", {"command": "make", "timeoutSeconds": 3600})
+    assert [(p.method, p.path, p.query) for p in polls] == [("GET", "/api/exec/exec-1", {"wait": "60"})] * 2
+
+
+def test_exec_raises_when_a_handed_off_command_fails(archil, router):
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.method == "POST":
+            return httpx.Response(202, json={"success": True, "data": {"execId": "exec-2", "status": "running"}})
+        return ok_envelope({"execId": "exec-2", "status": "failed", "error": "stopped by user"})
+
+    router.set(handler)
+    with pytest.raises(ExecFailedError) as raised:
+        archil.exec(disks={}, command="sleep 1000")
+
+    assert (raised.value.exec_id, raised.value.reason) == ("exec-2", "stopped by user")

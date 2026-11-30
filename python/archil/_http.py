@@ -224,12 +224,20 @@ class _Transport:
         headers: Optional[dict[str, str]] = None,
         retry: _RetryMode = "none",
         retry_throttled: bool = False,
+        min_timeout: Optional[float] = None,
     ) -> Any:
         """Send a control-plane request and unwrap the ``{success, data}`` envelope.
         ``retry_throttled`` keeps resending while the control plane reports no
         capacity (or rate-limits), up to the client's ``max_throttle_wait``."""
         body = await self._request_envelope(
-            method, path, params=params, json=json, headers=headers, retry=retry, retry_throttled=retry_throttled
+            method,
+            path,
+            params=params,
+            json=json,
+            headers=headers,
+            retry=retry,
+            retry_throttled=retry_throttled,
+            min_timeout=min_timeout,
         )
         return body.get("data")
 
@@ -269,6 +277,7 @@ class _Transport:
         allow_empty: bool = False,
         retry: _RetryMode = "none",
         retry_throttled: bool = False,
+        min_timeout: Optional[float] = None,
     ) -> dict:
         # Drop None-valued query params so optional args don't serialize as "None".
         clean_params = {k: v for k, v in (params or {}).items() if v is not None} or None
@@ -286,7 +295,9 @@ class _Transport:
                     params=clean_params,
                     json=json,
                     headers=headers,
-                    timeout=self._timeout,
+                    timeout=self._timeout
+                    if self._timeout is None or min_timeout is None
+                    else max(self._timeout, min_timeout),
                 )
             except _CONNECT_ERRORS:
                 if retry == "none" or attempt >= _MAX_RETRIES:

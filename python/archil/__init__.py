@@ -102,7 +102,7 @@ from ._wrapped import (
     Workspace,
 )
 from .agent_tools import AgentToolset
-from .errors import ArchilApiError, ArchilError, ArchilS3Error, ImageBuildError, SandboxFileTransferError, SandboxStartError, SandboxPauseError
+from .errors import ArchilApiError, ArchilError, ArchilS3Error, ExecFailedError, ImageBuildError, SandboxFileTransferError, SandboxStartError, SandboxPauseError
 
 __all__ = [
     "__version__",
@@ -126,6 +126,7 @@ __all__ = [
     "ArchilError",
     "ArchilApiError",
     "ArchilS3Error",
+    "ExecFailedError",
     "ImageBuildError",
     "SandboxStartError",
     "SandboxPauseError",
@@ -350,6 +351,7 @@ def exec(
     vcpu_count: Optional[int] = None,
     mem_size_mib: Optional[int] = None,
     network: Optional[SandboxNetwork] = None,
+    timeout_seconds: Optional[int] = None,
 ) -> ExecResult:
     return _client().exec(
         disks=disks,
@@ -359,6 +361,7 @@ def exec(
         vcpu_count=vcpu_count,
         mem_size_mib=mem_size_mib,
         network=network,
+        timeout_seconds=timeout_seconds,
     )
 
 

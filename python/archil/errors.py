@@ -55,6 +55,15 @@ class ImageBuildError(ArchilError):
         self.latest = image
 
 
+class ExecFailedError(ArchilError):
+    """An exec that outlived its request ended without an exit code: it timed out, was cancelled, or couldn't run."""
+
+    def __init__(self, exec_id: str, reason: str) -> None:
+        super().__init__(f"Exec {exec_id} failed: {reason}", 500, "EXEC_FAILED")
+        self.exec_id = exec_id
+        self.reason = reason
+
+
 class SandboxFileTransferError(ArchilError):
     def __init__(self, operation: str, path: str, detail: str) -> None:
         super().__init__(

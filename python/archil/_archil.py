@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from typing import Optional, Union
 
 from ._disks import _Disks
+from ._exec import run_exec
 from ._http import DEFAULT_MAX_THROTTLE_WAIT, _Transport
 from ._images import _Images
 from ._models import ExecResult, SandboxNetwork, exec_vm_body
@@ -126,6 +127,7 @@ class _Archil:
         vcpu_count: Optional[int] = None,
         mem_size_mib: Optional[int] = None,
         network: Optional[SandboxNetwork] = None,
+        timeout_seconds: Optional[int] = None,
     ) -> ExecResult:
         """Run a command in a container with multiple disks mounted
         simultaneously, each at its own relative path under ``/mnt/archil``.
@@ -139,7 +141,8 @@ class _Archil:
         Without either, the command runs in Archil's exec image.
         ``vcpu_count`` (1-32, default 2) and ``mem_size_mib`` (256-65536,
         default 4096) size the VM. ``network`` sets an egress policy (not
-        available on free plans)."""
+        available on free plans). ``timeout_seconds`` (default 300, at most
+        86400) stops the command after that long."""
         payload: dict[str, object] = {}
         for rel_path, mount in disks.items():
             if isinstance(mount, ExecMountSpec):
@@ -153,22 +156,22 @@ class _Archil:
                 payload[rel_path] = entry
             else:
                 payload[rel_path] = _disk_id(mount)
-        data = await self._transport.request_json(
-            "POST",
+        return await run_exec(
+            self._transport,
             "/api/exec",
-            json={
+            {
                 **exec_vm_body(
                     base_image=base_image,
                     image_id=image_id,
                     vcpu_count=vcpu_count,
                     mem_size_mib=mem_size_mib,
                     network=network,
+                    timeout_seconds=timeout_seconds,
                 ),
                 "disks": payload,
                 "command": command,
             },
         )
-        return ExecResult.from_json(data)
 
     def workspace(self, mounts: dict[str, ExecMount]) -> "_Workspace":
         """Build a :class:`Workspace`: a filesystem spanning several disks at once.

@@ -40,13 +40,15 @@ d = archil.get_disk("dsk-abc123")
 res = d.exec("ls -la /mnt && cat /mnt/config.json")
 print(res.stdout, res.stderr, res.exit_code)
 
-# Choose the image, size, and egress policy of the exec's VM
+# Choose the image, size, egress policy, and time limit of the exec's VM. A command
+# still running after 4.5 minutes is followed until it ends.
 from archil import SandboxEgressPolicy, SandboxNetwork
 d.exec(
     "python3 train.py",
     base_image="python:3.12-slim",
     vcpu_count=4,
     mem_size_mib=8192,
+    timeout_seconds=3600,
     network=SandboxNetwork(egress=SandboxEgressPolicy(default="deny", allow=["pypi.org", "files.pythonhosted.org"])),
 )
 

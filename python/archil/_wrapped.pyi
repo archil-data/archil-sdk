@@ -45,7 +45,7 @@ class Archil:
         ...
 
     class __exec_spec(typing_extensions.Protocol):
-        def __call__(self, /, *, disks: dict[str, object | str | archil._archil.ExecMountSpec], command: str, base_image: str | None = None, image_id: str | None = None, vcpu_count: int | None = None, mem_size_mib: int | None = None, network: archil._models.SandboxNetwork | None = None) -> archil._models.ExecResult:
+        def __call__(self, /, *, disks: dict[str, object | str | archil._archil.ExecMountSpec], command: str, base_image: str | None = None, image_id: str | None = None, vcpu_count: int | None = None, mem_size_mib: int | None = None, network: archil._models.SandboxNetwork | None = None, timeout_seconds: int | None = None) -> archil._models.ExecResult:
             """Run a command in a container with multiple disks mounted
             simultaneously, each at its own relative path under ``/mnt/archil``.
             Blocks until the command completes and returns its stdout, stderr, exit
@@ -58,11 +58,12 @@ class Archil:
             Without either, the command runs in Archil's exec image.
             ``vcpu_count`` (1-32, default 2) and ``mem_size_mib`` (256-65536,
             default 4096) size the VM. ``network`` sets an egress policy (not
-            available on free plans).
+            available on free plans). ``timeout_seconds`` (default 300, at most
+            86400) stops the command after that long.
             """
             ...
 
-        async def aio(self, /, *, disks: dict[str, object | str | archil._archil.ExecMountSpec], command: str, base_image: str | None = None, image_id: str | None = None, vcpu_count: int | None = None, mem_size_mib: int | None = None, network: archil._models.SandboxNetwork | None = None) -> archil._models.ExecResult:
+        async def aio(self, /, *, disks: dict[str, object | str | archil._archil.ExecMountSpec], command: str, base_image: str | None = None, image_id: str | None = None, vcpu_count: int | None = None, mem_size_mib: int | None = None, network: archil._models.SandboxNetwork | None = None, timeout_seconds: int | None = None) -> archil._models.ExecResult:
             """Run a command in a container with multiple disks mounted
             simultaneously, each at its own relative path under ``/mnt/archil``.
             Blocks until the command completes and returns its stdout, stderr, exit
@@ -75,7 +76,8 @@ class Archil:
             Without either, the command runs in Archil's exec image.
             ``vcpu_count`` (1-32, default 2) and ``mem_size_mib`` (256-65536,
             default 4096) size the VM. ``network`` sets an egress policy (not
-            available on free plans).
+            available on free plans). ``timeout_seconds`` (default 300, at most
+            86400) stops the command after that long.
             """
             ...
 
@@ -743,7 +745,7 @@ class Disk:
     wait_until_ready: __wait_until_ready_spec
 
     class __exec_spec(typing_extensions.Protocol):
-        def __call__(self, /, command: str, *, base_image: str | None = None, image_id: str | None = None, vcpu_count: int | None = None, mem_size_mib: int | None = None, network: archil._models.SandboxNetwork | None = None) -> archil._models.ExecResult:
+        def __call__(self, /, command: str, *, base_image: str | None = None, image_id: str | None = None, vcpu_count: int | None = None, mem_size_mib: int | None = None, network: archil._models.SandboxNetwork | None = None, timeout_seconds: int | None = None) -> archil._models.ExecResult:
             """Execute a command in a container with this disk mounted. Blocks until
             the command completes and returns stdout, stderr, and exit code.
 
@@ -754,11 +756,12 @@ class Disk:
             Without either, the command runs in Archil's exec image.
             ``vcpu_count`` (1-32, default 2) and ``mem_size_mib`` (256-65536,
             default 4096) size the VM. ``network`` sets an egress policy (not
-            available on free plans).
+            available on free plans). ``timeout_seconds`` (default 300, at most
+            86400) stops the command after that long.
             """
             ...
 
-        async def aio(self, /, command: str, *, base_image: str | None = None, image_id: str | None = None, vcpu_count: int | None = None, mem_size_mib: int | None = None, network: archil._models.SandboxNetwork | None = None) -> archil._models.ExecResult:
+        async def aio(self, /, command: str, *, base_image: str | None = None, image_id: str | None = None, vcpu_count: int | None = None, mem_size_mib: int | None = None, network: archil._models.SandboxNetwork | None = None, timeout_seconds: int | None = None) -> archil._models.ExecResult:
             """Execute a command in a container with this disk mounted. Blocks until
             the command completes and returns stdout, stderr, and exit code.
 
@@ -769,7 +772,8 @@ class Disk:
             Without either, the command runs in Archil's exec image.
             ``vcpu_count`` (1-32, default 2) and ``mem_size_mib`` (256-65536,
             default 4096) size the VM. ``network`` sets an egress policy (not
-            available on free plans).
+            available on free plans). ``timeout_seconds`` (default 300, at most
+            86400) stops the command after that long.
             """
             ...
 

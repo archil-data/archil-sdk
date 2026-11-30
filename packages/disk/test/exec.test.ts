@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "vitest";
-import { Archil } from "../src/index.js";
+import { Archil, ExecFailedError } from "../src/index.js";
 import { json, startOrigin } from "./helpers/origin.js";
 
 const execResult = {
@@ -94,6 +94,74 @@ test("disks.exec runs against an id without fetching the disk", async () => {
         },
       ],
     );
+  } finally {
+    await control.close();
+  }
+});
+
+test("exec waits for a command the control plane hands off", async () => {
+  let polls = 0;
+  const control = await startOrigin((request) => {
+    if (request.url.pathname === "/api/disks/dsk-1/exec") {
+      return json({ success: true, data: { execId: "exec-1", status: "running" } }, 202);
+    }
+    if (request.url.pathname === "/api/exec/exec-1") {
+      polls += 1;
+      if (polls === 1) return json({ success: true, data: { execId: "exec-1", status: "running" } });
+      return json({
+        success: true,
+        data: { execId: "exec-1", status: "completed", exitCode: 3, stdout: "out", stderr: "err", executeMs: 7 },
+      });
+    }
+    return json({ success: false, error: `unexpected request: ${request.method} ${request.url}` }, 500);
+  });
+
+  try {
+    const archil = new Archil({
+      apiKey: "key-test",
+      region: "aws-us-east-1",
+      baseUrl: control.url,
+      s3BaseUrl: "http://s3.test",
+    });
+
+    const result = await archil.disks.exec("dsk-1", "make", { timeoutSeconds: 3600 });
+
+    assert.equal(result.exitCode, 3);
+    assert.equal(result.stdout, "out");
+    assert.equal(result.stderr, "err");
+    assert.equal(result.timing.executeMs, 7);
+    assert.ok(result.timing.totalMs >= result.timing.queueMs);
+    assert.deepEqual(JSON.parse(control.requests[0].body), { command: "make", timeoutSeconds: 3600 });
+    assert.deepEqual(
+      control.requests.slice(1).map((request) => `${request.method} ${request.url.pathname}${request.url.search}`),
+      ["GET /api/exec/exec-1?wait=60", "GET /api/exec/exec-1?wait=60"],
+    );
+  } finally {
+    await control.close();
+  }
+});
+
+test("exec throws ExecFailedError when a handed-off command fails", async () => {
+  const control = await startOrigin((request) => {
+    if (request.url.pathname === "/api/exec") {
+      return json({ success: true, data: { execId: "exec-2", status: "running" } }, 202);
+    }
+    return json({ success: true, data: { execId: "exec-2", status: "failed", error: "stopped by user" } });
+  });
+
+  try {
+    const archil = new Archil({
+      apiKey: "key-test",
+      region: "aws-us-east-1",
+      baseUrl: control.url,
+      s3BaseUrl: "http://s3.test",
+    });
+
+    const error = await archil.exec({ command: "sleep 1000", disks: {} }).catch((caught: unknown) => caught);
+
+    assert.ok(error instanceof ExecFailedError, String(error));
+    assert.equal(error.execId, "exec-2");
+    assert.equal(error.reason, "stopped by user");
   } finally {
     await control.close();
   }

@@ -7,7 +7,7 @@ import { Tokens } from "./tokens.js";
 import { Workspace } from "./workspace.js";
 import { deriveS3BaseUrl, resolveBaseUrl } from "./regions.js";
 import { retryApiRequest } from "./retry.js";
-import { type ExecVmOptions, execVmBody } from "./exec-options.js";
+import { type ExecVmOptions, execVmBody, runExec } from "./exec-options.js";
 import type { ExecDiskResult } from "./types.js";
 
 export interface ArchilOptions {
@@ -186,14 +186,10 @@ export class Archil {
         disks[relPath] = diskIdFromMount(mount);
       }
     }
-    return unwrap<ExecDiskResult>(
-      retryApiRequest(
-        () =>
-          this._client.POST("/api/exec", {
-            body: { ...execVmBody(opts), disks, command: opts.command },
-          }),
-        "connect",
-      ),
+    return runExec(this._client, () =>
+      this._client.POST("/api/exec", {
+        body: { ...execVmBody(opts), disks, command: opts.command },
+      }),
     );
   }
 

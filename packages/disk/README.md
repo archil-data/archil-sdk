@@ -170,11 +170,13 @@ const d = await archil.getDisk("dsk-abc123");
 // Run a command in a container with the disk mounted
 const { stdout, stderr, exitCode } = await d.exec("ls -la /mnt && cat /mnt/config.json");
 
-// Choose the image, size, and egress policy of the exec's VM
+// Choose the image, size, egress policy, and time limit of the exec's VM. A command
+// still running after 4.5 minutes is followed until it ends.
 await d.exec("python3 train.py", {
   baseImage: "python:3.12-slim",
   vcpuCount: 4,
   memSizeMib: 8192,
+  timeoutSeconds: 3600,
   network: { egress: { default: "deny", allow: ["pypi.org", "files.pythonhosted.org"] } },
 });
 
