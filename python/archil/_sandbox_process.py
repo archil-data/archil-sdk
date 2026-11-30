@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import asyncio
 import codecs
+import collections
 import json
-from typing import Awaitable, Callable, Optional, Union
+from typing import AsyncIterator, Awaitable, Callable, NoReturn, Optional, Union
 
 from websockets.asyncio.client import ClientConnection
 
@@ -49,6 +50,12 @@ class _SandboxProcess:
         self._result: Optional[SandboxProcessResult] = None
         self._stdin_closed = False
         self._stdin_lock = asyncio.Lock()
+        # Output held for output() until it takes it. Held only while no
+        # on_output handler, wait() or finished output() can have it instead.
+        self._pending: collections.deque[SandboxProcessOutput] = collections.deque()
+        self._holding = on_output is None
+        self._iterating = False
+        self._wake = asyncio.Event()
         self._stdout_decoder = self._decoder()
         self._stderr_decoder = self._decoder()
         self.status: SandboxProcessStatus = "running"
@@ -104,7 +111,36 @@ class _SandboxProcess:
         if closed is not None:
             await closed
 
+    async def output(self) -> AsyncIterator[SandboxProcessOutput]:
+        """Yield the process's output as it arrives, ending when the process exits.
+
+        Output that arrives before this is called is held for it. A process's
+        output has one consumer: this, an ``on_output`` handler, or ``wait()``
+        called first. Leaving the loop early stops holding output; the process
+        keeps running.
+        """
+        if self._iterating or not self._holding:
+            raise RuntimeError("Process output already has a consumer: output(), on_output or wait()")
+        self._iterating = True
+        try:
+            while True:
+                while self._pending:
+                    yield self._pending.popleft()
+                if self._result is not None:
+                    return
+                if self._closed is None or self._closed.done():
+                    self._raise_closed()
+                self._wake.clear()
+                await self._wake.wait()
+        finally:
+            self._holding = False
+            self._pending.clear()
+
     async def wait(self) -> SandboxProcessResult:
+        if not self._iterating:
+            # Without an output() consumer nothing would take held output.
+            self._holding = False
+            self._pending.clear()
         if self._result is not None:
             return self._result
         if self._terminal is None or self._closed is None:
@@ -112,6 +148,9 @@ class _SandboxProcess:
         await asyncio.wait((self._terminal, self._closed), return_when=asyncio.FIRST_COMPLETED)
         if self._result is not None:
             return self._result
+        self._raise_closed()
+
+    def _raise_closed(self) -> NoReturn:
         if self._close_reason is not None:
             raise ConnectionError(self._close_reason)
         if self._connection_error is not None:
@@ -145,7 +184,10 @@ class _SandboxProcess:
                     self._handle_control(json.loads(message), expected_ready)
                 else:
                     output = self._handle_output(bytes(message))
-                    if output is not None and self._on_output is not None:
+                    if output is not None and self._holding:
+                        self._pending.append(output)
+                        self._wake.set()
+                    elif output is not None and self._on_output is not None:
                         try:
                             self._on_output(output)
                         except Exception as error:
@@ -168,6 +210,7 @@ class _SandboxProcess:
             self._fail(self._ready, ConnectionError("Process connection closed before ready"))
             if self._closed is not None and not self._closed.done():
                 self._closed.set_result(None)
+            self._wake.set()
 
     async def _send_json(self, message: dict[str, object]) -> None:
         await self._send(json.dumps(message, separators=(",", ":")))
@@ -233,6 +276,7 @@ class _SandboxProcess:
         )
         if self._terminal is not None and not self._terminal.done():
             self._terminal.set_result(self._result)
+        self._wake.set()
 
     @staticmethod
     def _decoder():

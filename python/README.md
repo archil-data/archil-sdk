@@ -329,6 +329,21 @@ resumed = sandbox.attach(process_id, offset=cursor)
 result = resumed.wait()
 ```
 
+Without `on_output`, iterate a process's output as it arrives with
+`process.output()`, or `async for output in process.output.aio()`. The loop
+ends when the process exits:
+
+```python
+process = sandbox.run("python3 -u worker.py")
+for output in process.output():
+    if output.stream == "stdout":
+        process.send_input(handle(output.data))
+```
+
+Output that arrives before `output()` is called is held for it. A process's
+output has one consumer: `output()`, an `on_output` handler, or `wait()`
+called first.
+
 Pass an absolute `cwd` to `sandbox.run()` or `sandbox.exec()` to choose the
 working directory, for example `sandbox.exec("pytest", cwd="/workspace/app")`.
 Omitting it keeps the sandbox's default working directory.

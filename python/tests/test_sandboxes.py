@@ -1865,3 +1865,107 @@ def test_pause_reports_snapshot_failure(archil, router):
     with pytest.raises(SandboxPauseError, match="snapshot upload timed out") as error:
         sandbox.pause()
     assert error.value.latest.status == "failed"
+
+
+async def _started_process(archil, router, monkeypatch, **run_options):
+    import archil._sandbox as sandbox_module
+
+    sockets = []
+
+    async def connect(_url: str):
+        socket = FakeProcessWebSocket()
+        sockets.append(socket)
+        return socket
+
+    def handler(request):
+        if request.url.path.endswith("/connections"):
+            return ok_envelope({"url": "wss://sandbox.example/ws", "expires_at": NOW})
+        return ok_envelope(sandbox_json())
+
+    monkeypatch.setattr(sandbox_module, "_websocket_connect", connect)
+    router.set(handler)
+    sandbox = await archil.sandboxes.get.aio("sbx-1")
+    process = await sandbox.run.aio("cat", **run_options)
+    return process, sockets[0]
+
+
+@pytest.mark.asyncio
+async def test_process_output_iterates_held_and_live_output_until_exit(archil, router, monkeypatch):
+    process, socket = await _started_process(archil, router, monkeypatch, collect_output=False)
+    # Arrives before anyone iterates, so it is held for output().
+    await socket.push(process_output_frame(1, 0, b"early\n"))
+    await asyncio.sleep(0)
+
+    outputs = []
+    async for output in process.output.aio():
+        outputs.append(output)
+        if len(outputs) == 1:
+            await socket.push(process_output_frame(2, 6, b"warn\n"))
+            await socket.push(process_output_frame(1, 11, b"late\n"))
+            await socket.push(json.dumps({"type": "exit", "status": "completed", "exit_code": 0, "cursor": 16}))
+            await socket.close()
+
+    assert outputs == [
+        SandboxProcessOutput("stdout", 0, b"early\n"),
+        SandboxProcessOutput("stderr", 6, b"warn\n"),
+        SandboxProcessOutput("stdout", 11, b"late\n"),
+    ]
+    assert (await process.wait.aio()).exit_code == 0
+
+
+@pytest.mark.asyncio
+async def test_process_output_has_one_consumer(archil, router, monkeypatch):
+    with_handler, handler_socket = await _started_process(archil, router, monkeypatch, on_output=lambda _output: None)
+    with pytest.raises(RuntimeError, match="already has a consumer"):
+        async for _output in with_handler.output.aio():
+            pass
+    await handler_socket.close()
+
+    waited, socket = await _started_process(archil, router, monkeypatch)
+    await socket.push(process_output_frame(1, 0, b"hello\n"))
+    await socket.push(json.dumps({"type": "exit", "status": "completed", "exit_code": 0, "cursor": 6}))
+    await socket.close()
+    assert (await waited.wait.aio()).stdout == "hello\n"
+    with pytest.raises(RuntimeError, match="already has a consumer"):
+        async for _output in waited.output.aio():
+            pass
+
+
+@pytest.mark.asyncio
+async def test_process_output_raises_when_the_connection_closes_before_exit(archil, router, monkeypatch):
+    process, socket = await _started_process(archil, router, monkeypatch)
+    await socket.push(process_output_frame(1, 0, b"partial\n"))
+    await socket.close()
+
+    outputs = []
+    with pytest.raises(ConnectionError, match="closed before exit"):
+        async for output in process.output.aio():
+            outputs.append(output)
+    assert outputs == [SandboxProcessOutput("stdout", 0, b"partial\n")]
+
+
+def test_process_output_iterates_synchronously(archil, router, monkeypatch):
+    import archil._sandbox as sandbox_module
+
+    class EchoProcessWebSocket(FakeProcessWebSocket):
+        async def send(self, data: Union[str, bytes]) -> None:
+            await super().send(data)
+            if isinstance(data, str) and json.loads(data)["type"] == "start":
+                await self.push(process_output_frame(1, 0, b"hello\n"))
+                await self.push(json.dumps({"type": "exit", "status": "completed", "exit_code": 0, "cursor": 6}))
+                await self.close()
+
+    async def connect(_url: str):
+        return EchoProcessWebSocket()
+
+    def handler(request):
+        if request.url.path.endswith("/connections"):
+            return ok_envelope({"url": "wss://sandbox.example/ws", "expires_at": NOW})
+        return ok_envelope(sandbox_json())
+
+    monkeypatch.setattr(sandbox_module, "_websocket_connect", connect)
+    router.set(handler)
+    process = archil.sandboxes.get("sbx-1").run("echo hello")
+
+    assert list(process.output()) == [SandboxProcessOutput("stdout", 0, b"hello\n")]
+    assert process.wait().exit_code == 0

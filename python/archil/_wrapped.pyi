@@ -1217,6 +1217,29 @@ class SandboxProcess:
 
     disconnect: __disconnect_spec
 
+    class __output_spec(typing_extensions.Protocol):
+        def __call__(self, /) -> typing.Iterator[archil._models.SandboxProcessOutput]:
+            """Yield the process's output as it arrives, ending when the process exits.
+
+            Output that arrives before this is called is held for it. A process's
+            output has one consumer: this, an ``on_output`` handler, or ``wait()``
+            called first. Leaving the loop early stops holding output; the process
+            keeps running.
+            """
+            ...
+
+        def aio(self, /) -> typing.AsyncIterator[archil._models.SandboxProcessOutput]:
+            """Yield the process's output as it arrives, ending when the process exits.
+
+            Output that arrives before this is called is held for it. A process's
+            output has one consumer: this, an ``on_output`` handler, or ``wait()``
+            called first. Leaving the loop early stops holding output; the process
+            keeps running.
+            """
+            ...
+
+    output: __output_spec
+
     class __wait_spec(typing_extensions.Protocol):
         def __call__(self, /) -> archil._models.SandboxProcessResult:
             ...
@@ -1225,6 +1248,9 @@ class SandboxProcess:
             ...
 
     wait: __wait_spec
+
+    def _raise_closed(self) -> typing.NoReturn:
+        ...
 
     class __kill_spec(typing_extensions.Protocol):
         def __call__(self, /) -> None:
