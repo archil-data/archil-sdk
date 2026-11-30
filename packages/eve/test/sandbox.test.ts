@@ -214,7 +214,7 @@ function isControlParentSetupCommand(command: string): boolean {
 }
 
 function mountSpec(opts: ExecOptions, mountName: string): ExecMountSpec {
-  const mount = opts.disks[mountName];
+  const mount = opts.disks?.[mountName];
   assert.ok(isExecMountSpec(mount));
   return mount;
 }

@@ -344,8 +344,8 @@ def delete_api_key(id: str) -> None:
 @overload
 def exec(
     *,
-    disks: dict,
     command: str,
+    disks: Optional[dict] = None,
     base_image: Optional[str] = None,
     image_id: Optional[str] = None,
     vcpu_count: Optional[int] = None,

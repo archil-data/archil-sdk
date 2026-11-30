@@ -45,7 +45,7 @@ class Archil:
 
     class __exec_spec(typing_extensions.Protocol):
         @typing.overload
-        def __call__(self, /, *, disks: dict[str, object | str | archil._archil.ExecMountSpec], command: str, base_image: str | None = None, image_id: str | None = None, vcpu_count: int | None = None, mem_size_mib: int | None = None, network: archil._models.SandboxNetwork | None = None, stream: typing.Literal[False] = False) -> archil._models.ExecResult:
+        def __call__(self, /, *, command: str, disks: dict[str, object | str | archil._archil.ExecMountSpec] | None = None, base_image: str | None = None, image_id: str | None = None, vcpu_count: int | None = None, mem_size_mib: int | None = None, network: archil._models.SandboxNetwork | None = None, stream: typing.Literal[False] = False) -> archil._models.ExecResult:
             ...
 
         @typing.overload
@@ -53,7 +53,7 @@ class Archil:
             ...
 
         @typing.overload
-        async def aio(self, /, *, disks: dict[str, object | str | archil._archil.ExecMountSpec], command: str, base_image: str | None = None, image_id: str | None = None, vcpu_count: int | None = None, mem_size_mib: int | None = None, network: archil._models.SandboxNetwork | None = None, stream: typing.Literal[False] = False) -> archil._models.ExecResult:
+        async def aio(self, /, *, command: str, disks: dict[str, object | str | archil._archil.ExecMountSpec] | None = None, base_image: str | None = None, image_id: str | None = None, vcpu_count: int | None = None, mem_size_mib: int | None = None, network: archil._models.SandboxNetwork | None = None, stream: typing.Literal[False] = False) -> archil._models.ExecResult:
             ...
 
         @typing.overload

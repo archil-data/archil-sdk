@@ -98,3 +98,27 @@ test("disks.exec runs against an id without fetching the disk", async () => {
     await control.close();
   }
 });
+
+test("exec without disks sends none", async () => {
+  const control = await startOrigin((request) => {
+    if (request.url.pathname === "/api/exec") return json(execResult);
+    return json({ success: false, error: `unexpected request: ${request.method} ${request.url}` }, 500);
+  });
+
+  try {
+    const archil = new Archil({
+      apiKey: "key-test",
+      region: "aws-us-east-1",
+      baseUrl: control.url,
+      s3BaseUrl: "http://s3.test",
+    });
+
+    await archil.exec({ command: "uname -a" });
+
+    const exec = control.requests.find((request) => request.url.pathname === "/api/exec");
+    assert.ok(exec, "expected a POST /api/exec request");
+    assert.deepEqual(JSON.parse(exec.body), { command: "uname -a" });
+  } finally {
+    await control.close();
+  }
+});

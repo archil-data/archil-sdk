@@ -108,10 +108,10 @@ export type ExecMount = Disk | string | ExecMountSpec;
 export interface ExecOptions extends ExecVmOptions {
   /**
    * Disks to mount, keyed by the relative path under `/mnt/archil` at which
-   * to mount each one. At least one entry is required. Paths must be
-   * non-empty, non-absolute, and contain no `.` or `..` segments.
+   * to mount each one. Paths must be non-absolute and contain no `.` or `..`
+   * segments. Running without any takes the `workspace:exec` permission.
    */
-  disks: Record<string, ExecMount>;
+  disks?: Record<string, ExecMount>;
   /** Shell command to run inside the container. */
   command: string;
   /** Set `true` to stream the command's input and output; see {@link ExecStreamOptions}. */
@@ -123,14 +123,9 @@ export interface ExecOptions extends ExecVmOptions {
  * plus the process options `sandbox.run()` takes.
  */
 export interface ExecStreamOptions
-  extends Omit<ExecOptions, "disks" | "stream">,
+  extends Omit<ExecOptions, "stream">,
     Omit<SandboxProcessStartOptions, "onOutput"> {
   stream: true;
-  /**
-   * Disks to mount, keyed by the relative path under `/mnt/archil`, as for a
-   * waiting exec. Running without any takes the `workspace:exec` permission.
-   */
-  disks?: Record<string, ExecMount>;
 }
 
 /**
@@ -238,7 +233,7 @@ export class Archil {
       checkoutPaths?: string[];
     };
     const disks: Record<string, string | ExecDiskWire> = {};
-    for (const [relPath, mount] of Object.entries(opts.disks)) {
+    for (const [relPath, mount] of Object.entries(opts.disks ?? {})) {
       if (isExecMountSpec(mount)) {
         const entry: ExecDiskWire = {
           disk: diskIdFromMount(mount.disk),
@@ -259,7 +254,11 @@ export class Archil {
     }
     return completedExec<ExecDiskResult>(
       await ops.exec(this._client, {
-        body: restExecBody<components["schemas"]["ExecRequest"]>({ ...execVmBody(opts), disks, command: opts.command }),
+        body: restExecBody<components["schemas"]["ExecRequest"]>({
+          ...execVmBody(opts),
+          disks: opts.disks === undefined ? undefined : disks,
+          command: opts.command,
+        }),
       }),
     );
   }

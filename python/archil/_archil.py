@@ -149,8 +149,8 @@ class _Archil:
     async def exec(
         self,
         *,
-        disks: dict[str, ExecMount],
         command: str,
+        disks: Optional[dict[str, ExecMount]] = None,
         base_image: Optional[str] = None,
         image_id: Optional[str] = None,
         vcpu_count: Optional[int] = None,
@@ -198,7 +198,8 @@ class _Archil:
         """Run a command in a container with multiple disks mounted
         simultaneously, each at its own relative path under ``/mnt/archil``.
         Blocks until the command completes and returns its stdout, stderr, exit
-        code, and timing.
+        code, and timing. ``disks`` may be omitted for a command that needs no
+        disk, which takes the ``workspace:exec`` permission.
 
         ``base_image`` is a public Linux OCI image reference (such as
         ``python:3.12-slim``) to run the command in; the first exec with an
@@ -212,8 +213,7 @@ class _Archil:
         With ``stream=True``, returns once the command has started, with the
         handle ``sandbox.run()`` returns: iterate its ``output()``, send it
         input, and ``wait()`` for its exit. It also takes ``run()``'s process
-        options, and ``disks`` may be omitted, which takes the
-        ``workspace:exec`` permission. Streamed execs share connections, up to
+        options. Streamed execs share connections, up to
         32 at once on each. ``kill()`` and ``disconnect()`` both stop the
         command and its VM."""
         if stream:
@@ -231,10 +231,8 @@ class _Archil:
                 timeout_seconds=timeout_seconds,
                 collect_output=collect_output,
             )
-        if disks is None:
-            raise TypeError("exec() needs disks unless stream=True")
         payload: dict[str, object] = {}
-        for rel_path, mount in disks.items():
+        for rel_path, mount in (disks or {}).items():
             if isinstance(mount, ExecMountSpec):
                 entry: dict[str, object] = {
                     "disk": _disk_id(mount.disk),
@@ -260,7 +258,7 @@ class _Archil:
                     mem_size_mib=mem_size_mib,
                     network=network,
                 ),
-                "disks": payload,
+                **({} if disks is None else {"disks": payload}),
                 "command": command,
             },
         )

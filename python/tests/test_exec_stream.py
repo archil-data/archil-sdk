@@ -4,15 +4,17 @@ packages/disk/test/exec-stream.test.ts."""
 from __future__ import annotations
 
 import asyncio
+import json
 from typing import Any, Optional
 
+import httpx
 import pytest
 from websockets.protocol import State
 
 import archil._archil as archil_module
 from archil import Archil, ExecMountSpec, SandboxEgressPolicy, SandboxEgressRule, SandboxEgressTransform, SandboxNetwork
-from archil import _process_proto as pb
-from conftest import CP_BASE, S3_BASE
+from archil_api_types import process_pb2 as pb
+from conftest import CP_BASE, S3_BASE, ok_envelope
 
 
 class ExecEndpoint:
@@ -172,9 +174,23 @@ async def test_an_execs_terminal_cannot_be_resized_and_conflicting_images_are_re
     assert len(ExecEndpoint.instances) == connections
 
 
-def test_a_waiting_exec_still_needs_disks(client):
-    with pytest.raises(TypeError, match="needs disks"):
-        client.exec(command="true")
+def test_a_waiting_exec_without_disks_sends_none(router):
+    requests = []
+
+    def handler(request):
+        requests.append(json.loads(request.content))
+        return ok_envelope({"exitCode": 0, "stdout": "", "stderr": "", "timing": {"totalMs": 0, "queueMs": 0, "executeMs": 0}})
+
+    router.set(handler)
+    client = Archil(
+        api_key="key-test",
+        region="aws-us-east-1",
+        base_url=CP_BASE,
+        s3_base_url=S3_BASE,
+        _http_transport=httpx.MockTransport(router.handle),
+    )
+    assert client.exec(command="uname -a").exit_code == 0
+    assert requests == [{"command": "uname -a"}]
 
 
 @pytest.mark.asyncio
