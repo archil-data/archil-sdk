@@ -15,6 +15,7 @@ import {
   ConnectionCore,
   ControlCore,
   ProcessCore,
+  execSandbox,
   type ConnectionHost,
   type ProcessRequest,
 } from "../src/process-core.js";
@@ -172,6 +173,16 @@ function runScenario(scenario: Json): void {
         ? { type: "start", env: {}, ...step.request }
         : { type: "attach", process_id: step.processId, offset: step.offset ?? 0, ...(step.shared ? { shared: true } : {}) };
       core.connect(channel, request);
+      return;
+    }
+    if (step.exec !== undefined) {
+      // The VM is worked out, and may be refused, before a channel opens.
+      const sandbox = execSandbox(step.options);
+      const channel = connection.open();
+      channels.set(step.exec, channel);
+      const core = new ProcessCore("", 0, step.collectOutput ?? true, () => {});
+      processes.set(step.exec, core);
+      core.connect(channel, { type: "exec", start: { env: {}, ...step.request }, sandbox });
       return;
     }
     if (step.control !== undefined) {

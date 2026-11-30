@@ -2,13 +2,27 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
-from typing import Optional, Union
+from typing import Any, Literal, Optional, Union, overload
+from urllib.parse import urljoin, urlsplit, urlunsplit
+
+from websockets.asyncio.client import ClientConnection, connect as _websocket_connect
 
 from . import _operations as ops
 from ._disks import _Disks
 from ._http import DEFAULT_MAX_THROTTLE_WAIT, _Transport
 from ._images import _Images
-from ._models import ExecResult, SandboxNetwork, completed_exec, exec_vm_body
+from ._models import ExecResult, SandboxNetwork, SandboxTerminal, completed_exec, exec_vm_body
+from ._process_connection import ProcessConnection, open_process_socket
+from ._process_core import exec_sandbox, state_error
+from ._process_spec import (
+    DEFAULT_TERMINAL_COLS,
+    DEFAULT_TERMINAL_ROWS,
+    EXEC_MAX_CHANNELS,
+    EXEC_STREAM_PATH,
+    PROTOCOL,
+    messages,
+)
+from ._sandbox_process import _SandboxProcess
 from ._regions import derive_s3_base_url, resolve_base_url
 from ._sandboxes import _Sandboxes
 from ._tokens import _Tokens
@@ -17,6 +31,11 @@ from ._tokens import _Tokens
 # generator can resolve workspace()'s return type. _workspace imports _archil
 # only lazily (inside methods), so this does not create an import cycle.
 from ._workspace import _Workspace
+
+
+async def _open_exec_socket(url: str, subprotocols: list[str], headers: dict[str, str]) -> ClientConnection:
+    """Opens the exec endpoint's WebSocket; tests replace it."""
+    return await _websocket_connect(url, subprotocols=subprotocols, additional_headers=headers)  # type: ignore[arg-type]
 
 
 @dataclass
@@ -28,12 +47,16 @@ class ExecMountSpec:
 
     ``conditional`` mounts the disk in conditional mode, which lets this mount
     write without a delegation checkout. This enables concurrent writes from
-    multiple clients to the same disk."""
+    multiple clients to the same disk. ``queue_ms`` bounds the wait for the
+    disk's root delegation, and ``checkout_paths`` checks out those paths
+    instead of the root."""
 
     disk: object  # a Disk (wrapped or impl) or a disk-id string
     subdirectory: Optional[str] = None
     read_only: bool = False
     conditional: bool = False
+    queue_ms: Optional[int] = None
+    checkout_paths: Optional[list[str]] = None
 
 
 # A Disk instance, a disk-id string, or an ExecMountSpec.
@@ -96,6 +119,11 @@ class _Archil:
             timeout=timeout,
             max_throttle_wait=max_throttle_wait,
         )
+        # Streamed execs: a WebSocket to the control plane, authenticated as every API request is.
+        exec_url = urlsplit(urljoin(control_base_url, EXEC_STREAM_PATH))
+        self._exec_url = urlunsplit(exec_url._replace(scheme="ws" if exec_url.scheme == "http" else "wss"))
+        self._exec_headers = dict(self._transport._headers)
+        self._exec_connection: Optional[ProcessConnection] = None
         self._disks = _Disks(self._transport, region)
         self._images = _Images(self._transport)
         self._sandboxes = _Sandboxes(self._transport)
@@ -117,6 +145,7 @@ class _Archil:
     def sandboxes(self) -> "_Sandboxes":
         return self._sandboxes
 
+    @overload
     async def exec(
         self,
         *,
@@ -127,7 +156,45 @@ class _Archil:
         vcpu_count: Optional[int] = None,
         mem_size_mib: Optional[int] = None,
         network: Optional[SandboxNetwork] = None,
-    ) -> ExecResult:
+        stream: Literal[False] = False,
+    ) -> ExecResult: ...
+
+    @overload
+    async def exec(
+        self,
+        *,
+        command: str,
+        stream: Literal[True],
+        disks: Optional[dict[str, ExecMount]] = None,
+        base_image: Optional[str] = None,
+        image_id: Optional[str] = None,
+        vcpu_count: Optional[int] = None,
+        mem_size_mib: Optional[int] = None,
+        network: Optional[SandboxNetwork] = None,
+        cwd: Optional[str] = None,
+        env: Optional[dict[str, str]] = None,
+        terminal: Union[bool, SandboxTerminal] = False,
+        timeout_seconds: Optional[int] = None,
+        collect_output: bool = True,
+    ) -> _SandboxProcess: ...
+
+    async def exec(
+        self,
+        *,
+        command: str,
+        disks: Optional[dict[str, ExecMount]] = None,
+        base_image: Optional[str] = None,
+        image_id: Optional[str] = None,
+        vcpu_count: Optional[int] = None,
+        mem_size_mib: Optional[int] = None,
+        network: Optional[SandboxNetwork] = None,
+        stream: bool = False,
+        cwd: Optional[str] = None,
+        env: Optional[dict[str, str]] = None,
+        terminal: Union[bool, SandboxTerminal] = False,
+        timeout_seconds: Optional[int] = None,
+        collect_output: bool = True,
+    ) -> Union[ExecResult, _SandboxProcess]:
         """Run a command in a container with multiple disks mounted
         simultaneously, each at its own relative path under ``/mnt/archil``.
         Blocks until the command completes and returns its stdout, stderr, exit
@@ -140,7 +207,32 @@ class _Archil:
         Without either, the command runs in Archil's exec image.
         ``vcpu_count`` (1-32, default 2) and ``mem_size_mib`` (256-65536,
         default 4096) size the VM. ``network`` sets an egress policy (not
-        available on free plans)."""
+        available on free plans).
+
+        With ``stream=True``, returns once the command has started, with the
+        handle ``sandbox.run()`` returns: iterate its ``output()``, send it
+        input, and ``wait()`` for its exit. It also takes ``run()``'s process
+        options, and ``disks`` may be omitted, which takes the
+        ``workspace:exec`` permission. Streamed execs share connections, up to
+        32 at once on each. ``kill()`` and ``disconnect()`` both stop the
+        command and its VM."""
+        if stream:
+            return await self._exec_stream(
+                command=command,
+                disks=disks or {},
+                base_image=base_image,
+                image_id=image_id,
+                vcpu_count=vcpu_count,
+                mem_size_mib=mem_size_mib,
+                network=network,
+                cwd=cwd,
+                env=env,
+                terminal=terminal,
+                timeout_seconds=timeout_seconds,
+                collect_output=collect_output,
+            )
+        if disks is None:
+            raise TypeError("exec() needs disks unless stream=True")
         payload: dict[str, object] = {}
         for rel_path, mount in disks.items():
             if isinstance(mount, ExecMountSpec):
@@ -151,6 +243,10 @@ class _Archil:
                 }
                 if mount.subdirectory is not None:
                     entry["subdirectory"] = mount.subdirectory
+                if mount.queue_ms is not None:
+                    entry["queueMs"] = mount.queue_ms
+                if mount.checkout_paths is not None:
+                    entry["checkoutPaths"] = mount.checkout_paths
                 payload[rel_path] = entry
             else:
                 payload[rel_path] = _disk_id(mount)
@@ -169,6 +265,82 @@ class _Archil:
             },
         )
         return ExecResult.from_json(completed_exec(envelope))
+
+    async def _exec_stream(
+        self,
+        *,
+        command: str,
+        disks: dict[str, ExecMount],
+        base_image: Optional[str],
+        image_id: Optional[str],
+        vcpu_count: Optional[int],
+        mem_size_mib: Optional[int],
+        network: Optional[SandboxNetwork],
+        cwd: Optional[str],
+        env: Optional[dict[str, str]],
+        terminal: Union[bool, SandboxTerminal],
+        timeout_seconds: Optional[int],
+        collect_output: bool,
+    ) -> _SandboxProcess:
+        egress = network.egress if network is not None else None
+        sandbox = exec_sandbox(
+            base_image=base_image,
+            image_id=image_id,
+            vcpu_count=vcpu_count,
+            mem_size_mib=mem_size_mib,
+            egress=egress.to_json() if egress is not None else None,
+            mounts=[
+                {
+                    "key": key,
+                    "disk_id": _disk_id(mount.disk),
+                    "subdirectory": mount.subdirectory,
+                    "read_only": mount.read_only,
+                    "conditional": mount.conditional,
+                    "queue_ms": mount.queue_ms,
+                    "checkout_paths": mount.checkout_paths,
+                }
+                if isinstance(mount, ExecMountSpec)
+                else {"key": key, "disk_id": _disk_id(mount)}
+                for key, mount in disks.items()
+            ],
+        )
+        if self._exec_connection is None:
+            url, headers = self._exec_url, self._exec_headers
+
+            async def prepare() -> Any:
+                return lambda: _open_exec_socket(url, [PROTOCOL], headers)
+
+            self._exec_connection = ProcessConnection(
+                lambda: open_process_socket(prepare), max_channels=EXEC_MAX_CHANNELS, server=messages.exec_endpoint
+            )
+        connection = self._exec_connection
+
+        async def control(request: dict[str, Any]) -> None:
+            # An exec ends with its channel, and its endpoint has no resize.
+            if request["type"] != "kill":
+                raise state_error(messages.exec_not_resizable)
+            await handle.disconnect()
+
+        handle = _SandboxProcess("", 0, collect_output, connection.open, control)
+        terminal_request: Union[bool, dict[str, int]] = (
+            {"cols": terminal.cols or DEFAULT_TERMINAL_COLS, "rows": terminal.rows or DEFAULT_TERMINAL_ROWS}
+            if isinstance(terminal, SandboxTerminal)
+            else terminal
+        )
+        await handle._connect(
+            {
+                "type": "exec",
+                "start": {
+                    "command": command,
+                    "cwd": cwd,
+                    "terminal": terminal_request,
+                    "env": env or {},
+                    "timeout_seconds": timeout_seconds,
+                },
+                "sandbox": sandbox,
+            }
+        )
+        return handle
 
     def workspace(self, mounts: dict[str, ExecMount]) -> "_Workspace":
         """Build a :class:`Workspace`: a filesystem spanning several disks at once.

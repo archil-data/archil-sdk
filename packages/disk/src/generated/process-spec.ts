@@ -3,6 +3,9 @@
 export const PROTOCOL = "archil.connect.v2";
 export const TOKEN_SUBPROTOCOL_PREFIX = "archil.token.";
 export const MAX_CHANNELS = 128;
+export const EXEC_MAX_CHANNELS = 32;
+export const EXEC_STREAM_PATH = "/api/exec/stream";
+export const EXEC_MOUNT_ROOT = "/mnt/archil";
 export const IDLE_MS = 5000;
 export const MAX_BUFFERED_WRITE = 262144;
 export const DEFAULT_TERMINAL_COLS = 80;
@@ -23,6 +26,9 @@ export const messages = {
   openingCancelled: "Process connection opening cancelled",
   unsupportedProtocol: (server: string | number | bigint, protocol: string | number | bigint) => `${server} does not support the ${protocol} process protocol`,
   sandboxRuntime: "Sandbox runtime",
+  execEndpoint: "The exec endpoint",
+  execNotResizable: "An exec's terminal cannot be resized",
+  execImagesExclusive: "baseImage and imageId are mutually exclusive",
   drainingOrFull: "Process connection is draining or full",
   closedBeforeReady: "Process connection closed before ready",
   closedBeforeExit: "Process connection closed before exit",

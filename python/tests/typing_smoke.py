@@ -210,6 +210,8 @@ async def async_usage() -> None:
         await sandbox.files.upload_file.aio("local.txt", "/workspace/remote.txt")
         await sandbox.files.download_file.aio("/workspace/remote.txt", "downloaded.txt")
         await (await sandbox.stop.aio()).delete.aio()
+        streamed: SandboxProcess = await client.exec.aio(stream=True, command="cat", cwd="/workspace")
+        await streamed.kill.aio()
         process = await sandbox.run.aio("cat", cwd="/workspace")
         await process.close_stdin.aio()
         async for output in process.output.aio():

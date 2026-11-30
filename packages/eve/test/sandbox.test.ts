@@ -183,10 +183,11 @@ function createClient(
     baseUrl: "http://control.test",
     s3BaseUrl: "http://s3.test",
   });
-  client.exec = async (opts) => {
+  // Eve only runs blocking execs, so the fake implements just that overload.
+  client.exec = (async (opts: ExecOptions) => {
     calls.push(opts);
     return exec(opts);
-  };
+  }) as Archil["exec"];
   return client;
 }
 

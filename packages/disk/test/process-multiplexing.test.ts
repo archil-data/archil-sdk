@@ -201,6 +201,19 @@ test("a start the runtime rejects because it no longer hosts the sandbox retries
   await assert.rejects(sandbox.run("two"), /session_rejected: Container not found/);
 });
 
+test("an error fetching the connection endpoint reaches the caller without retries", async () => {
+  const { sandbox, post } = setup();
+  post.mockResolvedValue({
+    error: { error: "You are no longer a member of this organization", code: "not_organization_member" },
+    response: new Response(null, { status: 403 }),
+  } as never);
+
+  await assert.rejects(sandbox.run("true"), { status: 403, code: "not_organization_member" });
+
+  assert.equal(post.mock.calls.length, 1);
+  assert.equal(RuntimeSocket.instances.length, 0);
+});
+
 test("stdin chunks spend returned credit and precede EOF", async () => {
   const { processes } = setup();
   const process = await processes.start("cat");

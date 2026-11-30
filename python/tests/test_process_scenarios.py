@@ -15,7 +15,7 @@ import pytest
 from google.protobuf import json_format
 
 from archil_api_types import process_pb2 as pb
-from archil._process_core import ChannelCore, ConnectionCore, ControlCore, ProcessCore
+from archil._process_core import ChannelCore, ConnectionCore, ControlCore, ProcessCore, exec_sandbox
 from archil._process_spec import messages
 
 SPEC = Path(__file__).resolve().parents[2] / "spec"
@@ -138,6 +138,17 @@ def run_scenario(scenario: dict[str, Any]) -> None:
                 if step.get("shared"):
                     request["shared"] = True
             core.connect(channel, request)
+            return None
+        if "exec" in step:
+            # The VM is worked out, and may be refused, before a channel opens.
+            options = {snake(key): value for key, value in step["options"].items()}
+            options["mounts"] = [{snake(key): value for key, value in mount.items()} for mount in options["mounts"]]
+            sandbox = exec_sandbox(**options)
+            channel = connection.open()
+            channels[step["exec"]] = channel
+            core = ProcessCore("", 0, step.get("collectOutput", True), lambda: None)
+            processes[step["exec"]] = core
+            core.connect(channel, {"type": "exec", "start": {"env": {}, **step["request"]}, "sandbox": sandbox})
             return None
         if "control" in step:
             process = processes[step["of"]]

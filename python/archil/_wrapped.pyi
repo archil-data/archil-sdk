@@ -44,41 +44,32 @@ class Archil:
         ...
 
     class __exec_spec(typing_extensions.Protocol):
-        def __call__(self, /, *, disks: dict[str, object | str | archil._archil.ExecMountSpec], command: str, base_image: str | None = None, image_id: str | None = None, vcpu_count: int | None = None, mem_size_mib: int | None = None, network: archil._models.SandboxNetwork | None = None) -> archil._models.ExecResult:
-            """Run a command in a container with multiple disks mounted
-            simultaneously, each at its own relative path under ``/mnt/archil``.
-            Blocks until the command completes and returns its stdout, stderr, exit
-            code, and timing.
-
-            ``base_image`` is a public Linux OCI image reference (such as
-            ``python:3.12-slim``) to run the command in; the first exec with an
-            image waits while it is converted. ``image_id`` is a ready image from
-            ``images.build()`` instead, for images that need registry credentials.
-            Without either, the command runs in Archil's exec image.
-            ``vcpu_count`` (1-32, default 2) and ``mem_size_mib`` (256-65536,
-            default 4096) size the VM. ``network`` sets an egress policy (not
-            available on free plans).
-            """
+        @typing.overload
+        def __call__(self, /, *, disks: dict[str, object | str | archil._archil.ExecMountSpec], command: str, base_image: str | None = None, image_id: str | None = None, vcpu_count: int | None = None, mem_size_mib: int | None = None, network: archil._models.SandboxNetwork | None = None, stream: typing.Literal[False] = False) -> archil._models.ExecResult:
             ...
 
-        async def aio(self, /, *, disks: dict[str, object | str | archil._archil.ExecMountSpec], command: str, base_image: str | None = None, image_id: str | None = None, vcpu_count: int | None = None, mem_size_mib: int | None = None, network: archil._models.SandboxNetwork | None = None) -> archil._models.ExecResult:
-            """Run a command in a container with multiple disks mounted
-            simultaneously, each at its own relative path under ``/mnt/archil``.
-            Blocks until the command completes and returns its stdout, stderr, exit
-            code, and timing.
+        @typing.overload
+        def __call__(self, /, *, command: str, stream: typing.Literal[True], disks: dict[str, object | str | archil._archil.ExecMountSpec] | None = None, base_image: str | None = None, image_id: str | None = None, vcpu_count: int | None = None, mem_size_mib: int | None = None, network: archil._models.SandboxNetwork | None = None, cwd: str | None = None, env: dict[str, str] | None = None, terminal: bool | archil._models.SandboxTerminal = False, timeout_seconds: int | None = None, collect_output: bool = True) -> SandboxProcess:
+            ...
 
-            ``base_image`` is a public Linux OCI image reference (such as
-            ``python:3.12-slim``) to run the command in; the first exec with an
-            image waits while it is converted. ``image_id`` is a ready image from
-            ``images.build()`` instead, for images that need registry credentials.
-            Without either, the command runs in Archil's exec image.
-            ``vcpu_count`` (1-32, default 2) and ``mem_size_mib`` (256-65536,
-            default 4096) size the VM. ``network`` sets an egress policy (not
-            available on free plans).
-            """
+        @typing.overload
+        async def aio(self, /, *, disks: dict[str, object | str | archil._archil.ExecMountSpec], command: str, base_image: str | None = None, image_id: str | None = None, vcpu_count: int | None = None, mem_size_mib: int | None = None, network: archil._models.SandboxNetwork | None = None, stream: typing.Literal[False] = False) -> archil._models.ExecResult:
+            ...
+
+        @typing.overload
+        async def aio(self, /, *, command: str, stream: typing.Literal[True], disks: dict[str, object | str | archil._archil.ExecMountSpec] | None = None, base_image: str | None = None, image_id: str | None = None, vcpu_count: int | None = None, mem_size_mib: int | None = None, network: archil._models.SandboxNetwork | None = None, cwd: str | None = None, env: dict[str, str] | None = None, terminal: bool | archil._models.SandboxTerminal = False, timeout_seconds: int | None = None, collect_output: bool = True) -> SandboxProcess:
             ...
 
     exec: __exec_spec
+
+    class ___exec_stream_spec(typing_extensions.Protocol):
+        def __call__(self, /, *, command: str, disks: dict[str, object | str | archil._archil.ExecMountSpec], base_image: str | None, image_id: str | None, vcpu_count: int | None, mem_size_mib: int | None, network: archil._models.SandboxNetwork | None, cwd: str | None, env: dict[str, str] | None, terminal: bool | archil._models.SandboxTerminal, timeout_seconds: int | None, collect_output: bool) -> SandboxProcess:
+            ...
+
+        async def aio(self, /, *, command: str, disks: dict[str, object | str | archil._archil.ExecMountSpec], base_image: str | None, image_id: str | None, vcpu_count: int | None, mem_size_mib: int | None, network: archil._models.SandboxNetwork | None, cwd: str | None, env: dict[str, str] | None, terminal: bool | archil._models.SandboxTerminal, timeout_seconds: int | None, collect_output: bool) -> SandboxProcess:
+            ...
+
+    _exec_stream: ___exec_stream_spec
 
     def workspace(self, mounts: dict[str, object | str | archil._archil.ExecMountSpec]) -> Workspace:
         """Build a :class:`Workspace`: a filesystem spanning several disks at once.

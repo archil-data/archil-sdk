@@ -1,5 +1,22 @@
 import type { components } from "@archildata/api-types";
-import { type ApiClient, type ArchilTlsOptions, createApiClient } from "./client.js";
+import {
+  type ApiClient,
+  type ArchilTlsOptions,
+  apiKeyAuthorization,
+  createApiClient,
+  controlPlaneSocket,
+} from "./client.js";
+import { ProcessConnection, openProcessSocket } from "./process-connection.js";
+import { execSandbox, stateError, type ExecMountInput } from "./process-core.js";
+import {
+  DEFAULT_TERMINAL_COLS,
+  DEFAULT_TERMINAL_ROWS,
+  EXEC_MAX_CHANNELS,
+  EXEC_STREAM_PATH,
+  PROTOCOL,
+  messages,
+} from "./generated/process-spec.js";
+import { SandboxProcess, type SandboxProcessStartOptions } from "./sandbox-process.js";
 import { Disk } from "./disk.js";
 import { Disks } from "./disks.js";
 import { Images } from "./images.js";
@@ -97,6 +114,23 @@ export interface ExecOptions extends ExecVmOptions {
   disks: Record<string, ExecMount>;
   /** Shell command to run inside the container. */
   command: string;
+  /** Set `true` to stream the command's input and output; see {@link ExecStreamOptions}. */
+  stream?: false;
+}
+
+/**
+ * An exec whose input and output stream while it runs. Takes exec's options,
+ * plus the process options `sandbox.run()` takes.
+ */
+export interface ExecStreamOptions
+  extends Omit<ExecOptions, "disks" | "stream">,
+    Omit<SandboxProcessStartOptions, "onOutput"> {
+  stream: true;
+  /**
+   * Disks to mount, keyed by the relative path under `/mnt/archil`, as for a
+   * waiting exec. Running without any takes the `workspace:exec` permission.
+   */
+  disks?: Record<string, ExecMount>;
 }
 
 /**
@@ -124,6 +158,10 @@ export class Archil {
   readonly tokens: Tokens;
   /** @internal */
   private readonly _client: ApiClient;
+  /** @internal Opens control-plane WebSockets for streamed execs. */
+  private readonly _execSocket: () => Promise<() => WebSocket>;
+  /** @internal Created on the first streamed exec. */
+  private _execConnection?: ProcessConnection;
 
   constructor(opts: ArchilOptions = {}) {
     const apiKey = opts.apiKey ?? envVar("ARCHIL_API_KEY");
@@ -159,6 +197,15 @@ export class Archil {
       opts.s3BaseUrl ?? envVar("ARCHIL_S3_BASE_URL") ?? deriveS3BaseUrl(controlBaseUrl);
 
     this._client = client;
+    const authorization = apiKeyAuthorization(apiKey);
+    this._execSocket = () =>
+      controlPlaneSocket({
+        baseUrl: controlBaseUrl,
+        path: EXEC_STREAM_PATH,
+        protocols: [PROTOCOL],
+        authorization,
+        tls: opts.tls,
+      });
     this.disks = new Disks(client, region, s3BaseUrl);
     this.images = new Images(client);
     this.sandboxes = new Sandboxes(client);
@@ -170,7 +217,18 @@ export class Archil {
    * each at its own relative path under `/mnt/archil`. Blocks until the
    * command completes and returns its stdout, stderr, exit code, and timing.
    */
-  async exec(opts: ExecOptions): Promise<ExecDiskResult> {
+  exec(opts: ExecOptions): Promise<ExecDiskResult>;
+  /**
+   * Run a command in a fresh VM and stream its input and output, as
+   * `sandbox.run()` does for a sandbox's processes. Resolves once the command
+   * has started; iterate the handle's `output`, send it input, and `wait()` for
+   * its exit. Concurrent and sequential streamed execs share connections.
+   * `kill()` and `disconnect()` both stop the command and its VM.
+   * Requires Node.js or Bun.
+   */
+  exec(opts: ExecStreamOptions): Promise<SandboxProcess>;
+  async exec(opts: ExecOptions | ExecStreamOptions): Promise<ExecDiskResult | SandboxProcess> {
+    if (opts.stream) return this._execStream(opts);
     type ExecDiskWire = {
       disk: string;
       subdirectory?: string;
@@ -205,6 +263,61 @@ export class Archil {
       }),
     );
   }
+
+  /** @internal */
+  private async _execStream(opts: ExecStreamOptions): Promise<SandboxProcess> {
+    const sandbox = execSandbox({
+      baseImage: opts.baseImage,
+      imageId: opts.imageId,
+      vcpuCount: opts.vcpuCount,
+      memSizeMib: opts.memSizeMib,
+      egress: opts.network?.egress,
+      mounts: Object.entries(opts.disks ?? {}).map(([key, mount]): ExecMountInput =>
+        isExecMountSpec(mount)
+          ? {
+              key,
+              diskId: diskIdFromMount(mount.disk),
+              subdirectory: mount.subdirectory,
+              readOnly: mount.readOnly,
+              conditional: mount.conditional,
+              queueMs: mount.queueMs,
+              checkoutPaths: mount.checkoutPaths,
+            }
+          : { key, diskId: diskIdFromMount(mount) }),
+    });
+    this._execConnection ??= new ProcessConnection(
+      () => openProcessSocket(this._execSocket),
+      { maxChannels: EXEC_MAX_CHANNELS, server: messages.execEndpoint },
+    );
+    const connection = this._execConnection;
+    const handle: SandboxProcess = new SandboxProcess(
+      "",
+      0,
+      opts.collectOutput ?? true,
+      () => connection.open(),
+      // An exec ends with its channel, and its endpoint has no resize.
+      (request) => request.type === "kill"
+        ? handle.disconnect()
+        : Promise.reject(stateError(messages.execNotResizable)),
+    );
+    const terminal =
+      typeof opts.terminal === "object"
+        ? { cols: opts.terminal.cols ?? DEFAULT_TERMINAL_COLS, rows: opts.terminal.rows ?? DEFAULT_TERMINAL_ROWS }
+        : opts.terminal;
+    await handle._connect({
+      type: "exec",
+      start: {
+        command: opts.command,
+        cwd: opts.cwd,
+        terminal,
+        env: opts.env ?? {},
+        timeout_seconds: opts.timeoutSeconds,
+      },
+      sandbox,
+    });
+    return handle;
+  }
+
 
   /**
    * Build an agent filesystem toolset spanning several disks at once. `mounts`

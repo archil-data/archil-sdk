@@ -25,7 +25,7 @@ from ._models import (
     SandboxTerminal,
     SandboxTimeoutAction,
 )
-from ._process_connection import ProcessConnection
+from ._process_connection import ProcessConnection, open_sandbox_socket
 from ._process_core import ControlCore, is_session_rejected
 from ._sandbox_process import _SandboxProcess
 from .errors import SandboxStartError, SandboxPauseError
@@ -45,7 +45,9 @@ class _Sandbox:
         self._data = data
         self._processes = _SandboxProcesses(self)
         self._files = _SandboxFiles(self)
-        self._process_connection = ProcessConnection(self._connection_endpoint, lambda url, protocols: _open_socket(url, protocols))
+        self._process_connection = ProcessConnection(
+            lambda: open_sandbox_socket(self._connection_endpoint, lambda url, protocols: _open_socket(url, protocols))
+        )
 
     def __repr__(self) -> str:
         return f"Sandbox(id={self.id!r}, name={self.name!r}, status={self.status!r})"

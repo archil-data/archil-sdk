@@ -5,6 +5,9 @@ from __future__ import annotations
 PROTOCOL = "archil.connect.v2"
 TOKEN_SUBPROTOCOL_PREFIX = "archil.token."
 MAX_CHANNELS = 128
+EXEC_MAX_CHANNELS = 32
+EXEC_STREAM_PATH = "/api/exec/stream"
+EXEC_MOUNT_ROOT = "/mnt/archil"
 IDLE_MS = 5000
 MAX_BUFFERED_WRITE = 262144
 DEFAULT_TERMINAL_COLS = 80
@@ -32,6 +35,9 @@ class messages:
         return f"{server} does not support the {protocol} process protocol"
 
     sandbox_runtime = "Sandbox runtime"
+    exec_endpoint = "The exec endpoint"
+    exec_not_resizable = "An exec's terminal cannot be resized"
+    exec_images_exclusive = "base_image and image_id are mutually exclusive"
     draining_or_full = "Process connection is draining or full"
     closed_before_ready = "Process connection closed before ready"
     closed_before_exit = "Process connection closed before exit"
