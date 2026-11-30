@@ -75,4 +75,9 @@ given as `{"message": key, "args": {...}}` or `{"text": "..."}`. In frames,
   `output.aio()` exists for async callers. A `wait()` started between the two
   consumes the output itself.
 - A Python `run()` or `attach()` cancelled before the process starts releases its
-  channel. JS promises cannot be cancelled.
+  channel, and a cancelled `wait()` leaves the process attached for a later
+  `wait()`. JS promises cannot be cancelled.
+- Breaking out of `async for ... in process.output.aio()` closes the iterator only
+  once Python collects it, while a JS `break` always closes it. Until then the
+  process stays attached and `wait()` waits for the output left behind; use
+  `contextlib.aclosing()` to close it at once.

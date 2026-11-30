@@ -234,7 +234,8 @@ class ChannelCore:
         # Bytes of stdin queued and sent so far; a write is done once _stdin_sent reaches its end.
         self._stdin_queued = 0
         self._stdin_sent = 0
-        self._stdin_failure: Optional[_StdinFailure] = None
+        # Failed sends: each failed the writes ending in (start, through].
+        self._stdin_failures: list[_StdinFailure] = []
         self._close_stdin_queued = False
         self._close_stdin_sent = False
         self._close_stdin_failure: Optional[Exception] = None
@@ -271,7 +272,7 @@ class ChannelCore:
     def queue_stdin(self, data: bytes) -> int:
         """Queue stdin; returns the position _stdin_sent reaches once it is all sent."""
         if self.state != "open":
-            raise connection_error(messages.disconnected)
+            raise state_error(messages.disconnected)
         for offset in range(0, len(data), MAX_DATA):
             self._stdin.append(data[offset : offset + MAX_DATA])
         self._stdin_queued += len(data)
@@ -280,19 +281,19 @@ class ChannelCore:
 
     def stdin_outcome(self, end: int) -> Union[Literal["sent"], Exception, None]:
         """Whether the write ending at ``end`` was sent, failed, or is still waiting."""
-        failure = self._stdin_failure
-        if failure is not None and failure.start < end <= failure.through:
+        failure = next((f for f in self._stdin_failures if f.start < end <= f.through), None)
+        if failure is not None:
             return failure.error
         if self._stdin_sent >= end:
             return "sent"
         if self.state != "open":
-            return connection_error(messages.disconnected)
+            return state_error(messages.disconnected)
         return None
 
     def close_stdin(self) -> None:
         """Queue EOF after the stdin already queued."""
         if self.state != "open":
-            raise connection_error(messages.disconnected)
+            raise state_error(messages.disconnected)
         self._close_stdin_queued = True
         self._close_stdin_failure = None
         self.pump()
@@ -305,7 +306,7 @@ class ChannelCore:
         if self._close_stdin_failure is not None:
             return self._close_stdin_failure
         if self.state != "open":
-            return connection_error(messages.disconnected)
+            return state_error(messages.disconnected)
         return None
 
     def pump(self) -> None:
@@ -326,7 +327,7 @@ class ChannelCore:
                 self._stdin_sent += len(chunk)
         except Exception as error:
             # Fails every write still queued; later writes start afresh.
-            self._stdin_failure = _StdinFailure(_as_error(error), self._stdin_sent, self._stdin_queued)
+            self._stdin_failures.append(_StdinFailure(_as_error(error), self._stdin_sent, self._stdin_queued))
             self._stdin_sent = self._stdin_queued
             self._stdin = []
         if not self._stdin and self._close_stdin_queued and not self._close_stdin_sent:
@@ -473,8 +474,9 @@ class ProcessCore:
         self._delivered_cursor = cursor
         self._expected = "started"
         self._buffer: list[_BufferedOutput] = []
-        self._stdout_decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
-        self._stderr_decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+        # utf-8-sig drops a leading byte-order mark, as JS's TextDecoder does.
+        self._stdout_decoder = codecs.getincrementaldecoder("utf-8-sig")(errors="replace")
+        self._stderr_decoder = codecs.getincrementaldecoder("utf-8-sig")(errors="replace")
 
     @property
     def connected(self) -> bool:

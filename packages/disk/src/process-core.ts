@@ -232,8 +232,8 @@ export class ChannelCore {
   /** Bytes of stdin queued and sent so far; a write is done once `stdinSent` reaches its end. */
   private stdinQueued = 0;
   private stdinSent = 0;
-  /** The last failed send: it failed the writes ending in (from, through]. */
-  private stdinFailure?: { error: Error; from: number; through: number };
+  /** Failed sends: each failed the writes ending in (from, through]. */
+  private stdinFailures: { error: Error; from: number; through: number }[] = [];
   private closeStdinQueued = false;
   private closeStdinSent = false;
   private closeStdinFailure?: Error;
@@ -282,7 +282,7 @@ export class ChannelCore {
 
   /** Queue stdin; returns the position `stdinSent` reaches once it is all sent. */
   queueStdin(data: Uint8Array): number {
-    if (this.state !== "open") throw connectionError(messages.disconnected);
+    if (this.state !== "open") throw stateError(messages.disconnected);
     for (let offset = 0; offset < data.length; offset += MAX_DATA) {
       this.stdin.push(data.subarray(offset, offset + MAX_DATA));
     }
@@ -293,16 +293,16 @@ export class ChannelCore {
 
   /** Whether the write ending at `end` was sent, failed, or is still waiting. */
   stdinOutcome(end: number): "sent" | Error | undefined {
-    const failure = this.stdinFailure;
-    if (failure && end > failure.from && end <= failure.through) return failure.error;
+    const failure = this.stdinFailures.find((f) => end > f.from && end <= f.through);
+    if (failure) return failure.error;
     if (this.stdinSent >= end) return "sent";
-    if (this.state !== "open") return connectionError(messages.disconnected);
+    if (this.state !== "open") return stateError(messages.disconnected);
     return undefined;
   }
 
   /** Queue EOF after the stdin already queued. */
   closeStdin(): void {
-    if (this.state !== "open") throw connectionError(messages.disconnected);
+    if (this.state !== "open") throw stateError(messages.disconnected);
     this.closeStdinQueued = true;
     this.closeStdinFailure = undefined;
     this.pump();
@@ -312,7 +312,7 @@ export class ChannelCore {
   get closeStdinOutcome(): "sent" | Error | undefined {
     if (this.closeStdinSent) return "sent";
     if (this.closeStdinFailure) return this.closeStdinFailure;
-    if (this.state !== "open") return connectionError(messages.disconnected);
+    if (this.state !== "open") return stateError(messages.disconnected);
     return undefined;
   }
 
@@ -331,7 +331,7 @@ export class ChannelCore {
     } catch (error) {
       // Fails every write still queued; later writes start afresh.
       const failure = error instanceof Error ? error : stateError(String(error));
-      this.stdinFailure = { error: failure, from: this.stdinSent, through: this.stdinQueued };
+      this.stdinFailures.push({ error: failure, from: this.stdinSent, through: this.stdinQueued });
       this.stdinSent = this.stdinQueued;
       this.stdin = [];
     }

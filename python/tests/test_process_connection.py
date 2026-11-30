@@ -440,3 +440,18 @@ async def test_a_run_cancelled_before_the_process_starts_releases_its_channel(ar
         await asyncio.wait_for(sandbox.run.aio("slow"), 0.2)
     await settle()
     assert RuntimeSocket.instances[0].bodies() == ["start", "detach"]
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_wait_leaves_the_process_attached_for_a_later_wait(archil, runtime):
+    sandbox = await archil.sandboxes.get.aio("sbx-1")
+    process = await sandbox.run.aio("sleep")
+    socket = RuntimeSocket.instances[0]
+    with pytest.raises(asyncio.TimeoutError):
+        await asyncio.wait_for(process.wait.aio(), 0.1)
+    await settle()
+    assert "detach" not in socket.bodies()
+    assert process.connected
+    socket.output(1, 0, b"late")
+    socket.exit(1)
+    assert (await process.wait.aio()).stdout == "late"

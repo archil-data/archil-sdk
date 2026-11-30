@@ -114,6 +114,7 @@ class _BinaryConnection:
         self._writes: collections.deque[bytes] = collections.deque()
         self._buffered = 0
         self._writer: Optional[asyncio.Task[None]] = None
+        self._closing: Optional[asyncio.Task[None]] = None
         self.core = ConnectionCore(self)
         self._reader = self._loop.create_task(self._read())
 
@@ -156,7 +157,8 @@ class _BinaryConnection:
     def close_socket(self) -> None:
         if self._reader is not asyncio.current_task() and not self._reader.done():
             self._reader.cancel()
-        self._loop.create_task(self._close_after_writes())
+        # Held so the task is not collected before the socket closes.
+        self._closing = self._loop.create_task(self._close_after_writes())
 
     async def _close_after_writes(self) -> None:
         # Frames already queued, such as a detach, go out before the close.

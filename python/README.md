@@ -343,7 +343,9 @@ Omitting it keeps the sandbox's default working directory.
 Terminal processes merge output into stdout; non-terminal processes keep
 stdout and stderr separate. `output()` yields raw bytes with their stream and
 absolute offset; one iterator may consume each handle, and leaving it early
-disconnects from a running process. `close_stdin()` delivers EOF to a
+disconnects from a running process. To leave an `async for` early, wrap the
+iterator in `contextlib.aclosing()`, so it closes at once rather than when
+Python collects it. `close_stdin()` delivers EOF to a
 non-terminal process. `send_input()` returns once the runtime has accepted the
 input, waiting while the process is not reading it. `disconnect()` only closes
 the client connection; `kill()` terminates the process. Set

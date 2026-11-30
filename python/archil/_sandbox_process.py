@@ -31,6 +31,8 @@ class _SandboxProcess:
         self._waiters: list[asyncio.Future[None]] = []
         # Settles once on_output has handled the last chunk.
         self._delivered: Optional[asyncio.Task[None]] = None
+        # Whether wait() consumes the output because nothing else does.
+        self._wait_consumes = False
         self._core = ProcessCore(process_id, cursor, collect_output, self._changed)
 
     @property
@@ -131,8 +133,9 @@ class _SandboxProcess:
     async def wait(self) -> SandboxProcessResult:
         if not self._core.iterator_taken:
             self._core.begin_iterating()
-            async for _output in self._iterate_output():
-                pass  # Collect or discard while waiting.
+            self._wait_consumes = True
+        if self._wait_consumes:
+            await self._drain()
         if self._delivered is not None:
             await self._delivered
         await self._until(lambda: self._core.done)
@@ -140,6 +143,22 @@ class _SandboxProcess:
             raise self._core.error
         assert self._core.result is not None
         return self._core.result
+
+    async def _drain(self) -> None:
+        """Collect or discard the output until exit. Unlike the iterator it never
+        detaches, so a wait() that is cancelled leaves the process attached and a
+        later wait() carries on."""
+        while True:
+            try:
+                step = self._core.next()
+            except Exception:
+                self._core.stopped_iterating()
+                raise
+            if step == "end":
+                self._core.stopped_iterating()
+                return
+            if step == "wait":
+                await self._change()
 
     def _deliver_to(self, handler: SandboxProcessOutputHandler) -> None:
         """Feed the output to ``handler``, waiting for each call that returns an awaitable."""

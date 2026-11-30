@@ -1283,6 +1283,23 @@ class SandboxProcess:
 
     wait: __wait_spec
 
+    class ___drain_spec(typing_extensions.Protocol):
+        def __call__(self, /) -> None:
+            """Collect or discard the output until exit. Unlike the iterator it never
+            detaches, so a wait() that is cancelled leaves the process attached and a
+            later wait() carries on.
+            """
+            ...
+
+        async def aio(self, /) -> None:
+            """Collect or discard the output until exit. Unlike the iterator it never
+            detaches, so a wait() that is cancelled leaves the process attached and a
+            later wait() carries on.
+            """
+            ...
+
+    _drain: ___drain_spec
+
     class ___deliver_to_spec(typing_extensions.Protocol):
         def __call__(self, /, handler: collections.abc.Callable[[archil._models.SandboxProcessOutput], None]) -> None:
             """Feed the output to ``handler``, waiting for each call that returns an awaitable."""
