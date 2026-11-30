@@ -1,6 +1,7 @@
+import type { components } from "@archildata/api-types";
 import type { ApiClient } from "./client.js";
 import { buildQuery } from "./api-fetch.js";
-import { type ExecVmOptions, execVmBody } from "./exec-options.js";
+import { completedExec, type ExecVmOptions, execVmBody, restExecBody } from "./exec-options.js";
 import { unwrap, unwrapEmpty } from "./client.js";
 import { ArchilS3Error, parseS3Error } from "./errors.js";
 import { parseXml } from "./s3xml.js";
@@ -417,6 +418,12 @@ export class Disk implements FileSystem {
   readonly region: string;
   readonly createdAt: string;
   readonly fsHandlerStatus?: string;
+  /**
+   * Latest recorded time a client mounted the disk or refreshed its mount; a
+   * mounted client refreshes every few minutes. Reads and writes do not change it.
+   */
+  readonly lastMountedAt?: string;
+  /** @deprecated The API no longer returns it; use {@link lastMountedAt}. */
   readonly lastAccessed?: string;
   readonly activeDataBytes?: number;
   readonly totalDataBytes?: number;
@@ -450,7 +457,9 @@ export class Disk implements FileSystem {
     this.region = data.region;
     this.createdAt = data.createdAt;
     this.fsHandlerStatus = data.fsHandlerStatus;
-    this.lastAccessed = data.lastAccessed;
+    this.lastMountedAt = data.lastMountedAt ?? undefined;
+    // Only control planes from before lastMountedAt still send it.
+    this.lastAccessed = (data as { lastAccessed?: string }).lastAccessed;
     this.activeDataBytes = data.activeDataBytes;
     this.totalDataBytes = data.totalDataBytes;
     this.dataSize = data.activeDataBytes;
@@ -476,7 +485,7 @@ export class Disk implements FileSystem {
       region: this.region,
       createdAt: this.createdAt,
       fsHandlerStatus: this.fsHandlerStatus,
-      lastAccessed: this.lastAccessed,
+      lastMountedAt: this.lastMountedAt,
       activeDataBytes: this.activeDataBytes,
       totalDataBytes: this.totalDataBytes,
       monthlyUsage: this.monthlyUsage,
@@ -718,14 +727,16 @@ export class Disk implements FileSystem {
    * Blocks until the command completes and returns stdout, stderr, and exit code.
    */
   async exec(command: string, options?: ExecVmOptions): Promise<ExecResult> {
-    return unwrap<ExecResult>(
-      retryApiRequest(
-        () =>
-          this._client.POST("/api/disks/{id}/exec", {
-            params: { path: { id: this.id } },
-            body: { ...execVmBody(options), command },
-          }),
-        "connect",
+    return unwrap(
+      completedExec<ExecResult>(
+        retryApiRequest(
+          () =>
+            this._client.POST("/api/disks/{id}/exec", {
+              params: { path: { id: this.id } },
+              body: restExecBody<components["schemas"]["ExecDiskRequest"]>({ ...execVmBody(options), command }),
+            }),
+          "connect",
+        ),
       ),
     );
   }

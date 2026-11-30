@@ -186,7 +186,14 @@ class _Disk:
         return self._data.fs_handler_status
 
     @property
+    def last_mounted_at(self) -> Optional[str]:
+        """Latest recorded time a client mounted the disk or refreshed its mount; a
+        mounted client refreshes every few minutes. Reads and writes do not change it."""
+        return self._data.last_mounted_at
+
+    @property
     def last_accessed(self) -> Optional[str]:
+        """Deprecated: the API no longer returns it; use ``last_mounted_at``."""
         return self._data.last_accessed
 
     @property

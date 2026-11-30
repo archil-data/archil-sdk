@@ -12,7 +12,7 @@ change is made once and checked against both.
 | Socket shell: opening, pooling, timers, writes | `src/process-connection.ts` | `archil/_process_connection.py` |
 | Handle shell: promises/awaits and the output iterator | `src/sandbox-process.ts` | `archil/_sandbox_process.py` |
 | Generated constants and error messages | `src/generated/process-spec.ts` | `archil/_process_spec.py` |
-| Protocol schema | `@archildata/api-types/process` | `archil/_process_proto.py`, generated from that package |
+| Protocol schema | `@archildata/api-types/process` | `archil_api_types.process_pb2`, from `archil-api-types[process]` |
 
 The two cores are line-for-line copies: the same classes, methods, and branches
 in the same order. The shells differ only where the languages do.
@@ -27,9 +27,10 @@ in the same order. The shells differ only where the languages do.
    and `cd python && uv run pytest tests/test_process_scenarios.py`.
 5. Add one changeset naming both packages.
 
-Bumping `@archildata/api-types` in `packages/disk` also needs
-`pnpm generate:process`, which rebuilds Python's schema from the new version.
-CI fails while any generated file is stale.
+The archil repo publishes `@archildata/api-types` and `archil-api-types` together,
+at one version, from the same schema. Bump both pins together
+(`packages/disk/package.json` and `python/pyproject.toml`); `pnpm generate:process`
+fails while they differ, and CI fails while any generated file is stale.
 
 ## Scenarios
 

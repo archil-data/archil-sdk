@@ -171,6 +171,8 @@ class DiskData:
     region: str
     created_at: str
     fs_handler_status: Optional[str] = None
+    last_mounted_at: Optional[str] = None
+    # Deprecated: only control planes from before lastMountedAt still send it.
     last_accessed: Optional[str] = None
     active_data_bytes: Optional[int] = None
     total_data_bytes: Optional[int] = None
@@ -198,6 +200,7 @@ class DiskData:
             region=d["region"],
             created_at=d["createdAt"],
             fs_handler_status=d.get("fsHandlerStatus"),
+            last_mounted_at=d.get("lastMountedAt"),
             last_accessed=d.get("lastAccessed"),
             active_data_bytes=d.get("activeDataBytes"),
             total_data_bytes=d.get("totalDataBytes"),

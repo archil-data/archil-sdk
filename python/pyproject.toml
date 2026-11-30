@@ -15,7 +15,8 @@ classifiers = [
 ]
 dependencies = [
     "httpx[http2]>=0.27",
-    "protobuf>=4.25",
+    # The process protocol's messages; versioned with packages/disk's @archildata/api-types.
+    "archil-api-types[process]==0.0.109",
     "synchronicity>=0.12.3",
     "websockets>=13",
 ]

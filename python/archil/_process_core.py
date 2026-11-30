@@ -14,7 +14,7 @@ import codecs
 from dataclasses import dataclass
 from typing import Any, Callable, Literal, Optional, Protocol, Union
 
-from . import _process_proto as pb
+from archil_api_types import process_pb2 as pb
 from ._models import SandboxProcessOutput, SandboxProcessResult
 from ._process_spec import (
     CODE_CONNECTION_CLOSED,
@@ -29,9 +29,9 @@ from ._process_spec import (
 )
 
 # Flow-control limits; process.proto, which generates these, states the rules.
-MAX_DATA: int = pb.Limits["MAX_DATA_BYTES"]
-INITIAL_WINDOW: int = pb.Limits["INITIAL_WINDOW"]
-_MIN_DATA_COST: int = pb.Limits["MIN_DATA_COST"]
+MAX_DATA: int = pb.MAX_DATA_BYTES
+INITIAL_WINDOW: int = pb.INITIAL_WINDOW
+_MIN_DATA_COST: int = pb.MIN_DATA_COST
 
 
 def data_cost(length: int) -> int:

@@ -50,12 +50,12 @@ jobs:
       - name: Typecheck
         run: pnpm run typecheck
 
-      # The JS and Python process cores share spec/process.json and the
-      # protocol schema from @archildata/api-types; both read generated files.
+      # The JS and Python process cores share spec/process.json, and pin the
+      # same release of the generated API types.
       - name: Generated process files are current
         run: |
           pnpm run generate:process
-          git diff --exit-code -- packages/disk/src/generated python/archil/_process_spec.py python/archil/_process_proto.py
+          git diff --exit-code -- packages/disk/src/generated python/archil/_process_spec.py
 
       - name: Test
         run: pnpm run test

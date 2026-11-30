@@ -471,7 +471,15 @@ class Disk:
         ...
 
     @property
+    def last_mounted_at(self) -> str | None:
+        """Latest recorded time a client mounted the disk or refreshed its mount; a
+        mounted client refreshes every few minutes. Reads and writes do not change it.
+        """
+        ...
+
+    @property
     def last_accessed(self) -> str | None:
+        """Deprecated: the API no longer returns it; use ``last_mounted_at``."""
         ...
 
     @property

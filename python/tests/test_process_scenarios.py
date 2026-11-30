@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 from google.protobuf import json_format
 
-from archil import _process_proto as pb
+from archil_api_types import process_pb2 as pb
 from archil._process_core import ChannelCore, ConnectionCore, ControlCore, ProcessCore
 from archil._process_spec import messages
 

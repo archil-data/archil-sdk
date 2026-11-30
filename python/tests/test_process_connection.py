@@ -16,7 +16,7 @@ from websockets.protocol import State
 import archil._process_connection as connection_module
 import archil._sandbox as sandbox_module
 from archil import ArchilApiError, SandboxProcessOutput
-from archil import _process_proto as pb
+from archil_api_types import process_pb2 as pb
 from conftest import error_envelope, ok_envelope
 from test_sandboxes import NOW, sandbox_json
 
