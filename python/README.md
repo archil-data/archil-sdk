@@ -704,6 +704,37 @@ pip install "archil[langchain]"       # LangChain / LangGraph
 
 Expose a subset of tools with `tools=[...]` (e.g. read-only research: `d.agent_tools(tools=["read_file", "list_files", "grep"])`). To give an agent read-only access to a disk in a workspace, mount it with `ExecMountSpec(disk=d, read_only=True)` — `write_file` / `delete_file` then return an error instead of mutating it.
 
+## OpenAI Agents SDK sandboxes
+
+Run [OpenAI Agents SDK](https://openai.github.io/openai-agents-python/sandbox_agents/) sandbox agents in Archil sandboxes. Pass `ArchilSandboxClient` to `SandboxRunConfig`; each run gets its own sandbox, and the runner deletes it when the run ends.
+
+```bash
+pip install "archil[openai-agents-sandbox]"
+```
+
+```python
+from agents import Runner
+from agents.run import RunConfig
+from agents.sandbox import SandboxAgent, SandboxRunConfig
+from agents.sandbox.capabilities import Shell
+from archil.openai_agents import ArchilDiskMount, ArchilSandboxClient, ArchilSandboxClientOptions
+
+agent = SandboxAgent(name="dev", instructions="Work in /workspace.", capabilities=[Shell()])
+run_config = RunConfig(
+    sandbox=SandboxRunConfig(
+        client=ArchilSandboxClient(),  # ARCHIL_API_KEY / ARCHIL_REGION, or pass an Archil client
+        options=ArchilSandboxClientOptions(
+            base_image="python:3.12-slim",
+            # Keep the workspace on a disk: a later run that mounts it sees the same files.
+            disks=(ArchilDiskMount(disk_id="dsk-abc123", path="/workspace"),),
+        ),
+    )
+)
+result = await Runner.run(agent, "Write a script that prints the first 10 primes and run it.", run_config=run_config)
+```
+
+The workspace root is `/workspace`. `ArchilSandboxClientOptions` takes `base_image` or `image_id`, `vcpu_count`, `mem_size_mib`, `env`, `max_ttl_seconds`, `idle_ttl_seconds`, and `disks`. SDK workspace snapshots are tar archives of the workspace and leave out mounted disks, whose contents are already durable; with a disk at `/workspace` the snapshot is empty. Resuming a saved session reattaches to its sandbox while it is still running or paused, and otherwise boots a new one. Manifest mounts (`S3Mount` and the like), sandbox-local users, PTY sessions, and exposed ports are not supported.
+
 ## Connecting to a disk's data plane
 
 To run a command against a disk, use `Disk.exec()` — it returns stdout, stderr, and an exit code from an Archil-managed container with the disk pre-mounted. No local filesystem involved.

@@ -77,8 +77,12 @@ jobs:
         working-directory: python
         run: |
           uv venv
-          uv pip install -e .
+          uv pip install -e '.[openai-agents-sandbox]'
 
       - name: Run integration test
         working-directory: python
         run: uv run --no-sync python integration/sdk_integration_test.py
+
+      - name: Run OpenAI Agents sandbox integration test
+        working-directory: python
+        run: uv run --no-sync python integration/openai_agents_sandbox_test.py
