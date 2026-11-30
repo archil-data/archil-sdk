@@ -122,6 +122,7 @@ export {
   ArchilError,
   ArchilApiError,
   ArchilS3Error,
+  ExecFailedError,
   ImageBuildError,
   SandboxFileTransferError,
   SandboxPauseError,

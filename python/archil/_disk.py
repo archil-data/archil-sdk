@@ -8,6 +8,7 @@ from typing import AsyncIterator, List, Literal, Optional, Union
 from urllib.parse import quote
 from xml.etree.ElementTree import ParseError
 
+from ._exec import run_exec
 from ._http import BodyType, _Transport
 from ._models import (
     AuthorizedUser,
@@ -408,6 +409,7 @@ class _Disk:
         vcpu_count: Optional[int] = None,
         mem_size_mib: Optional[int] = None,
         network: Optional[SandboxNetwork] = None,
+        timeout_seconds: Optional[int] = None,
     ) -> ExecResult:
         """Execute a command in a container with this disk mounted. Blocks until
         the command completes and returns stdout, stderr, and exit code.
@@ -419,22 +421,23 @@ class _Disk:
         Without either, the command runs in Archil's exec image.
         ``vcpu_count`` (1-32, default 2) and ``mem_size_mib`` (256-65536,
         default 4096) size the VM. ``network`` sets an egress policy (not
-        available on free plans)."""
-        data = await self._transport.request_json(
-            "POST",
+        available on free plans). ``timeout_seconds`` (default 300, at most
+        86400) stops the command after that long."""
+        return await run_exec(
+            self._transport,
             f"/api/disks/{self.id}/exec",
-            json={
+            {
                 **exec_vm_body(
                     base_image=base_image,
                     image_id=image_id,
                     vcpu_count=vcpu_count,
                     mem_size_mib=mem_size_mib,
                     network=network,
+                    timeout_seconds=timeout_seconds,
                 ),
                 "command": command,
             },
         )
-        return ExecResult.from_json(data)
 
     async def grep(
         self,

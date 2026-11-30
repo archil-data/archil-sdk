@@ -1,6 +1,6 @@
 import type { ApiClient } from "./client.js";
 import { buildQuery } from "./api-fetch.js";
-import { type ExecVmOptions, execVmBody } from "./exec-options.js";
+import { type ExecVmOptions, execVmBody, runExec } from "./exec-options.js";
 import { unwrap, unwrapEmpty } from "./client.js";
 import { ArchilS3Error, parseS3Error } from "./errors.js";
 import { parseXml } from "./s3xml.js";
@@ -718,15 +718,11 @@ export class Disk implements FileSystem {
    * Blocks until the command completes and returns stdout, stderr, and exit code.
    */
   async exec(command: string, options?: ExecVmOptions): Promise<ExecResult> {
-    return unwrap<ExecResult>(
-      retryApiRequest(
-        () =>
-          this._client.POST("/api/disks/{id}/exec", {
-            params: { path: { id: this.id } },
-            body: { ...execVmBody(options), command },
-          }),
-        "connect",
-      ),
+    return runExec(this._client, () =>
+      this._client.POST("/api/disks/{id}/exec", {
+        params: { path: { id: this.id } },
+        body: { ...execVmBody(options), command },
+      }),
     );
   }
 
