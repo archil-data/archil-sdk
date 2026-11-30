@@ -359,11 +359,19 @@ class _Archil:
 
     async def close(self) -> None:
         """Close the underlying HTTP connections. Optional — also usable as a
-        context manager (``with Archil(...) as archil:``)."""
+        context manager (``with Archil(...) as archil:``). Also closes streamed
+        execs' connections, which stops any still running."""
+        self._close_exec_connection()
         await self._transport.aclose()
 
     async def __aenter__(self) -> "_Archil":
         return self
 
     async def __aexit__(self, exc_type, exc, tb) -> None:
+        self._close_exec_connection()
         await self._transport.aclose()
+
+    def _close_exec_connection(self) -> None:
+        if self._exec_connection is not None:
+            self._exec_connection.disconnect()
+            self._exec_connection = None

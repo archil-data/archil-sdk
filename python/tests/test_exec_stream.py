@@ -175,3 +175,12 @@ async def test_an_execs_terminal_cannot_be_resized_and_conflicting_images_are_re
 def test_a_waiting_exec_still_needs_disks(client):
     with pytest.raises(TypeError, match="needs disks"):
         client.exec(command="true")
+
+
+@pytest.mark.asyncio
+async def test_closing_the_client_closes_streamed_exec_connections(client):
+    process = await client.exec.aio(stream=True, command="sleep 600")
+    await client.close.aio()
+    await asyncio.sleep(0.05)
+    assert ExecEndpoint.instances[0].closed
+    assert not process.connected

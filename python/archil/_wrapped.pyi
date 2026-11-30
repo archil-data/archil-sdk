@@ -89,13 +89,15 @@ class Archil:
     class __close_spec(typing_extensions.Protocol):
         def __call__(self, /) -> None:
             """Close the underlying HTTP connections. Optional — also usable as a
-            context manager (``with Archil(...) as archil:``).
+            context manager (``with Archil(...) as archil:``). Also closes streamed
+            execs' connections, which stops any still running.
             """
             ...
 
         async def aio(self, /) -> None:
             """Close the underlying HTTP connections. Optional — also usable as a
-            context manager (``with Archil(...) as archil:``).
+            context manager (``with Archil(...) as archil:``). Also closes streamed
+            execs' connections, which stops any still running.
             """
             ...
 
@@ -111,6 +113,9 @@ class Archil:
         ...
 
     async def __aexit__(self, exc_type, exc, tb) -> None:
+        ...
+
+    def _close_exec_connection(self) -> None:
         ...
 
 
