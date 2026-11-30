@@ -513,8 +513,8 @@ replay buffered output from the beginning, or pass `{ offset: process.cursor }`
 to continue where the previous connection stopped. Iterating `output` yields
 raw bytes with their stream and absolute offset; one iterator may consume each
 handle. Call `closeStdin()` to deliver EOF
-to a non-terminal process. `sendInput()` streams large input as 1 MiB WebSocket
-frames. Set `collectOutput: false` to stream through `output` without
+to a non-terminal process. `sendInput()` resolves once the runtime has
+accepted the input, waiting while the process is not reading it. Set `collectOutput: false` to stream through `output` without
 retaining decoded output in the process handle or result. The `onOutput`
 option is deprecated; iterate `output` instead. Resize and kill use
 separate one-shot process controls, so they do not wait behind stdin.

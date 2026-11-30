@@ -6,6 +6,8 @@ on:
       - main
     paths:
       - 'packages/**'
+      - 'spec/**'
+      - 'scripts/generate-process.mjs'
       - 'package.json'
       - 'pnpm-lock.yaml'
       - 'pnpm-workspace.yaml'
@@ -14,6 +16,8 @@ on:
   pull_request:
     paths:
       - 'packages/**'
+      - 'spec/**'
+      - 'scripts/generate-process.mjs'
       - 'package.json'
       - 'pnpm-lock.yaml'
       - 'pnpm-workspace.yaml'
@@ -45,6 +49,13 @@ jobs:
 
       - name: Typecheck
         run: pnpm run typecheck
+
+      # The JS and Python process cores share spec/process.json and the
+      # protocol schema from @archildata/api-types; both read generated files.
+      - name: Generated process files are current
+        run: |
+          pnpm run generate:process
+          git diff --exit-code -- packages/disk/src/generated python/archil/_process_spec.py python/archil/_process_proto.py
 
       - name: Test
         run: pnpm run test

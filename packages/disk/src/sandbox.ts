@@ -1,5 +1,5 @@
 import { SandboxDesktop } from "./sandbox-desktop.js";
-import { ProcessOutputBuffer } from "./process-output-buffer.js";
+import { ControlCore, isSessionRejected } from "./process-core.js";
 import { ProcessConnection, type ProcessEndpoint } from "./process-connection.js";
 import type { components } from "@archildata/api-types";
 import type { ApiClient } from "./client.js";
@@ -294,7 +294,6 @@ export class Sandbox {
   /** @internal */
   private readonly _client: ApiClient;
   private readonly _processConnection: ProcessConnection;
-  private readonly _processOutput = new ProcessOutputBuffer();
 
   /** @internal */
   constructor(data: SandboxWire, client: ApiClient) {
@@ -409,7 +408,6 @@ export class Sandbox {
         processId,
         offset,
         options.collectOutput ?? true,
-        this._processOutput,
         () => this._processConnection.open(),
         (request) => this._control(request),
       );
@@ -419,7 +417,7 @@ export class Sandbox {
       } catch (error) {
         // A connection stays bound to the host its container was on; once the sandbox
         // restarts elsewhere, that runtime rejects every new process before it runs.
-        if (retried || !(error instanceof Error && error.message.startsWith("session_rejected:"))) throw error;
+        if (retried || !isSessionRejected(error)) throw error;
         this._processConnection.retire();
       }
     }
@@ -439,46 +437,16 @@ export class Sandbox {
   }
 
   private async _control(request: ProcessControlRequest): Promise<void> {
-    const socket = await this._processConnection.open();
-    const expected = request.type === "kill" ? "killed" : "resized";
+    const channel = await this._processConnection.open();
     await new Promise<void>((resolve, reject) => {
-      socket.addEventListener("message", (message) => {
-        try {
-          const event = message.data as
-            | { type: "killed" | "resized" }
-            | { type: "error"; error: string; message: string };
-          if (event.type === "error") {
-            reject(new Error(`${event.error}: ${event.message}`));
-          } else if (event.type !== expected) {
-            reject(new Error(`Expected ${expected}, received ${event.type}`));
-          } else {
-            resolve();
-          }
-        } catch (error) {
-          reject(error);
-        } finally {
-          socket.close();
-        }
-      }, { once: true });
-      socket.addEventListener("error", () =>
-        reject(new Error(`Process ${request.type} request failed`)),
-      );
-      socket.addEventListener("close", () =>
-        reject(
-          new Error(
-            `Process ${request.type} connection closed before confirmation`,
-          ),
-        ),
-      );
-      try {
-        socket.sendRequest(request);
-      } catch (error) {
-        reject(error);
-        // Never sent, so no reply will release the channel.
-        socket.finish();
-      }
+      const control = new ControlCore(channel, request, () => {
+        if (control.outcome === "done") resolve();
+        else if (control.outcome) reject(control.outcome);
+      });
+      control.start();
     });
   }
+
 
   /** Run a process and wait for it to exit. */
   async exec(

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, Callable, Literal, Optional, Union
+from typing import Any, Awaitable, Callable, Literal, Optional, Union
 
 # ---------------------------------------------------------------------------
 # Output models — parsed from the control-plane JSON (camelCase) into snake_case
@@ -573,7 +573,9 @@ class SandboxProcessOutput:
     data: bytes
 
 
-SandboxProcessOutputHandler = Callable[[SandboxProcessOutput], None]
+# Deprecated: iterate process.output() instead. A handler that returns an
+# awaitable holds back the process's output until it completes.
+SandboxProcessOutputHandler = Callable[[SandboxProcessOutput], Optional[Awaitable[None]]]
 
 
 @dataclass(frozen=True)

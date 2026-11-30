@@ -1,27 +1,20 @@
+"""The process handle's shell: awaits and the output iterator around
+_process_core.py's ProcessCore, which makes every decision.
+packages/disk/src/sandbox-process.ts is the JS counterpart."""
+
 from __future__ import annotations
 
 import asyncio
-import codecs
-import collections
-import json
-from typing import AsyncIterator, Awaitable, Callable, NoReturn, Optional, Union
-
-from websockets.asyncio.client import ClientConnection
+import inspect
+from typing import Any, AsyncIterator, Awaitable, Callable, Optional, Union
 
 from ._models import (
     SandboxProcessOutput,
     SandboxProcessOutputHandler,
     SandboxProcessResult,
     SandboxProcessStatus,
-    SandboxProcessStream,
 )
-
-_STDIN_CHUNK_BYTES = 1024 * 1024
-# Close codes the runtime uses when it ends a connection to a running process.
-_CLOSE_REASONS = {
-    4001: "Process was taken over by another connection",
-    4003: "Process owner disconnected",
-}
+from ._process_core import ChannelCore, ProcessCore
 
 
 class _SandboxProcess:
@@ -29,274 +22,164 @@ class _SandboxProcess:
         self,
         process_id: str,
         cursor: int,
-        on_output: Optional[SandboxProcessOutputHandler],
         collect_output: bool,
-        new_connection: Callable[[], Awaitable[ClientConnection]],
-        control_process: Callable[[dict[str, object]], Awaitable[None]],
+        open_connection: Callable[[], Awaitable[ChannelCore]],
+        control_process: Callable[[dict[str, Any]], Awaitable[None]],
     ) -> None:
-        self._id = process_id
-        self._cursor = cursor
-        self._on_output = on_output
-        self._collect_output = collect_output
-        self._new_connection = new_connection
+        self._open_connection = open_connection
         self._control_process = control_process
-        self._socket: Optional[ClientConnection] = None
-        self._receiver: Optional[asyncio.Task[None]] = None
-        self._ready: Optional[asyncio.Future[None]] = None
-        self._closed: Optional[asyncio.Future[None]] = None
-        self._terminal: Optional[asyncio.Future[SandboxProcessResult]] = None
-        self._connection_error: Optional[BaseException] = None
-        self._close_reason: Optional[str] = None
-        self._result: Optional[SandboxProcessResult] = None
-        self._stdin_closed = False
-        self._stdin_lock = asyncio.Lock()
-        # Output held for output() until it takes it. Held only while no
-        # on_output handler, wait() or finished output() can have it instead.
-        self._pending: collections.deque[SandboxProcessOutput] = collections.deque()
-        self._holding = on_output is None
-        self._iterating = False
-        self._wake = asyncio.Event()
-        self._stdout_decoder = self._decoder()
-        self._stderr_decoder = self._decoder()
-        self.status: SandboxProcessStatus = "running"
-        self.stdout = ""
-        self.stderr = ""
+        self._waiters: list[asyncio.Future[None]] = []
+        # Settles once on_output has handled the last chunk.
+        self._delivered: Optional[asyncio.Task[None]] = None
+        self._core = ProcessCore(process_id, cursor, collect_output, self._changed)
 
     @property
     def id(self) -> str:
-        return self._id
+        return self._core.id
 
     @property
     def cursor(self) -> int:
-        return self._cursor
+        """Next byte after output accepted into the SDK's buffer."""
+        return self._core.cursor
 
     @property
     def connected(self) -> bool:
-        return self._socket is not None
+        return self._core.connected
+
+    @property
+    def status(self) -> SandboxProcessStatus:
+        return self._core.status
+
+    @property
+    def stdout(self) -> str:
+        return self._core.stdout
+
+    @property
+    def stderr(self) -> str:
+        return self._core.stderr
 
     async def send_input(self, data: Union[str, bytes, bytearray, memoryview]) -> None:
+        """Returns once the runtime has accepted the input; waits while the process is not reading."""
         payload = data.encode() if isinstance(data, str) else bytes(data)
-        async with self._stdin_lock:
-            if self._stdin_closed:
-                raise RuntimeError("Process stdin is closed")
-            for offset in range(0, len(payload), _STDIN_CHUNK_BYTES):
-                await self._send(payload[offset : offset + _STDIN_CHUNK_BYTES])
-
-    async def resize(self, *, cols: int, rows: int) -> None:
-        if self.status != "running":
-            raise RuntimeError("Process has exited")
-        await self._control_process(
-            {
-                "type": "resize",
-                "process_id": self._id,
-                "cols": cols,
-                "rows": rows,
-            }
-        )
+        end = self._core.send_input(payload)
+        channel = self._core.channel
+        assert channel is not None
+        await self._until(lambda: channel.stdin_outcome(end) is not None)
+        outcome = channel.stdin_outcome(end)
+        if outcome != "sent":
+            assert isinstance(outcome, Exception)
+            raise outcome
 
     async def close_stdin(self) -> None:
-        async with self._stdin_lock:
-            if self._stdin_closed:
-                return
-            await self._send_json({"type": "close_stdin"})
-            self._stdin_closed = True
-
-    async def disconnect(self) -> None:
-        socket = self._socket
-        closed = self._closed
-        if socket is None:
+        if not self._core.close_stdin():
             return
-        self._socket = None
-        await socket.close()
-        if closed is not None:
-            await closed
+        channel = self._core.channel
+        assert channel is not None
+        await self._until(lambda: channel.close_stdin_outcome is not None)
+        outcome = channel.close_stdin_outcome
+        if outcome == "sent":
+            return
+        self._core.close_stdin_failed()
+        assert isinstance(outcome, Exception)
+        raise outcome
 
-    async def output(self) -> AsyncIterator[SandboxProcessOutput]:
-        """Yield the process's output as it arrives, ending when the process exits.
-
-        Output that arrives before this is called is held for it. A process's
-        output has one consumer: this, an ``on_output`` handler, or ``wait()``
-        called first. Leaving the loop early stops holding output; the process
-        keeps running.
-        """
-        if self._iterating or not self._holding:
-            raise RuntimeError("Process output already has a consumer: output(), on_output or wait()")
-        self._iterating = True
-        try:
-            while True:
-                while self._pending:
-                    yield self._pending.popleft()
-                if self._result is not None:
-                    return
-                if self._closed is None or self._closed.done():
-                    self._raise_closed()
-                self._wake.clear()
-                await self._wake.wait()
-        finally:
-            self._holding = False
-            self._pending.clear()
-
-    async def wait(self) -> SandboxProcessResult:
-        if not self._iterating:
-            # Without an output() consumer nothing would take held output.
-            self._holding = False
-            self._pending.clear()
-        if self._result is not None:
-            return self._result
-        if self._terminal is None or self._closed is None:
-            raise RuntimeError("Process is disconnected")
-        await asyncio.wait((self._terminal, self._closed), return_when=asyncio.FIRST_COMPLETED)
-        if self._result is not None:
-            return self._result
-        self._raise_closed()
-
-    def _raise_closed(self) -> NoReturn:
-        if self._close_reason is not None:
-            raise ConnectionError(self._close_reason)
-        if self._connection_error is not None:
-            raise ConnectionError("Process connection failed") from self._connection_error
-        raise ConnectionError("Process connection closed before exit")
+    async def resize(self, *, cols: int, rows: int) -> None:
+        self._core.check_resize()
+        await self._control_process({"type": "resize", "process_id": self._core.id, "cols": cols, "rows": rows})
 
     async def kill(self) -> None:
-        if self._result is not None:
-            return
-        await self._control_process({"type": "kill", "process_id": self._id})
+        if self._core.killable:
+            await self._control_process({"type": "kill", "process_id": self._core.id})
 
-    async def _connect(self, request: dict[str, object], expected_ready: str) -> None:
-        loop = asyncio.get_running_loop()
-        self._ready = loop.create_future()
-        self._closed = loop.create_future()
-        self._terminal = loop.create_future()
-        socket = await self._new_connection()
-        self._socket = socket
-        self._receiver = asyncio.create_task(self._receive(socket, expected_ready))
-        try:
-            await self._send_json(request)
-            await self._ready
-        except BaseException:
-            await socket.close()
-            raise
+    async def disconnect(self) -> None:
+        self._core.disconnect()
+        await self._until(lambda: self._core.channel is None or self._core.channel_closed)
+        self._core.disconnected()
 
-    async def _receive(self, socket: ClientConnection, expected_ready: str) -> None:
+    async def output(self) -> AsyncIterator[SandboxProcessOutput]:
+        """Yield the process's output as it arrives, ending once it exits and its
+        output has been taken.
+
+        A process's output has one consumer: this iterator or an ``on_output``
+        handler. Leaving the loop early disconnects from a process that is still
+        running, without stopping it.
+        """
+        self._core.begin_iterating()
+        outputs = self._iterate_output()
         try:
-            async for message in socket:
-                if isinstance(message, str):
-                    self._handle_control(json.loads(message), expected_ready)
-                else:
-                    output = self._handle_output(bytes(message))
-                    if output is not None and self._holding:
-                        self._pending.append(output)
-                        self._wake.set()
-                    elif output is not None and self._on_output is not None:
-                        try:
-                            self._on_output(output)
-                        except Exception as error:
-                            asyncio.get_running_loop().call_exception_handler(
-                                {
-                                    "message": "Sandbox process output callback failed",
-                                    "exception": error,
-                                }
-                            )
-        except Exception as error:
-            self._connection_error = error
-            self._fail(self._ready, error)
-            await socket.close()
+            async for output in outputs:
+                yield output
         finally:
-            reason = _CLOSE_REASONS.get(getattr(socket, "close_code", None))
-            if reason is not None and self._result is None:
-                self._close_reason = reason
-            if self._socket is socket:
-                self._socket = None
-            self._fail(self._ready, ConnectionError("Process connection closed before ready"))
-            if self._closed is not None and not self._closed.done():
-                self._closed.set_result(None)
-            self._wake.set()
+            await outputs.aclose()
 
-    async def _send_json(self, message: dict[str, object]) -> None:
-        await self._send(json.dumps(message, separators=(",", ":")))
+    async def _iterate_output(self) -> AsyncIterator[SandboxProcessOutput]:
+        """The output iterator, for a consumer that has already called begin_iterating."""
+        try:
+            while True:
+                step = self._core.next()
+                if step == "end":
+                    return
+                if step == "wait":
+                    await self._change()
+                else:
+                    yield step
+        finally:
+            if self._core.stop_needs_disconnect:
+                await self.disconnect()
+            self._core.stopped_iterating()
 
-    async def _send(self, message: Union[str, bytes]) -> None:
-        socket = self._socket
-        if socket is None:
-            raise RuntimeError("Process is disconnected")
-        await socket.send(message)
+    async def wait(self) -> SandboxProcessResult:
+        if not self._core.iterator_taken:
+            self._core.begin_iterating()
+            async for _output in self._iterate_output():
+                pass  # Collect or discard while waiting.
+        if self._delivered is not None:
+            await self._delivered
+        await self._until(lambda: self._core.done)
+        if self._core.error is not None:
+            raise self._core.error
+        assert self._core.result is not None
+        return self._core.result
 
-    def _handle_control(self, event: dict, expected_ready: str) -> None:
-        event_type = event.get("type")
-        if event_type in ("started", "attached"):
-            if event_type != expected_ready:
-                raise RuntimeError(f"Expected {expected_ready}, received {event_type}")
-            process_id = event["process_id"]
-            if self._id and self._id != process_id:
-                raise RuntimeError("Runtime returned a different process ID")
-            self._id = process_id
-            if self._ready is not None and not self._ready.done():
-                self._ready.set_result(None)
-            return
-        if event_type == "exit":
-            self._finish(event)
-            return
-        if event_type == "error":
-            raise RuntimeError(f"{event['error']}: {event['message']}")
+    def _deliver_to(self, handler: SandboxProcessOutputHandler) -> None:
+        """Feed the output to ``handler``, waiting for each call that returns an awaitable."""
+        self._core.begin_iterating()
+        outputs = self._iterate_output()
 
-    def _handle_output(self, frame: bytes) -> Optional[SandboxProcessOutput]:
-        if len(frame) < 9 or frame[0] not in (1, 2):
-            raise RuntimeError("Invalid process output frame")
-        offset = int.from_bytes(frame[1:9], "big")
-        payload = frame[9:]
-        end = offset + len(payload)
-        if end <= self._cursor:
-            return None
-        if offset > self._cursor:
-            self._flush_decoders()
-            self._cursor = offset
-        skip = max(0, self._cursor - offset)
-        unread = payload[skip:]
-        unread_offset = offset + skip
-        self._cursor = end
-        stream: SandboxProcessStream = "stdout" if frame[0] == 1 else "stderr"
-        if self._collect_output:
-            decoder = self._stdout_decoder if stream == "stdout" else self._stderr_decoder
-            self._append_text(stream, decoder.decode(unread))
-        return SandboxProcessOutput(stream, unread_offset, unread)
+        async def deliver() -> None:
+            try:
+                async for output in outputs:
+                    result = handler(output)
+                    if inspect.isawaitable(result):
+                        await result
+            except Exception as error:
+                # The handler's error is what wait() reports; the process keeps running.
+                self._core.fail(error)
+                await outputs.aclose()
+                if self._core.exit is None:
+                    await self.disconnect()
 
-    def _finish(self, event: dict) -> None:
-        if self._result is not None:
-            return
-        self._stdin_closed = True
-        self._flush_decoders()
-        self._cursor = max(self._cursor, event["cursor"])
-        self.status = event["status"]
-        self._result = SandboxProcessResult(
-            status=event["status"],
-            exit_code=event.get("exit_code"),
-            exit_reason=event.get("exit_reason"),
-            stdout=self.stdout,
-            stderr=self.stderr,
-        )
-        if self._terminal is not None and not self._terminal.done():
-            self._terminal.set_result(self._result)
-        self._wake.set()
+        self._delivered = asyncio.ensure_future(deliver())
 
-    @staticmethod
-    def _decoder():
-        return codecs.getincrementaldecoder("utf-8")(errors="replace")
+    async def _connect(self, request: dict[str, Any]) -> None:
+        channel = await self._open_connection()
+        self._core.connect(channel, request)
+        await self._until(lambda: self._core.ready != "pending")
+        if isinstance(self._core.ready, Exception):
+            raise self._core.ready
 
-    def _append_text(self, stream: SandboxProcessStream, data: str) -> None:
-        if stream == "stdout":
-            self.stdout += data
-        else:
-            self.stderr += data
+    def _changed(self) -> None:
+        waiters, self._waiters = self._waiters, []
+        for waiter in waiters:
+            if not waiter.done():
+                waiter.set_result(None)
 
-    def _flush_decoders(self) -> None:
-        if not self._collect_output:
-            return
-        self._append_text("stdout", self._stdout_decoder.decode(b"", final=True))
-        self._append_text("stderr", self._stderr_decoder.decode(b"", final=True))
-        self._stdout_decoder = self._decoder()
-        self._stderr_decoder = self._decoder()
+    def _change(self) -> Awaitable[None]:
+        """Resolves on the core's next change."""
+        waiter: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        self._waiters.append(waiter)
+        return waiter
 
-    @staticmethod
-    def _fail(future: Optional[asyncio.Future], error: BaseException) -> None:
-        if future is not None and not future.done():
-            future.set_exception(error)
+    async def _until(self, condition: Callable[[], bool]) -> None:
+        while not condition():
+            await self._change()

@@ -1,0 +1,68 @@
+# Shared SDK spec
+
+The JS (`packages/disk`) and Python (`python`) SDKs implement the sandbox process
+protocol (`archil.connect.v2`) the same way. What they share lives here so a
+change is made once and checked against both.
+
+## How the process code is laid out
+
+| | JS | Python |
+|---|---|---|
+| Core: every protocol decision, no I/O | `src/process-core.ts` | `archil/_process_core.py` |
+| Socket shell: opening, pooling, timers, writes | `src/process-connection.ts` | `archil/_process_connection.py` |
+| Handle shell: promises/awaits and the output iterator | `src/sandbox-process.ts` | `archil/_sandbox_process.py` |
+| Generated constants and error messages | `src/generated/process-spec.ts` | `archil/_process_spec.py` |
+| Protocol schema | `@archildata/api-types/process` | `archil/_process_proto.py`, generated from that package |
+
+The two cores are line-for-line copies: the same classes, methods, and branches
+in the same order. The shells differ only where the languages do.
+
+## Changing process behavior
+
+1. Write the case in `scenarios/process/` first.
+2. Change `process-core.ts`, then make the same change in `_process_core.py`.
+3. For a new constant or error message, edit `process.json` and run
+   `pnpm generate:process`.
+4. Run both: `pnpm --filter disk exec vitest run test/process-scenarios.test.ts`
+   and `cd python && uv run pytest tests/test_process_scenarios.py`.
+5. Add one changeset naming both packages.
+
+Bumping `@archildata/api-types` in `packages/disk` also needs
+`pnpm generate:process`, which rebuilds Python's schema from the new version.
+CI fails while any generated file is stale.
+
+## Scenarios
+
+Each file in `scenarios/process/` is a list of scenarios. A scenario drives one
+connection core through `steps`. Each step does one thing and may `expect`
+results afterwards.
+
+Steps:
+
+- `start` / `attach`: open a channel and connect a process to it (`request`,
+  `processId`, `offset`, `shared`, `collectOutput`).
+- `control`: send a kill or resize (`request`) for the process named in `of`.
+- `receive`: one frame or a list, as protobuf JSON; `rawSuffix` appends hex
+  bytes, for fields a newer runtime might add.
+- `input` (`text` or `bytes`, named by `as`), `closeStdin`, `closeStdinFailed`,
+  `beginIterating`, `next`, `stoppedIterating`, `disconnect`, `disconnected`,
+  `checkResize`: call that method on the process.
+- `sendFails`: the next frame of that kind fails to send.
+- `writable`: whether the socket can take more writes.
+- `open`, `drain`, `idleExpired`, `socketClosed`: act on the connection.
+- `check`: nothing, for an `expect` on its own.
+
+Expectations:
+
+- `sent`: the frames sent since the last `sent` check, as protobuf JSON.
+- `process`: fields of named processes, such as `ready`, `error`, `result`,
+  `cursor` or `connected`.
+- `writes`, `control`: the outcome of named writes and controls.
+- `connection`: `canOpen`, `closed`, `idleTimer`, `socketClosed`, `channels`.
+- `throws`: the error the step raises.
+- `next`: what `next` returned.
+
+An outcome is `"pending"`, `"ready"`, `"sent"`, `"done"`, `null` for none, or an
+error. An error is named by its key in `process.json` (`"disconnected"`), or
+given as `{"message": key, "args": {...}}` or `{"text": "..."}`. In frames,
+`{"$zeros": n}` and `{"$text": "..."}` stand for bytes.

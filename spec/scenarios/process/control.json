@@ -1,0 +1,72 @@
+[
+  {
+    "name": "a kill is sent and confirmed on its own channel",
+    "steps": [
+      { "start": "p", "request": { "command": "sleep" } },
+      { "receive": { "channelId": 1, "started": { "processId": "proc-1" } }, "expect": { "sent": [{ "channelId": 1, "start": { "command": "sleep" } }] } },
+      { "control": "k", "of": "p", "request": { "type": "kill" }, "expect": { "sent": [{ "channelId": 2, "kill": { "processId": "proc-1" } }], "control": { "k": "pending" } } },
+      { "receive": { "channelId": 2, "killed": {} }, "expect": { "control": { "k": "done" }, "sent": [{ "channelId": 2, "detach": {} }], "connection": { "channels": 1 } } }
+    ]
+  },
+  {
+    "name": "a resize names the terminal size",
+    "steps": [
+      { "start": "p", "request": { "command": "sh", "terminal": { "rows": 24, "cols": 80 } } },
+      { "receive": { "channelId": 1, "started": { "processId": "proc-1" } } },
+      { "checkResize": "p" },
+      {
+        "control": "r",
+        "of": "p",
+        "request": { "type": "resize", "rows": 40, "cols": 100 },
+        "expect": {
+          "sent": [
+            { "channelId": 1, "start": { "command": "sh", "terminal": { "rows": 24, "cols": 80 } } },
+            { "channelId": 2, "resize": { "processId": "proc-1", "terminal": { "rows": 40, "cols": 100 } } }
+          ]
+        }
+      },
+      { "receive": { "channelId": 2, "resized": {} }, "expect": { "control": { "r": "done" } } }
+    ]
+  },
+  {
+    "name": "an exited process cannot be resized",
+    "steps": [
+      { "start": "p", "request": { "command": "true" } },
+      { "receive": { "channelId": 1, "exit": { "status": "COMPLETED", "exitCode": 0 } } },
+      { "checkResize": "p", "expect": { "throws": "exited", "process": { "p": { "killable": false } } } }
+    ]
+  },
+  {
+    "name": "a refused control reports the runtime's error",
+    "steps": [
+      { "start": "p", "request": { "command": "sleep" } },
+      { "receive": { "channelId": 1, "started": { "processId": "proc-1" } } },
+      { "control": "k", "of": "p", "request": { "type": "kill" } },
+      { "receive": { "channelId": 2, "error": { "code": "not_found", "message": "no such process" } }, "expect": { "control": { "k": { "text": "not_found: no such process" } } } }
+    ]
+  },
+  {
+    "name": "a control that fails to send releases its channel",
+    "steps": [
+      { "start": "p", "request": { "command": "sleep" } },
+      { "receive": { "channelId": 1, "started": { "processId": "proc-1" } } },
+      { "receive": { "channelId": 1, "exit": { "status": "COMPLETED", "exitCode": 0 } }, "expect": { "connection": { "idleTimer": true } } },
+      { "sendFails": "kill" },
+      {
+        "control": "k",
+        "of": "p",
+        "request": { "type": "kill" },
+        "expect": { "control": { "k": { "text": "send failed" } }, "connection": { "channels": 0, "idleTimer": true } }
+      }
+    ]
+  },
+  {
+    "name": "a control channel released before a reply fails",
+    "steps": [
+      { "start": "p", "request": { "command": "sleep" } },
+      { "receive": { "channelId": 1, "started": { "processId": "proc-1" } } },
+      { "control": "k", "of": "p", "request": { "type": "kill" } },
+      { "receive": { "channelId": 2, "detached": {} }, "expect": { "control": { "k": { "message": "controlClosed", "args": { "request": "kill" } } } } }
+    ]
+  }
+]
