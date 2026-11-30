@@ -106,6 +106,8 @@ export interface ConnectionHost {
   send(frame: ClientFrame): void;
   /** Whether the socket can take more writes without exceeding its buffer bound. */
   writable(): boolean;
+  /** Whether the socket is open; a peer's close can land before the shell hears of it. */
+  socketOpen(): boolean;
   closeSocket(): void;
   startIdleTimer(): void;
   cancelIdleTimer(): void;
@@ -140,10 +142,14 @@ export class ConnectionCore {
   constructor(
     readonly host: ConnectionHost,
     private readonly maxChannels: number = MAX_CHANNELS,
-  ) {}
+  ) {
+    // Idle until its first channel, so a connection nobody uses still closes.
+    host.startIdleTimer();
+  }
 
   get canOpen(): boolean {
-    return !this.draining && !this.closedState && this.next < 0xffffffff && this.channels.size < this.maxChannels;
+    return !this.draining && !this.closedState && this.host.socketOpen() && this.next < 0xffffffff &&
+      this.channels.size < this.maxChannels;
   }
 
   get isClosed(): boolean {

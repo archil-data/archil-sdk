@@ -164,7 +164,13 @@ class _SandboxProcess:
     async def _connect(self, request: dict[str, Any]) -> None:
         channel = await self._open_connection()
         self._core.connect(channel, request)
-        await self._until(lambda: self._core.ready != "pending")
+        try:
+            await self._until(lambda: self._core.ready != "pending")
+        except BaseException:
+            # Cancelled while starting: release the channel. As with disconnect(), a
+            # process the runtime started keeps running.
+            self._core.disconnect()
+            raise
         if isinstance(self._core.ready, Exception):
             raise self._core.ready
 

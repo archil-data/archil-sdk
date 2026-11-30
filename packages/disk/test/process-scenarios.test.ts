@@ -73,6 +73,7 @@ class ScriptedHost implements ConnectionHost {
     this.sent.push(frame);
   }
   writable(): boolean { return this.isWritable; }
+  socketOpen(): boolean { return !this.socketClosed; }
   closeSocket(): void { this.socketClosed = true; }
   startIdleTimer(): void { this.idleTimer = true; }
   cancelIdleTimer(): void { this.idleTimer = false; }
@@ -216,6 +217,10 @@ function runScenario(scenario: Json): void {
       return;
     }
     if (step.drain) return connection.drain();
+    if (step.peerClosed) {
+      host.socketClosed = true;
+      return;
+    }
     if (step.idleExpired) return connection.idleExpired();
     if (step.socketClosed) return connection.close(new Error(messages.closedBeforeExit));
     if (step.check) return;

@@ -78,6 +78,9 @@ class ConnectionHost(Protocol):
     def writable(self) -> bool:
         """Whether the socket can take more writes without exceeding its buffer bound."""
 
+    def socket_open(self) -> bool:
+        """Whether the socket is open; a peer's close can land before the shell hears of it."""
+
     def close_socket(self) -> None: ...
 
     def start_idle_timer(self) -> None: ...
@@ -123,12 +126,15 @@ class ConnectionCore:
         self._next = 1
         self._draining = False
         self._closed = False
+        # Idle until its first channel, so a connection nobody uses still closes.
+        host.start_idle_timer()
 
     @property
     def can_open(self) -> bool:
         return (
             not self._draining
             and not self._closed
+            and self.host.socket_open()
             and self._next < 0xFFFFFFFF
             and len(self.channels) < self._max_channels
         )

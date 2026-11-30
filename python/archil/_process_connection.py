@@ -10,6 +10,7 @@ from typing import Any, Awaitable, Callable, Optional
 
 from websockets.asyncio.client import ClientConnection
 from websockets.exceptions import WebSocketException
+from websockets.protocol import State
 
 from ._http import _MAX_RETRIES, _retry_delay
 from ._process_core import ChannelCore, ConnectionCore, connection_error
@@ -149,6 +150,9 @@ class _BinaryConnection:
     def writable(self) -> bool:
         return self._buffered <= MAX_BUFFERED_WRITE
 
+    def socket_open(self) -> bool:
+        return self._socket.state is State.OPEN
+
     def close_socket(self) -> None:
         if self._reader is not asyncio.current_task() and not self._reader.done():
             self._reader.cancel()
@@ -162,7 +166,7 @@ class _BinaryConnection:
 
     def start_idle_timer(self) -> None:
         self.cancel_idle_timer()
-        self._idle = self._loop.call_later(IDLE_MS / 1000, self.core.idle_expired)
+        self._idle = self._loop.call_later(IDLE_MS / 1000, lambda: self.core.idle_expired())
 
     def cancel_idle_timer(self) -> None:
         if self._idle is not None:

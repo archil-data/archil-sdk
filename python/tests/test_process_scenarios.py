@@ -99,6 +99,9 @@ class ScriptedHost:
     def writable(self) -> bool:
         return self.is_writable
 
+    def socket_open(self) -> bool:
+        return not self.socket_closed
+
     def close_socket(self) -> None:
         self.socket_closed = True
 
@@ -180,6 +183,9 @@ def run_scenario(scenario: dict[str, Any]) -> None:
             return None
         if step.get("drain"):
             return connection.drain()
+        if step.get("peerClosed"):
+            host.socket_closed = True
+            return None
         if step.get("idleExpired"):
             return connection.idle_expired()
         if step.get("socketClosed"):

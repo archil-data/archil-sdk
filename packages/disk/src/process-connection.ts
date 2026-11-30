@@ -153,6 +153,10 @@ class BinaryConnection implements ConnectionHost {
     this.pollWritable();
   }
 
+  socketOpen(): boolean {
+    return this.socket.readyState === WebSocket.OPEN;
+  }
+
   writable(): boolean {
     // Negated so a socket without bufferedAmount counts as writable, as before.
     return !(this.socket.bufferedAmount > MAX_BUFFERED_WRITE);

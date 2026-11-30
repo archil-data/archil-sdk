@@ -50,6 +50,7 @@ Steps:
 - `sendFails`: the next frame of that kind fails to send.
 - `writable`: whether the socket can take more writes.
 - `open`, `drain`, `idleExpired`, `socketClosed`: act on the connection.
+- `peerClosed`: the socket closed, but the shell has not yet told the core.
 - `check`: nothing, for an `expect` on its own.
 
 Expectations:
@@ -66,3 +67,12 @@ An outcome is `"pending"`, `"ready"`, `"sent"`, `"done"`, `null` for none, or an
 error. An error is named by its key in `process.json` (`"disconnected"`), or
 given as `{"message": key, "args": {...}}` or `{"text": "..."}`. In frames,
 `{"$zeros": n}` and `{"$text": "..."}` stand for bytes.
+
+## Known differences
+
+- JS claims a process's output when its iterator is created; Python claims it on
+  the iterator's first step, because `output()` is an async generator so that
+  `output.aio()` exists for async callers. A `wait()` started between the two
+  consumes the output itself.
+- A Python `run()` or `attach()` cancelled before the process starts releases its
+  channel. JS promises cannot be cancelled.

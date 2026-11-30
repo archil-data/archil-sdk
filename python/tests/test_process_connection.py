@@ -11,6 +11,7 @@ from typing import Any, Optional
 
 import httpx
 import pytest
+from websockets.protocol import State
 
 import archil._process_connection as connection_module
 import archil._sandbox as sandbox_module
@@ -32,6 +33,8 @@ class RuntimeSocket:
     grant_stdin = True
     # Refuse this many starts, as a runtime that no longer hosts the sandbox does.
     reject_starts = 0
+    # Leave starts unanswered, as a runtime still starting the process does.
+    hold_starts = False
 
     def __init__(self, url: str, subprotocols: list[str]) -> None:
         self.url = url
@@ -39,6 +42,7 @@ class RuntimeSocket:
         self.subprotocol = None if RuntimeSocket.ignore_protocol else subprotocols[0]
         self.sent: list[Any] = []
         self.closed = False
+        self.state = State.OPEN
         # The SDK runs on synchronicity's loop thread; tests call emit() from their own.
         self._loop = asyncio.get_running_loop()
         self._incoming: asyncio.Queue[Any] = asyncio.Queue()
@@ -63,6 +67,8 @@ class RuntimeSocket:
         if case == "start" and RuntimeSocket.reject_starts:
             RuntimeSocket.reject_starts -= 1
             self.emit(channel, error=pb.Error(code="session_rejected", message="Container not found: sbx-1"))
+        elif case == "start" and RuntimeSocket.hold_starts:
+            pass
         elif case == "start":
             self.emit(channel, started=pb.ProcessIdentity(process_id=f"process_{channel}"))
         elif case == "attach":
@@ -88,11 +94,13 @@ class RuntimeSocket:
 
     def drop(self) -> None:
         """The runtime ends the connection."""
+        self.state = State.CLOSED
         self._loop.call_soon_threadsafe(self._incoming.put_nowait, _CLOSED)
 
     async def close(self) -> None:
         if not self.closed:
             self.closed = True
+            self.state = State.CLOSED
             self._incoming.put_nowait(_CLOSED)
 
     def bodies(self, channel: Optional[int] = None) -> list[str]:
@@ -105,6 +113,7 @@ def runtime(archil, router, monkeypatch):
     RuntimeSocket.ignore_protocol = False
     RuntimeSocket.grant_stdin = True
     RuntimeSocket.reject_starts = 0
+    RuntimeSocket.hold_starts = False
     endpoint_calls: list[Any] = []
 
     async def open_socket(url: str, subprotocols: list[str]) -> RuntimeSocket:
@@ -421,3 +430,13 @@ async def test_a_start_rejected_by_a_runtime_that_no_longer_hosts_the_sandbox_re
     RuntimeSocket.reject_starts = 2
     with pytest.raises(RuntimeError, match="session_rejected: Container not found"):
         await sandbox.run.aio("two")
+
+
+@pytest.mark.asyncio
+async def test_a_run_cancelled_before_the_process_starts_releases_its_channel(archil, runtime):
+    sandbox = await archil.sandboxes.get.aio("sbx-1")
+    RuntimeSocket.hold_starts = True
+    with pytest.raises(asyncio.TimeoutError):
+        await asyncio.wait_for(sandbox.run.aio("slow"), 0.2)
+    await settle()
+    assert RuntimeSocket.instances[0].bodies() == ["start", "detach"]
