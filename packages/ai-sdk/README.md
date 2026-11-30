@@ -33,3 +33,23 @@ const { text } = await generateText({
   prompt: "Analyze source/sales/**/*.csv, find regional revenue trends, and write a concise report to reports/q2-revenue.md.",
 });
 ```
+
+## Sandbox Session
+
+Use `createArchilSandboxSession` to give tools an Archil sandbox through the AI SDK's `experimental_sandbox`:
+
+```ts
+import { Archil } from "disk";
+import { createArchilSandboxSession } from "@archildata/ai-sdk";
+
+const sandbox = await new Archil().sandboxes.create();
+
+const { text } = await generateText({
+  model: "anthropic/claude-sonnet-5",
+  tools,
+  experimental_sandbox: createArchilSandboxSession(sandbox),
+  prompt: "Run the test suite and summarize the failures.",
+});
+```
+
+Commands run with `/bin/sh`. Relative paths resolve against the sandbox's working directory. The session never starts, stops, or deletes the sandbox. For `HarnessAgent`, use [`@archildata/ai-sdk-harness`](../ai-sdk-harness).

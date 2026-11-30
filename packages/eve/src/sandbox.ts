@@ -374,9 +374,14 @@ class ArchilSession implements SandboxSession {
     return this.exec(buildRunCommand(options));
   }
 
+  spawn(options: Parameters<SandboxSession["spawn"]>[0] & { stdin: true }): Promise<never>;
+  spawn(options: Parameters<SandboxSession["spawn"]>[0]): Promise<SandboxProcess>;
   async spawn(
     options: Parameters<SandboxSession["spawn"]>[0],
   ): Promise<SandboxProcess> {
+    if (options.stdin === true) {
+      throw new Error("spawn() with stdin is not supported by archil().");
+    }
     throwIfAborted(options.abortSignal);
     const result = this.exec(buildRunCommand(options));
     return {
