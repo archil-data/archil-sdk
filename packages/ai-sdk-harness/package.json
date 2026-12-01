@@ -1,0 +1,56 @@
+{
+  "name": "@archildata/ai-sdk-harness",
+  "version": "0.0.0",
+  "description": "Archil sandboxes for AI SDK harness agents",
+  "keywords": [
+    "archil",
+    "ai sdk",
+    "harness",
+    "agent",
+    "sandbox"
+  ],
+  "homepage": "https://archil.com",
+  "license": "MIT",
+  "repository": {
+    "url": "https://github.com/archil-data/archil-sdk"
+  },
+  "type": "module",
+  "types": "dist/index.d.mts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.mts",
+      "import": "./dist/index.mjs"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "tsdown",
+    "dev": "tsdown --watch",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "release": "sh ../../scripts/release/npm.sh"
+  },
+  "peerDependencies": {
+    "@ai-sdk/harness": "^1.0.196",
+    "@archildata/ai-sdk": "workspace:*",
+    "ai": "^7.0.184",
+    "disk": "workspace:*"
+  },
+  "devDependencies": {
+    "@ai-sdk/harness": "^1.0.196",
+    "@archildata/ai-sdk": "workspace:*",
+    "@types/node": "^20.19.43",
+    "ai": "^7.0.184",
+    "disk": "workspace:*",
+    "tsdown": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  },
+  "engines": {
+    "node": ">= 22"
+  }
+}

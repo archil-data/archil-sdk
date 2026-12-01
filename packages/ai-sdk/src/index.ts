@@ -29,3 +29,9 @@ export function createDiskTools(input: Disk | Workspace) {
     execute: spec.invoke as any,
   })])) as unknown as AISDKTools;
 }
+
+export {
+  ArchilSandboxSession,
+  createArchilSandboxSession,
+  type ArchilSandboxSessionOptions,
+} from "./sandbox.js";
