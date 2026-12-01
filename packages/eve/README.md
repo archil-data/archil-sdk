@@ -1,7 +1,7 @@
 # @archildata/eve
 
 [Archil](https://archil.com) for [eve](https://eve.dev/) 1.x: filesystem tools over Archil
-disks, and a sandbox built on an Archil disk and serverless execution.
+disks, and a sandbox provider that runs each session in an Archil sandbox.
 
 Full documentation is at [docs.archil.com](https://docs.archil.com/integrations/eve).
 
@@ -47,7 +47,8 @@ export default defineAgent({
 
 ## Sandbox
 
-Use `ArchilSandbox` in an eve sandbox definition to keep sandbox sessions on an Archil disk:
+Use `ArchilSandbox` in an eve sandbox definition to run each eve session in its own
+[Archil sandbox](https://docs.archil.com/compute/sandboxes/introduction):
 
 ```ts
 // agent/sandbox.ts
@@ -55,21 +56,20 @@ import { ArchilSandbox } from "@archildata/eve";
 import { defineSandbox } from "eve/sandbox";
 
 export const environment = ArchilSandbox.environment({
-  disk: process.env.ARCHIL_DISK_ID!,
+  baseImage: "node:24-bookworm",
 });
 
 export default defineSandbox(() => environment.open());
 ```
 
-`ArchilSandbox.environment` takes:
+`ArchilSandbox.environment` takes any `sandboxes.create()` setting, such as `baseImage`,
+`vcpuCount`, `memSizeMiB`, `env`, `network`, or `mounts`, plus:
 
-- `disk`: the disk that stores sandbox sessions, as a `Disk` or a disk ID.
 - `client`: an `Archil` client. Defaults to one configured from the environment.
-- `rootPrefix`: the directory on the disk for this app's sessions. Defaults to `.eve/sandbox`.
-- `queueMs`: how long a write waits for the disk, in milliseconds. Defaults to `5000`.
+- `namespace`: the prefix for this app's sandbox names. Defaults to `eve`.
 - `prepare`: eve's template hook, for project-specific files or tools.
 
-`eve build` prepares the template on the disk, so it needs the same Archil configuration
-as the deployed agent. Each session gets its own directory on the disk, copied from the
-template, and eve deletes it when the session ends. Files under `/workspace` persist
-between commands, and `HOME` is `/workspace/.home`.
+`eve build` prepares a template sandbox and stops it, so it needs the same Archil
+configuration as the deployed agent. Each session forks its own sandbox from the template.
+eve pauses a session's sandbox when the session goes idle, resumes it on the next use, and
+deletes it when the session ends.
