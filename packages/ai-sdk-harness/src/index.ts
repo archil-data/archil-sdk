@@ -56,8 +56,8 @@ export type ArchilNetworkSandboxSessionResumeOptions = HarnessV1SandboxSessionRe
  * stopped, and every session forks from it.
  *
  * ```ts
- * const sandbox = await createArchilNetworkSandboxSession({ ports: [4000] });
- * const session = await agent.createSession({ sandbox });
+ * const sandboxSession = await createArchilNetworkSandboxSession({ ports: [4000] });
+ * const session = await agent.createSession({ sandboxSession });
  * ```
  */
 export async function createArchilNetworkSandboxSession(
