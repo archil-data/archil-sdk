@@ -5,7 +5,8 @@ on:
     branches:
       - main
     paths:
-      - 'python/pyproject.toml'
+      - 'python/**'
+      - '.changeset/**'
       - '.github/workflows/python-release.yaml'
 
 concurrency:
@@ -89,3 +90,59 @@ jobs:
               --title "archil $VERSION" --generate-notes
           fi
           gh release upload "$tag" python/dist/* --clobber
+
+  snapshot:
+    # Kept in this workflow and environment because PyPI trusts them for publishing.
+    name: publish unreleased changes to PyPI as a dev release
+    needs: version
+    if: needs.version.outputs.version == ''
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 26
+
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 11
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - uses: astral-sh/setup-uv@v8.1.0
+        with:
+          python-version: '3.12'
+          working-directory: python
+
+      # The changesets snapshot version, 0.24.0-next.20261201194134, written
+      # in PEP 440 as 0.24.0.dev20261201194134.
+      - id: snapshot
+        name: Version
+        run: |
+          pnpm changeset version --snapshot next
+          version="$(node -p 'require("./python/package.json").version')"
+          case "$version" in
+            *-next.*) ;;
+            *) echo "No unreleased Python changesets; nothing to publish."; exit 0 ;;
+          esac
+          version="${version/-next./.dev}"
+          uv version --project python --frozen "$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Build
+        if: steps.snapshot.outputs.version != ''
+        working-directory: python
+        run: uv build
+
+      - name: Publish
+        if: steps.snapshot.outputs.version != ''
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: python/dist
+          skip-existing: true

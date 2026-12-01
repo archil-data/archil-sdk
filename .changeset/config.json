@@ -11,5 +11,9 @@
   "changelog": "@changesets/cli/changelog",
   "privatePackages": {
     "version": true
+  },
+  "snapshot": {
+    "useCalculatedVersion": true,
+    "prereleaseTemplate": "{tag}.{datetime}"
   }
 }
