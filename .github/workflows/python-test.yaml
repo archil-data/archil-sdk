@@ -6,11 +6,13 @@ on:
       - main
     paths:
       - 'python/**'
+      - 'spec/**'
       - '.github/workflows/python-test.yaml'
       - '.github/workflows/python-release.yaml'
   pull_request:
     paths:
       - 'python/**'
+      - 'spec/**'
       - '.github/workflows/python-test.yaml'
       - '.github/workflows/python-release.yaml'
   workflow_dispatch:

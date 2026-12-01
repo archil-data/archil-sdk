@@ -171,7 +171,7 @@ test("commit omits optional fields and maps a root commit's null parent", async 
   assert.deepEqual(new Uint8Array(Buffer.from(body.files[0]!.content, "base64")), new Uint8Array(70_000).fill(7));
 });
 
-test("commit errors map the contract's codes, with currentHead on head_mismatch", async () => {
+test("commit errors map the API's codes, with currentHead on head_mismatch", async () => {
   const cases: [number, Record<string, unknown>, string, string | null | undefined][] = [
     [409, { error: "branch head moved", code: "head_mismatch", current_head: SHA("d") }, "head_mismatch", SHA("d")],
     [409, { error: "branch does not exist", code: "head_mismatch" }, "head_mismatch", null],

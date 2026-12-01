@@ -17,10 +17,10 @@ const repo = await archil.git.repos.create({ name: `quickstart-${Date.now()}` })
 console.log(`created ${repo.name} (${repo.id}) on disk ${repo.diskId}`);
 
 const { env } = await archil.git.tokens.credentials(repo, { scope: "write", ttlSeconds: 600 });
-const dir = mkdtempSync(join(tmpdir(), "archil-git-"));
+const dir = mkdtempSync(join(tmpdir(), "archil-git-quickstart-"));
 const run = (...args: string[]) => execFileSync("git", args, { cwd: dir, env: { ...process.env, ...env }, stdio: "inherit" });
 run("init", "-q", "-b", "main");
-writeFileSync(join(dir, "README.md"), "hello from archil-git\n");
+writeFileSync(join(dir, "README.md"), "hello from archil.git\n");
 run("add", "README.md");
 run("-c", "user.name=Quickstart", "-c", "user.email=quickstart@example.com", "commit", "-q", "-m", "init");
 run("push", "-q", repo.remoteUrl, "main");

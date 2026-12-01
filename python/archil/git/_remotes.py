@@ -70,7 +70,7 @@ class _HasDiskId(Protocol):
 
 def repo_mount(repo: _HasDiskId, *, path: Optional[str] = None) -> RepoMountSpec:
     """A read-only sandbox mount of a repo's disk. Experimental: a read-only mount
-    beside the dispatcher's read-write one isn't covered by archil-git's tests yet."""
+    beside the service's own read-write one isn't covered by tests yet."""
     if not repo.disk_id:
-        raise ValueError("repo_mount: the repo has no disk_id (an older archil-git front?)")
+        raise ValueError("repo_mount: the repo has no disk_id")
     return RepoMountSpec(disk=repo.disk_id, read_only=True, path=path)

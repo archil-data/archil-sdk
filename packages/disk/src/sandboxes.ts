@@ -1,7 +1,6 @@
 import type { components } from "@archildata/api-types";
 import type { ApiClient } from "./client.js";
-import { unwrap, unwrapPage } from "./client.js";
-import { retryApiRequest } from "./retry.js";
+import * as ops from "./generated/operations.js";
 import { DESKTOP_IMAGE, DESKTOP_MAX_TTL_SECONDS, DESKTOP_MEMORY_MIB, DESKTOP_VCPUS } from "./sandbox-desktop.js";
 import type { Disk } from "./disk.js";
 import {
@@ -15,11 +14,7 @@ import {
   waitForSandboxStart,
 } from "./sandbox.js";
 
-/** `on_timeout` and `labels` are newer than the minimum @archildata/api-types version. */
-type CreateSandboxWire = components["schemas"]["CreateSandboxRequest"] & {
-  on_timeout?: SandboxTimeoutAction;
-  labels?: Record<string, string>;
-};
+type CreateSandboxWire = components["schemas"]["CreateSandboxRequest"];
 
 export interface CreateSandboxRequest {
   /** Name for the sandbox. The server generates one when omitted. */
@@ -91,34 +86,6 @@ export interface ListSandboxesOptions {
 /** Server-side maximum page size for `GET /api/sandboxes`. */
 const SANDBOX_PAGE_LIMIT = 100;
 
-/** The list filters and paging are newer than the minimum @archildata/api-types version. */
-type SandboxListClient = {
-  GET(
-    path: "/api/sandboxes",
-    options: {
-      params: {
-        query: {
-          filesystem?: string;
-          label?: string[];
-          name?: string;
-          name_prefix?: string;
-          limit: number;
-          cursor?: string;
-        };
-      };
-    },
-  ): Promise<{
-    data?: {
-      success: boolean;
-      data?: { sandboxes?: SandboxWire[] } | null;
-      nextCursor?: string;
-      error?: string;
-    };
-    error?: unknown;
-    response: Response;
-  }>;
-};
-
 function matchesListFilters(sandbox: SandboxWire, options: ListSandboxesOptions): boolean {
   return (
     Object.entries(options.labels ?? {}).every(([key, value]) => sandbox.labels?.[key] === value) &&
@@ -144,28 +111,21 @@ export class Sandboxes {
     const filesystem =
       typeof options.disk === "string" ? options.disk : options.disk?.id;
     const labels = Object.entries(options.labels ?? {}).map(([key, value]) => `${key}=${value}`);
-    const client = this._client as unknown as SandboxListClient;
     const sandboxes: Sandbox[] = [];
     let cursor: string | undefined;
     for (;;) {
-      const { data, nextCursor } = await unwrapPage(
-        retryApiRequest(
-          () =>
-            client.GET("/api/sandboxes", {
-              params: {
-                query: {
-                  filesystem,
-                  label: labels.length > 0 ? labels : undefined,
-                  name: options.name,
-                  name_prefix: options.namePrefix,
-                  limit: SANDBOX_PAGE_LIMIT,
-                  cursor,
-                },
-              },
-            }),
-          "transient",
-        ),
-      );
+      const { data, nextCursor } = await ops.listSandboxes(this._client, {
+        params: {
+          query: {
+            filesystem,
+            label: labels.length > 0 ? labels : undefined,
+            name: options.name,
+            name_prefix: options.namePrefix,
+            limit: SANDBOX_PAGE_LIMIT,
+            cursor,
+          },
+        },
+      });
       for (const sandbox of data?.sandboxes ?? []) {
         // A control plane that predates these filters ignores them.
         if (matchesListFilters(sandbox, options)) sandboxes.push(new Sandbox(sandbox, this._client));
@@ -176,16 +136,8 @@ export class Sandboxes {
   }
 
   async get(id: string): Promise<Sandbox> {
-    const data = await unwrap(
-      retryApiRequest(
-        () =>
-          this._client.GET("/api/sandboxes/{sid}", {
-            params: { path: { sid: id } },
-          }),
-        "transient",
-      ),
-    );
-    return new Sandbox(data as SandboxWire, this._client);
+    const { data } = await ops.getSandbox(this._client, { params: { path: { sid: id } } });
+    return new Sandbox(data, this._client);
   }
 
   async create(
@@ -217,19 +169,12 @@ export class Sandboxes {
       ports: request.ports,
       ...(request.mounts !== undefined && { mounts: request.mounts.map(sandboxMountWire) }),
       labels: request.labels,
-    } satisfies Partial<CreateSandboxWire>;
-    const data = await unwrap(
-      retryApiRequest(
-        () =>
-          this._client.POST("/api/sandboxes", {
-            params: { query: { wait: options.wait ?? true } },
-            // Generated types require defaulted fields; omission lets the server choose them.
-            body: body as CreateSandboxWire,
-          }),
-        "connect",
-      ),
-    );
-    const sandbox = new Sandbox(data as SandboxWire, this._client);
+    } satisfies CreateSandboxWire;
+    const { data } = await ops.createSandbox(this._client, {
+      params: { query: { wait: options.wait ?? true } },
+      body,
+    });
+    const sandbox = new Sandbox(data, this._client);
     return options.wait === false ? sandbox : waitForSandboxStart(sandbox);
   }
 }

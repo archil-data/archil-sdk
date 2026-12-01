@@ -1,11 +1,9 @@
 import type { components } from "@archildata/api-types";
 import type { ApiClient } from "./client.js";
-import { unwrap } from "./client.js";
 import { ArchilError, ImageBuildError } from "./errors.js";
-import { retryApiRequest } from "./retry.js";
+import * as ops from "./generated/operations.js";
 
 type ImageWire = components["schemas"]["Image"];
-type CreateImageWire = components["schemas"]["CreateImageRequest"];
 
 export type ImageStatus = components["schemas"]["ImageState"];
 
@@ -89,12 +87,7 @@ export class Images {
   }
 
   async get(imageId: string): Promise<Image> {
-    const data = await unwrap(
-      retryApiRequest(
-        () => this._client.GET("/api/images/{image_id}", { params: { path: { image_id: imageId } } }),
-        "transient",
-      ),
-    );
+    const { data } = await ops.getImage(this._client, { params: { path: { image_id: imageId } } });
     return imageFromWire(data);
   }
 
@@ -143,21 +136,14 @@ export class Images {
   }
 
   private async _request(request: BuildImageRequest): Promise<Image> {
-    const data = await unwrap(
-      retryApiRequest(
-        () =>
-          this._client.POST("/api/images", {
-            // Generated types require defaulted fields; omission lets the server choose them.
-            body: {
-              source: request.source,
-              registry_auth: request.registryAuth,
-              vcpu_count: request.vcpuCount,
-              mem_size_mib: request.memSizeMiB,
-            } as CreateImageWire,
-          }),
-        "transient",
-      ),
-    );
+    const { data } = await ops.createImage(this._client, {
+      body: {
+        source: request.source,
+        registry_auth: request.registryAuth,
+        vcpu_count: request.vcpuCount,
+        mem_size_mib: request.memSizeMiB,
+      },
+    });
     return imageFromWire(data);
   }
 }

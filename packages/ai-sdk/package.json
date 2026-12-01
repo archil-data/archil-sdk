@@ -1,6 +1,6 @@
 {
   "name": "@archildata/ai-sdk",
-  "version": "0.0.28",
+  "version": "0.0.30",
   "description": "Archil filesystem adapter for AI SDK",
   "keywords": [
     "archil",
@@ -14,14 +14,11 @@
     "url": "https://github.com/archil-data/archil-sdk"
   },
   "type": "module",
-  "main": "dist/index.cjs",
-  "module": "dist/index.mjs",
   "types": "dist/index.d.mts",
   "exports": {
     ".": {
       "types": "./dist/index.d.mts",
-      "import": "./dist/index.mjs",
-      "require": "./dist/index.cjs"
+      "import": "./dist/index.mjs"
     }
   },
   "files": [
@@ -33,7 +30,8 @@
     "build": "tsdown",
     "dev": "tsdown --watch",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "release": "sh ../../scripts/release/npm.sh"
   },
   "peerDependencies": {
     "ai": "^7.0.0",
@@ -46,7 +44,7 @@
     "@ai-sdk/openai-compatible": "^3.0.5",
     "@archildata/mock": "workspace:*",
     "@types/node": "^20.19.43",
-    "ai": "^7.0.15",
+    "ai": "^7.0.184",
     "disk": "workspace:*",
     "tsdown": "catalog:",
     "typescript": "catalog:",

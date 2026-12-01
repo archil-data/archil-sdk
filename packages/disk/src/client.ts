@@ -1,7 +1,6 @@
 import type { Dispatcher } from "undici";
 import type { ConnectionOptions } from "node:tls";
 import { createClient, type ApiClient } from "./api-fetch.js";
-import { ArchilApiError } from "./errors.js";
 import { resolveBaseUrl } from "./regions.js";
 import { USER_AGENT } from "./version.js";
 
@@ -21,6 +20,7 @@ export interface ApiClientOptions {
   region: string;
   baseUrl?: string;
   tls?: ArchilTlsOptions;
+  maxThrottleWait?: number;
 }
 
 function isNodeRuntime(): boolean {
@@ -187,12 +187,55 @@ export function apiKeyAuthorization(apiKey: string): string {
   return `Bearer ${apiKey}`;
 }
 
+const socketAgents = new Map<string, Promise<InstanceType<Undici["Agent"]>>>();
+
+/**
+ * @internal Prepares a WebSocket to the control plane, authenticated with the
+ * API key in its `Authorization` header as every other API request is, and
+ * returns how to open it. Only Node's WebSocket (undici) can send that header,
+ * so elsewhere this fails before any socket is opened.
+ */
+export async function controlPlaneSocket(opts: {
+  baseUrl: string;
+  path: string;
+  protocols: string[];
+  authorization: string;
+  tls?: ArchilTlsOptions;
+}): Promise<() => WebSocket> {
+  if (!undiciModule) {
+    throw new Error("Streaming exec requires Node.js or Bun: a browser WebSocket cannot send the API key");
+  }
+  const { Agent, WebSocket: NodeWebSocket } = await undiciModule;
+  const ca = opts.tls?.ca === undefined
+    ? undefined
+    : (Array.isArray(opts.tls.ca) ? opts.tls.ca : [opts.tls.ca]).map((cert) => Buffer.from(cert));
+  let dispatcher: InstanceType<Undici["Agent"]> | undefined;
+  if (ca !== undefined) {
+    const key = ca.map((cert) => cert.toString("base64")).join(",");
+    let agent = socketAgents.get(key);
+    if (!agent) {
+      agent = Promise.resolve(new Agent({ connect: { ca } }));
+      socketAgents.set(key, agent);
+    }
+    dispatcher = await agent;
+  }
+  const url = new URL(opts.path, opts.baseUrl);
+  url.protocol = url.protocol === "http:" ? "ws:" : "wss:";
+  // Undici's WebSocket is the web class Node exposes; only its typings differ.
+  return () => new NodeWebSocket(url, {
+    protocols: opts.protocols,
+    headers: { Authorization: opts.authorization, "User-Agent": USER_AGENT },
+    ...(dispatcher === undefined ? {} : { dispatcher }),
+  }) as unknown as WebSocket;
+}
+
 export function createApiClient(opts: ApiClientOptions): ApiClient {
   const baseUrl = opts.baseUrl ?? resolveBaseUrl(opts.region);
   const authorization = apiKeyAuthorization(opts.apiKey);
   return createClient({
     baseUrl,
     fetch: createPooledFetch(baseUrl, authorization, opts.tls),
+    maxThrottleWait: opts.maxThrottleWait,
     headers: {
       Authorization: authorization,
       // Identifies the JS SDK (and its version) to the control plane. Honored
@@ -201,75 +244,4 @@ export function createApiClient(opts: ApiClientOptions): ApiClient {
       "User-Agent": USER_AGENT,
     },
   });
-}
-
-/**
- * Unwrap the API envelope: return data on success, throw ArchilApiError on failure.
- */
-export async function unwrap<T>(
-  promise: Promise<{ data?: { success: boolean; data?: T; error?: string }; error?: unknown; response: Response }>,
-): Promise<T> {
-  return (await unwrapPage(promise)).data;
-}
-
-/**
- * Unwrap a paginated list envelope: like {@link unwrap}, but also surface the
- * envelope's `nextCursor` (undefined on the last page or from a server that
- * doesn't paginate).
- */
-export async function unwrapPage<T>(
-  promise: Promise<{
-    data?: { success: boolean; data?: T; error?: string; nextCursor?: string };
-    error?: unknown;
-    response: Response;
-  }>,
-): Promise<{ data: T; nextCursor?: string }> {
-  const { data: body, error, response } = await promise;
-
-  if (error || !body) {
-    const errBody = error as { error?: string; code?: string } | undefined;
-    throw new ArchilApiError(
-      errBody?.error ?? `API request failed with status ${response.status}`,
-      response.status,
-      errBody?.code,
-    );
-  }
-
-  if (!body.success) {
-    throw new ArchilApiError(
-      (body as unknown as { error?: string }).error ?? "Unknown API error",
-      response.status,
-      (body as unknown as { code?: string }).code,
-    );
-  }
-
-  return { data: body.data as T, nextCursor: body.nextCursor };
-}
-
-/**
- * Unwrap an API response that has no data payload (e.g., delete operations).
- */
-export async function unwrapEmpty(
-  promise: Promise<{ data?: { success: boolean; error?: string }; error?: unknown; response: Response }>,
-): Promise<void> {
-  const { data: body, error, response } = await promise;
-
-  if (!error && response.status === 204) return;
-
-  if (error || !body) {
-    const errBody = error as { error?: string; code?: string } | undefined;
-    throw new ArchilApiError(
-      errBody?.error ?? `API request failed with status ${response.status}`,
-      response.status,
-      errBody?.code,
-    );
-  }
-
-  if (!body.success) {
-    throw new ArchilApiError(
-      body.error ?? "Unknown API error",
-      response.status,
-      (body as { code?: string }).code,
-    );
-  }
 }

@@ -76,7 +76,7 @@ def error_from_response(resp: httpx.Response, method: str, path: str) -> ArchilG
                 code = body["code"]
         if code == "head_mismatch" and isinstance(body.get("current_head"), str):
             current_head = body["current_head"]
-        # archil-git's 409 for a repo with live forks has no code of its own.
+        # The 409 for a repo with live forks has no code of its own.
         if status == 409 and isinstance(body.get("forks"), list):
             if not isinstance(body.get("code"), str):
                 code = "has_forks"

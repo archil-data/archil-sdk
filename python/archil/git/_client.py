@@ -73,7 +73,7 @@ def _clean(params: Optional[Params]) -> list[tuple[str, Any]]:
 
 class _Http:
     """One httpx client per event loop (async clients are loop-bound), shared by a
-    client's calls to the archil-git endpoint and the control plane."""
+    client's calls to the git hosting endpoint."""
 
     def __init__(self, api_key: str, timeout: Optional[float], transport: Any) -> None:
         self._api_key = api_key

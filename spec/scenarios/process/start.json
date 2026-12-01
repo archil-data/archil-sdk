@@ -1,0 +1,84 @@
+[
+  {
+    "name": "a start sends its request and is ready once the runtime names the process",
+    "steps": [
+      {
+        "start": "p",
+        "request": { "command": "cat", "cwd": "/workspace", "env": { "A": "1" }, "timeout_seconds": 10 },
+        "expect": {
+          "sent": [{ "channelId": 1, "start": { "command": "cat", "cwd": "/workspace", "env": { "A": "1" }, "timeoutSeconds": "10" } }],
+          "process": { "p": { "ready": "pending", "connected": true } }
+        }
+      },
+      {
+        "receive": { "channelId": 1, "started": { "processId": "proc-1" } },
+        "expect": { "process": { "p": { "ready": "ready", "id": "proc-1", "status": "running" } } }
+      }
+    ]
+  },
+  {
+    "name": "terminal true asks for an 80x24 terminal",
+    "steps": [
+      {
+        "start": "p",
+        "request": { "command": "sh", "terminal": true },
+        "expect": { "sent": [{ "channelId": 1, "start": { "command": "sh", "terminal": { "rows": 24, "cols": 80 } } }] }
+      }
+    ]
+  },
+  {
+    "name": "an attach resumes from its offset, skipping output before it",
+    "steps": [
+      {
+        "attach": "p",
+        "processId": "proc-1",
+        "offset": 5,
+        "shared": true,
+        "expect": {
+          "sent": [{ "channelId": 1, "attach": { "processId": "proc-1", "offset": "5", "shared": true } }],
+          "process": { "p": { "cursor": 5 } }
+        }
+      },
+      { "receive": { "channelId": 1, "attached": { "processId": "proc-1" } }, "expect": { "process": { "p": { "ready": "ready" } } } },
+      { "receive": { "channelId": 1, "stdout": { "offset": "3", "data": { "$text": "abcdef" } } }, "expect": { "process": { "p": { "cursor": 9 } } } },
+      { "next": "p", "expect": { "next": { "stream": "stdout", "offset": 5, "data": { "$text": "cdef" } } } }
+    ]
+  },
+  {
+    "name": "a reply naming another kind of process fails the start and detaches",
+    "steps": [
+      { "start": "p", "request": { "command": "cat" } },
+      {
+        "receive": { "channelId": 1, "attached": { "processId": "proc-1" } },
+        "expect": {
+          "sent": [{ "channelId": 1, "start": { "command": "cat" } }, { "channelId": 1, "detach": {} }],
+          "process": { "p": { "ready": "unexpectedIdentity", "error": "unexpectedIdentity" } }
+        }
+      }
+    ]
+  },
+  {
+    "name": "a channel released before started fails the start",
+    "steps": [
+      { "start": "p", "request": { "command": "cat" } },
+      {
+        "receive": { "channelId": 1, "detached": {} },
+        "expect": { "process": { "p": { "ready": "closedBeforeReady", "error": "closedBeforeExit" } }, "connection": { "channels": 0 } }
+      }
+    ]
+  },
+  {
+    "name": "a start that fails to send fails the process",
+    "steps": [
+      { "sendFails": "start" },
+      {
+        "start": "p",
+        "request": { "command": "cat" },
+        "expect": {
+          "sent": [{ "channelId": 1, "detach": {} }],
+          "process": { "p": { "ready": { "text": "send failed" }, "error": { "text": "send failed" } } }
+        }
+      }
+    ]
+  }
+]

@@ -1,6 +1,5 @@
 import type { ApiClient } from "./client.js";
-import { unwrap, unwrapEmpty } from "./client.js";
-import { retryApiRequest } from "./retry.js";
+import * as ops from "./generated/operations.js";
 import type { CreateApiTokenRequest, ApiTokenResponse } from "./types.js";
 
 export interface ListTokensOptions {
@@ -18,36 +17,20 @@ export class Tokens {
   }
 
   async list(opts?: ListTokensOptions): Promise<ApiTokenResponse[]> {
-    const data = await unwrap(
-      retryApiRequest(
-        () =>
-          this._client.GET("/api/tokens", {
-            params: { query: { limit: opts?.limit, cursor: opts?.cursor } },
-          }),
-        "transient",
-      ),
-    );
+    const { data } = await ops.listApiTokens(this._client, {
+      params: { query: { limit: opts?.limit, cursor: opts?.cursor } },
+    });
     return (data as { tokens?: ApiTokenResponse[] }).tokens ?? [];
   }
 
   async create(
     req: CreateApiTokenRequest,
   ): Promise<ApiTokenResponse & { token?: string }> {
-    const data = await unwrap(
-      retryApiRequest(() => this._client.POST("/api/tokens", { body: req }), "connect"),
-    );
+    const { data } = await ops.createApiToken(this._client, { body: req });
     return data as ApiTokenResponse & { token?: string };
   }
 
   async delete(id: string): Promise<void> {
-    await unwrapEmpty(
-      retryApiRequest(
-        () =>
-          this._client.DELETE("/api/tokens/{tokenId}", {
-            params: { path: { tokenId: id } },
-          }),
-        "connect",
-      ),
-    );
+    await ops.deleteApiToken(this._client, { params: { path: { tokenId: id } } });
   }
 }

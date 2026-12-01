@@ -1,0 +1,55 @@
+{
+  "$comment": "Shared by the JS and Python SDKs' process protocol cores. scripts/generate-spec.mjs writes packages/disk/src/generated/process-spec.ts and python/archil/_process_spec.py from it. Templates name their parameters in braces; {@name} is a public API name spelled per language.",
+  "names": {
+    "onOutput": { "ts": "onOutput", "py": "on_output" },
+    "baseImage": { "ts": "baseImage", "py": "base_image" },
+    "imageId": { "ts": "imageId", "py": "image_id" }
+  },
+  "constants": {
+    "protocol": "archil.connect.v2",
+    "tokenSubprotocolPrefix": "archil.token.",
+    "maxChannels": 128,
+    "execMaxChannels": 32,
+    "execStreamPath": "/api/exec/stream",
+    "execMountRoot": "/mnt/archil",
+    "idleMs": 5000,
+    "maxBufferedWrite": 262144,
+    "defaultTerminalCols": 80,
+    "defaultTerminalRows": 24,
+    "maxSafeOffset": 9007199254740991
+  },
+  "codes": {
+    "connectionClosed": "connection_closed",
+    "unsupportedExitStatus": "unsupported_exit_status",
+    "outputOffsetOverflow": "output_offset_overflow",
+    "sessionRejected": "session_rejected"
+  },
+  "messages": {
+    "connectionFailed": "Process connection failed",
+    "connectionFailedAfter": "Process connection failed after {attempts} attempts",
+    "closedBeforeOpening": "Process connection closed before opening",
+    "openingCancelled": "Process connection opening cancelled",
+    "unsupportedProtocol": "{server} does not support the {protocol} process protocol",
+    "sandboxRuntime": "Sandbox runtime",
+    "execEndpoint": "The exec endpoint",
+    "execNotResizable": "An exec's terminal cannot be resized",
+    "execImagesExclusive": "{@baseImage} and {@imageId} are mutually exclusive",
+    "drainingOrFull": "Process connection is draining or full",
+    "closedBeforeReady": "Process connection closed before ready",
+    "closedBeforeExit": "Process connection closed before exit",
+    "disconnected": "Process is disconnected",
+    "exited": "Process has exited",
+    "stdinClosed": "Process stdin is closed",
+    "alreadyConsumed": "Process output already has a consumer: an output iterator or {@onOutput}",
+    "unexpectedIdentity": "Unexpected process identity",
+    "unexpectedChannelMessage": "Unexpected process channel message",
+    "outputTooLarge": "Process output exceeds chunk size",
+    "outputOverWindow": "Process output exceeded its flow-control window",
+    "outputGap": "Process output gap: expected offset {expected}, received {received}",
+    "offsetOverflow": "Process offset exceeds integer precision",
+    "unknownExitStatus": "Unknown process exit status {status}",
+    "runtimeError": "{code}: {message}",
+    "controlUnexpected": "Expected {expected}, received {received}",
+    "controlClosed": "Process {request} connection closed before confirmation"
+  }
+}

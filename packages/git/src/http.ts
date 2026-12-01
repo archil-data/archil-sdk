@@ -45,7 +45,7 @@ export async function send(
   return res;
 }
 
-/** How resource classes reach the account's archil-git endpoint. */
+/** How resource classes reach the account's git hosting endpoint. */
 export interface Gateway {
   request(method: string, path: string, options?: RequestOptions): Promise<Response>;
   json<T>(method: string, path: string, options?: RequestOptions): Promise<T>;

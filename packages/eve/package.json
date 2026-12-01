@@ -1,6 +1,6 @@
 {
   "name": "@archildata/eve",
-  "version": "0.0.28",
+  "version": "0.0.30",
   "description": "Archil filesystem adapter for eve",
   "keywords": [
     "archil",
@@ -33,20 +33,21 @@
     "build": "tsdown",
     "dev": "tsdown --watch",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "release": "sh ../../scripts/release/npm.sh"
   },
   "dependencies": {
     "zod": "^4.4.3"
   },
   "peerDependencies": {
     "disk": "workspace:*",
-    "eve": ">=0.20.0"
+    "eve": "^1.0.0"
   },
   "devDependencies": {
     "@archildata/mock": "workspace:*",
     "@types/node": "^20.19.33",
     "disk": "workspace:*",
-    "eve": "^0.20.0",
+    "eve": "^1.6.1",
     "tsdown": "catalog:",
     "typescript": "catalog:",
     "vitest": "catalog:"

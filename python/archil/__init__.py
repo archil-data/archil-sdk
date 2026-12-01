@@ -11,7 +11,7 @@ Modal uses), so there is one source of truth and no duplicated sync/async logic.
 """
 
 import threading
-from typing import Optional, Sequence, Union
+from typing import Any, Literal, Optional, Sequence, Union, overload
 
 from ._archil import ExecMount, ExecMountSpec
 from ._filesystem import FileSystem
@@ -341,25 +341,44 @@ def delete_api_key(id: str) -> None:
     return _client().tokens.delete(id)
 
 
+@overload
 def exec(
     *,
-    disks: dict,
     command: str,
+    disks: Optional[dict] = None,
     base_image: Optional[str] = None,
     image_id: Optional[str] = None,
     vcpu_count: Optional[int] = None,
     mem_size_mib: Optional[int] = None,
     network: Optional[SandboxNetwork] = None,
-) -> ExecResult:
-    return _client().exec(
-        disks=disks,
-        command=command,
-        base_image=base_image,
-        image_id=image_id,
-        vcpu_count=vcpu_count,
-        mem_size_mib=mem_size_mib,
-        network=network,
-    )
+    stream: Literal[False] = False,
+) -> ExecResult: ...
+
+
+@overload
+def exec(
+    *,
+    command: str,
+    stream: Literal[True],
+    disks: Optional[dict] = None,
+    base_image: Optional[str] = None,
+    image_id: Optional[str] = None,
+    vcpu_count: Optional[int] = None,
+    mem_size_mib: Optional[int] = None,
+    network: Optional[SandboxNetwork] = None,
+    cwd: Optional[str] = None,
+    env: Optional[dict[str, str]] = None,
+    terminal: Union[bool, SandboxTerminal] = False,
+    timeout_seconds: Optional[int] = None,
+    collect_output: bool = True,
+) -> SandboxProcess: ...
+
+
+def exec(**kwargs: Any) -> Union[ExecResult, SandboxProcess]:
+    """Run a command with disks mounted, using the module-level client. See
+    :meth:`Archil.exec`: it blocks until the command completes, or with
+    ``stream=True`` returns once the command has started."""
+    return _client().exec(**kwargs)
 
 
 def workspace(mounts: dict) -> Workspace:

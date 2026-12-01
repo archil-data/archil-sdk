@@ -8,7 +8,7 @@ allowBuilds:
 minimumReleaseAgeExclude:
   - '@archildata/api-types'
   - ai@7.0.5
-  - 'eve@0.17.1 || 0.20.0'
+  - eve@1.6.1
 
 catalog:
   typescript: ^6.0.3

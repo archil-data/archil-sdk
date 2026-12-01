@@ -1,6 +1,6 @@
 [project]
 name = "archil"
-version = "0.23.0"
+version = "0.24.0"
 description = "Pure-Python client for Archil disks and sandboxes"
 readme = "README.md"
 license = { file = "LICENSE" }
@@ -15,6 +15,8 @@ classifiers = [
 ]
 dependencies = [
     "httpx[http2]>=0.27",
+    # The process protocol's messages; versioned with packages/disk's @archildata/api-types.
+    "archil-api-types[process]==0.0.111",
     "synchronicity>=0.12.3",
     "websockets>=13",
 ]

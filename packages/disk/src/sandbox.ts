@@ -1,9 +1,10 @@
 import { SandboxDesktop } from "./sandbox-desktop.js";
-import { ProcessOutputBuffer } from "./process-output-buffer.js";
-import { ProcessConnection, type ProcessEndpoint } from "./process-connection.js";
+import { ControlCore, isSessionRejected } from "./process-core.js";
+import { DEFAULT_TERMINAL_COLS, DEFAULT_TERMINAL_ROWS } from "./generated/process-spec.js";
+import { ProcessConnection, openSandboxSocket, type ProcessEndpoint } from "./process-connection.js";
 import type { components } from "@archildata/api-types";
 import type { ApiClient } from "./client.js";
-import { unwrap, unwrapEmpty, unwrapPage } from "./client.js";
+import * as ops from "./generated/operations.js";
 import {
   SandboxProcess,
   SandboxProcesses,
@@ -13,7 +14,6 @@ import {
   type SandboxProcessStartOptions,
 } from "./sandbox-process.js";
 import { SandboxFiles } from "./sandbox-files.js";
-import { retryApiRequest } from "./retry.js";
 import { SandboxPauseError } from "./errors.js";
 import type { ExecMountSpec } from "./archil.js";
 
@@ -42,12 +42,6 @@ export type SandboxMountWire = components["schemas"]["SandboxMount"];
 export type SandboxWire = components["schemas"]["Sandbox"] & {
   on_timeout?: SandboxTimeoutAction;
   labels?: Record<string, string>;
-};
-
-/** `endpoint` and `token` are absent from control planes that predate them. */
-type SandboxConnection = components["schemas"]["SandboxConnection"] & {
-  endpoint?: string;
-  token?: string;
 };
 
 /**
@@ -207,56 +201,6 @@ export interface SandboxTimeoutOptions {
   idleTtlSeconds?: number;
 }
 
-type SandboxExtensionClient = {
-  GET(
-    path: "/api/sandboxes/{sid}/ports",
-    options: { params: { path: { sid: string } } },
-  ): Promise<{
-    data?: { success: boolean; data?: { ports: SandboxEndpoint[] }; error?: string };
-    error?: unknown;
-    response: Response;
-  }>;
-  PUT(
-    path: "/api/sandboxes/{sid}/ports/{port}",
-    options: { params: { path: { sid: string; port: number } } },
-  ): Promise<{
-    data?: { success: boolean; data?: SandboxEndpoint; error?: string };
-    error?: unknown;
-    response: Response;
-  }>;
-  DELETE(
-    path: "/api/sandboxes/{sid}/ports/{port}",
-    options: { params: { path: { sid: string; port: number } } },
-  ): Promise<{ error?: unknown; response: Response }>;
-  GET(
-    path: "/api/sandboxes/{sid}/network",
-    options: { params: { path: { sid: string } } },
-  ): Promise<{
-    data?: { success: boolean; data?: SandboxNetwork; error?: string };
-    error?: unknown;
-    response: Response;
-  }>;
-  PUT(
-    path: "/api/sandboxes/{sid}/network",
-    options: { params: { path: { sid: string } }; body: SandboxNetwork },
-  ): Promise<{
-    data?: { success: boolean; data?: SandboxNetwork; error?: string };
-    error?: unknown;
-    response: Response;
-  }>;
-  POST(
-    path: "/api/sandboxes/{sid}/timeout",
-    options: {
-      params: { path: { sid: string } };
-      body: { timeout?: number; idle_ttl_seconds?: number };
-    },
-  ): Promise<{
-    data?: { success: boolean; data?: SandboxWire; error?: string };
-    error?: unknown;
-    response: Response;
-  }>;
-};
-
 const POLL_INTERVAL_MS = 500;
 
 function sleep(): Promise<void> {
@@ -294,13 +238,12 @@ export class Sandbox {
   /** @internal */
   private readonly _client: ApiClient;
   private readonly _processConnection: ProcessConnection;
-  private readonly _processOutput = new ProcessOutputBuffer();
 
   /** @internal */
   constructor(data: SandboxWire, client: ApiClient) {
     this._client = client;
     this._apply(data);
-    this._processConnection = new ProcessConnection(() => this._connectionEndpoint());
+    this._processConnection = new ProcessConnection(() => openSandboxSocket(() => this._connectionEndpoint()));
     this.processes = new SandboxProcesses(this, () => this._processConnection.disconnect());
     this.files = new SandboxFiles(this);
     this.desktop = new SandboxDesktop(this);
@@ -366,8 +309,8 @@ export class Sandbox {
     const terminal =
       typeof options.terminal === "object"
         ? {
-            cols: options.terminal.cols ?? 80,
-            rows: options.terminal.rows ?? 24,
+            cols: options.terminal.cols ?? DEFAULT_TERMINAL_COLS,
+            rows: options.terminal.rows ?? DEFAULT_TERMINAL_ROWS,
           }
         : options.terminal;
     const process = await this._connectProcess("", 0, options, {
@@ -409,7 +352,6 @@ export class Sandbox {
         processId,
         offset,
         options.collectOutput ?? true,
-        this._processOutput,
         () => this._processConnection.open(),
         (request) => this._control(request),
       );
@@ -419,66 +361,28 @@ export class Sandbox {
       } catch (error) {
         // A connection stays bound to the host its container was on; once the sandbox
         // restarts elsewhere, that runtime rejects every new process before it runs.
-        if (retried || !(error instanceof Error && error.message.startsWith("session_rejected:"))) throw error;
+        if (retried || !isSessionRejected(error)) throw error;
         this._processConnection.retire();
       }
     }
   }
 
   private async _connectionEndpoint(): Promise<ProcessEndpoint> {
-    const data: SandboxConnection = await unwrap(
-      retryApiRequest(
-        () =>
-          this._client.POST("/api/sandboxes/{sid}/connections", {
-            params: { path: { sid: this.id } },
-          }),
-        "transient",
-      ),
-    );
+    const { data } = await ops.createSandboxConnection(this._client, { params: { path: { sid: this.id } } });
     return { url: data.endpoint, token: data.token };
   }
 
   private async _control(request: ProcessControlRequest): Promise<void> {
-    const socket = await this._processConnection.open();
-    const expected = request.type === "kill" ? "killed" : "resized";
+    const channel = await this._processConnection.open();
     await new Promise<void>((resolve, reject) => {
-      socket.addEventListener("message", (message) => {
-        try {
-          const event = message.data as
-            | { type: "killed" | "resized" }
-            | { type: "error"; error: string; message: string };
-          if (event.type === "error") {
-            reject(new Error(`${event.error}: ${event.message}`));
-          } else if (event.type !== expected) {
-            reject(new Error(`Expected ${expected}, received ${event.type}`));
-          } else {
-            resolve();
-          }
-        } catch (error) {
-          reject(error);
-        } finally {
-          socket.close();
-        }
-      }, { once: true });
-      socket.addEventListener("error", () =>
-        reject(new Error(`Process ${request.type} request failed`)),
-      );
-      socket.addEventListener("close", () =>
-        reject(
-          new Error(
-            `Process ${request.type} connection closed before confirmation`,
-          ),
-        ),
-      );
-      try {
-        socket.sendRequest(request);
-      } catch (error) {
-        reject(error);
-        // Never sent, so no reply will release the channel.
-        socket.finish();
-      }
+      const control = new ControlCore(channel, request, () => {
+        if (control.outcome === "done") resolve();
+        else if (control.outcome) reject(control.outcome);
+      });
+      control.start();
     });
   }
+
 
   /** Run a process and wait for it to exit. */
   async exec(
@@ -491,33 +395,20 @@ export class Sandbox {
 
   /** Re-fetch this sandbox. */
   async refresh() {
-    const data = await unwrap(
-      retryApiRequest(
-        () =>
-          this._client.GET("/api/sandboxes/{sid}", {
-            params: { path: { sid: this.id } },
-          }),
-        "transient",
-      ),
-    );
+    const { data } = await ops.getSandbox(this._client, { params: { path: { sid: this.id } } });
     return this._apply(data);
   }
 
   /** Start this sandbox. */
   async start(options: SandboxStartOptions = {}) {
-    const data = await unwrap(
-      retryApiRequest(
-        () =>
-          this._client.POST("/api/sandboxes/{sid}/start", {
-            params: { path: { sid: this.id }, query: { wait: options.wait ?? true } },
-            ...(options.mounts !== undefined && {
-              body: { mounts: options.mounts.map(sandboxMountWire) },
-            }),
-          }),
-        // Replaying a mount update after a lost success conflicts with the now-active sandbox.
-        options.mounts === undefined ? "transient" : "connect",
-      ),
-    );
+    // A start with mounts retries only when the request never left: replaying a
+    // mount update after a lost success conflicts with the now-active sandbox.
+    const { data } = await ops.startSandbox(this._client, {
+      params: { path: { sid: this.id }, query: { wait: options.wait ?? true } },
+      ...(options.mounts !== undefined && {
+        body: { mounts: options.mounts.map(sandboxMountWire) },
+      }),
+    });
     this._apply(data);
     this._processConnection.disconnect();
     return options.wait === false ? this : waitForSandboxStart(this);
@@ -525,15 +416,7 @@ export class Sandbox {
 
   /** Stop this sandbox. */
   async stop(options: SandboxWaitOptions = {}) {
-    const data = await unwrap(
-      retryApiRequest(
-        () =>
-          this._client.POST("/api/sandboxes/{sid}/stop", {
-            params: { path: { sid: this.id } },
-          }),
-        "transient",
-      ),
-    );
+    const { data } = await ops.stopSandbox(this._client, { params: { path: { sid: this.id } } });
     this._apply(data);
     this._processConnection.disconnect();
     return options.wait === false ? this : waitWhileSandboxStatus(this, "stopping");
@@ -541,15 +424,7 @@ export class Sandbox {
 
   /** Pause this sandbox, preserving its CPU and memory state. */
   async pause(options: SandboxWaitOptions = {}) {
-    const data = await unwrap(
-      retryApiRequest(
-        () =>
-          this._client.POST("/api/sandboxes/{sid}/pause", {
-            params: { path: { sid: this.id } },
-          }),
-        "transient",
-      ),
-    );
+    const { data } = await ops.pauseSandbox(this._client, { params: { path: { sid: this.id } } });
     this._apply(data);
     this._processConnection.disconnect();
     if (options.wait === false) return this;
@@ -560,15 +435,9 @@ export class Sandbox {
 
   /** Resume this sandbox from its preserved CPU and memory state. */
   async resume(options: SandboxWaitOptions = {}) {
-    const data = await unwrap(
-      retryApiRequest(
-        () =>
-          this._client.POST("/api/sandboxes/{sid}/resume", {
-            params: { path: { sid: this.id }, query: { wait: options.wait ?? true } },
-          }),
-        "transient",
-      ),
-    );
+    const { data } = await ops.resumeSandbox(this._client, {
+      params: { path: { sid: this.id }, query: { wait: options.wait ?? true } },
+    });
     this._apply(data);
     this._processConnection.disconnect();
     return options.wait === false ? this : waitForSandboxStart(this);
@@ -586,15 +455,7 @@ export class Sandbox {
   async fork(options: SandboxForkOptions = {}): Promise<Sandbox> {
     // Pause is idempotent: "pausing" means the sandbox was live and is ours to
     // resume; "paused" or "stopped" means it was already inactive.
-    const paused = await unwrap(
-      retryApiRequest(
-        () =>
-          this._client.POST("/api/sandboxes/{sid}/pause", {
-            params: { path: { sid: this.id } },
-          }),
-        "transient",
-      ),
-    );
+    const { data: paused } = await ops.pauseSandbox(this._client, { params: { path: { sid: this.id } } });
     this._apply(paused);
     this._processConnection.disconnect();
     const resumeAfterFork = this.status === "pausing";
@@ -605,18 +466,14 @@ export class Sandbox {
     const body = { name: options.name, checkpoint, labels: options.labels };
     const fork = await waitWhileSandboxStatus(this, "pausing")
       .then(() =>
-        unwrap(
-          retryApiRequest(
-            () =>
-              this._client.POST("/api/sandboxes/{sid}/fork", {
-                params: { path: { sid: this.id }, query: { wait } },
-                body,
-              }),
-            "connect",
-          ),
+        ops.forkSandbox(
+          this._client,
+          { params: { path: { sid: this.id }, query: { wait } }, body },
+          // Waiting out a capacity shortage would keep a source we paused paused.
+          { waitForCapacity: !resumeAfterFork },
         ),
       )
-      .then((data) => new Sandbox(data, this._client))
+      .then(({ data }) => new Sandbox(data, this._client))
       .finally(() => (resumeAfterFork ? this.resume({ wait: false }).catch(() => undefined) : undefined));
 
     if (options.wait === false) return fork;
@@ -627,47 +484,19 @@ export class Sandbox {
 
   /** Expose a TCP port publicly (1–65535), returning its hostname. */
   async exposePort(port: number): Promise<string> {
-    // The endpoint is newer than the minimum @archildata/api-types version.
-    const client = this._client as unknown as SandboxExtensionClient;
-    const data = await unwrap(
-      retryApiRequest(
-        () =>
-          client.PUT("/api/sandboxes/{sid}/ports/{port}", {
-            params: { path: { sid: this.id, port } },
-          }),
-        "transient",
-      ),
-    );
+    const { data } = await ops.exposeSandboxPort(this._client, { params: { path: { sid: this.id, port } } });
     return data.hostname;
   }
 
   /** List explicitly exposed public ports. Service-published ports are in `endpoints`. */
   async listPorts(): Promise<SandboxEndpoint[]> {
-    const client = this._client as unknown as SandboxExtensionClient;
-    const data = await unwrap(
-      retryApiRequest(
-        () =>
-          client.GET("/api/sandboxes/{sid}/ports", {
-            params: { path: { sid: this.id } },
-          }),
-        "transient",
-      ),
-    );
+    const { data } = await ops.listSandboxPorts(this._client, { params: { path: { sid: this.id } } });
     return data.ports;
   }
 
   /** Remove explicit public exposure. A service publishing the same port remains reachable. */
   async unexposePort(port: number): Promise<void> {
-    const client = this._client as unknown as SandboxExtensionClient;
-    await unwrapEmpty(
-      retryApiRequest(
-        () =>
-          client.DELETE("/api/sandboxes/{sid}/ports/{port}", {
-            params: { path: { sid: this.id, port } },
-          }),
-        "transient",
-      ),
-    );
+    await ops.deleteSandboxPort(this._client, { params: { path: { sid: this.id, port } } });
   }
 
   /** Authorize HTTP access to one port without making it public. */
@@ -675,28 +504,18 @@ export class Sandbox {
     port: number,
     options: CreateSandboxPortTokenOptions = {},
   ): Promise<CreatedSandboxPortToken> {
-    const data = await unwrap(
-      retryApiRequest(
-        () => this._client.POST("/api/sandboxes/{sid}/port-tokens", {
-          params: { path: { sid: this.id } },
-          body: { port, ttl: options.ttl },
-        }),
-        "connect",
-      ),
-    );
+    const { data } = await ops.createSandboxPortToken(this._client, {
+      params: { path: { sid: this.id } },
+      body: { port, ttl: options.ttl },
+    });
     return { ...portTokenFromWire(data), hostname: data.hostname, token: data.token };
   }
 
   /** Get token metadata. Expired and revoked tokens return not found. */
   async getPortToken(tokenId: string): Promise<SandboxPortToken> {
-    const data = await unwrap(
-      retryApiRequest(
-        () => this._client.GET("/api/sandboxes/{sid}/port-tokens/{token_id}", {
-          params: { path: { sid: this.id, token_id: tokenId } },
-        }),
-        "transient",
-      ),
-    );
+    const { data } = await ops.getSandboxPortToken(this._client, {
+      params: { path: { sid: this.id, token_id: tokenId } },
+    });
     return portTokenFromWire(data);
   }
 
@@ -719,93 +538,46 @@ export class Sandbox {
 
   /** Fetch one page of token metadata; pass `nextCursor` back as `cursor`. */
   async listPortTokensPage(options: ListSandboxPortTokensOptions = {}): Promise<SandboxPortTokenPage> {
-    const { data, nextCursor } = await unwrapPage(
-      retryApiRequest(
-        () => this._client.GET("/api/sandboxes/{sid}/port-tokens", {
-          params: { path: { sid: this.id }, query: { limit: options.limit ?? 100, cursor: options.cursor } },
-        }),
-        "transient",
-      ),
-    );
+    const { data, nextCursor } = await ops.listSandboxPortTokens(this._client, {
+      params: { path: { sid: this.id }, query: { limit: options.limit ?? 100, cursor: options.cursor } },
+    });
     return { tokens: data.tokens.map(portTokenFromWire), nextCursor };
   }
 
   /** Revoke a token for new connections. Existing connections remain open. */
   async deletePortToken(token: SandboxPortToken | string): Promise<void> {
     const tokenId = typeof token === "string" ? token : token.id;
-    await unwrapEmpty(
-      retryApiRequest(
-        () => this._client.DELETE("/api/sandboxes/{sid}/port-tokens/{token_id}", {
-          params: { path: { sid: this.id, token_id: tokenId } },
-        }),
-        "transient",
-      ),
-    );
+    await ops.deleteSandboxPortToken(this._client, { params: { path: { sid: this.id, token_id: tokenId } } });
   }
 
   /** Get this running sandbox's effective network policy. */
   async getNetwork(): Promise<SandboxNetwork> {
-    // The endpoint is newer than the minimum @archildata/api-types version.
-    const client = this._client as unknown as SandboxExtensionClient;
-    return unwrap(
-      retryApiRequest(
-        () =>
-          client.GET("/api/sandboxes/{sid}/network", {
-            params: { path: { sid: this.id } },
-          }),
-        "transient",
-      ),
-    );
+    const { data } = await ops.getSandboxNetwork(this._client, { params: { path: { sid: this.id } } });
+    return data;
   }
 
   /** Replace this running sandbox's complete network policy and return the effective policy. */
   async updateNetwork(network: SandboxNetwork): Promise<SandboxNetwork> {
-    // The endpoint is newer than the minimum @archildata/api-types version.
-    const client = this._client as unknown as SandboxExtensionClient;
-    return unwrap(
-      retryApiRequest(
-        () =>
-          client.PUT("/api/sandboxes/{sid}/network", {
-            params: { path: { sid: this.id } },
-            body: network,
-          }),
-        "transient",
-      ),
-    );
+    const { data } = await ops.updateSandboxNetwork(this._client, { params: { path: { sid: this.id } }, body: network });
+    return data;
   }
 
   /** Update either or both TTLs in seconds. Omitted settings remain unchanged. */
   async setTimeout(timeout: number | SandboxTimeoutOptions): Promise<this> {
     const options = typeof timeout === "number" ? { timeoutSeconds: timeout } : timeout;
-    // The endpoint is newer than the minimum @archildata/api-types version.
-    const client = this._client as unknown as SandboxExtensionClient;
-    const data = await unwrap(
-      retryApiRequest(
-        () =>
-          client.POST("/api/sandboxes/{sid}/timeout", {
-            params: { path: { sid: this.id } },
-            body: {
-              timeout: options.timeoutSeconds,
-              idle_ttl_seconds: options.idleTtlSeconds,
-            },
-          }),
-        "transient",
-      ),
-    );
+    const { data } = await ops.setSandboxTimeout(this._client, {
+      params: { path: { sid: this.id } },
+      body: {
+        timeout: options.timeoutSeconds,
+        idle_ttl_seconds: options.idleTtlSeconds,
+      },
+    });
     return this._apply(data);
   }
 
   /** Delete this sandbox and its backing disk. */
   async delete(): Promise<void> {
-    await unwrapEmpty(
-      retryApiRequest(
-        () =>
-          this._client.DELETE("/api/sandboxes/{sid}", {
-            params: { path: { sid: this.id } },
-          }),
-        "transient",
-      ),
-    );
+    await ops.deleteSandbox(this._client, { params: { path: { sid: this.id } } });
   }
 }
 

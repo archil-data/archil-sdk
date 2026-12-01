@@ -65,7 +65,7 @@ export async function errorFromResponse(res: Response, method: string, path: str
         if (typeof b.code === "string") code = b.code;
       }
       if (code === "head_mismatch") details.currentHead = typeof b.current_head === "string" ? b.current_head : null;
-      // archil-git's 409 for a repo with live forks has no code of its own.
+      // The 409 for a repo with live forks has no code of its own.
       if (res.status === 409 && Array.isArray(b.forks)) {
         if (typeof b.code !== "string") code = "has_forks";
         details.forks = (b.forks as ForkRef[]).map((f) => ({ id: f.id, name: f.name }));

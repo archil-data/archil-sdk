@@ -1,4 +1,4 @@
-"""Verify archil-git push webhooks: ``X-Archil-Signature: t=<unix>,v1=<hex
+"""Verify archil.git push webhooks: ``X-Archil-Signature: t=<unix>,v1=<hex
 HMAC-SHA256(secret, "<t>.<body>")>``. Pass the raw body exactly as received."""
 
 from __future__ import annotations

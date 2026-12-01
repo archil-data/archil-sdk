@@ -1,5 +1,4 @@
 import asyncio
-import json
 from urllib.parse import parse_qs, urlsplit
 from datetime import datetime
 from typing import Union
@@ -19,12 +18,8 @@ from archil import (
     SandboxMount,
     SandboxMountSpec,
     SandboxNetwork,
-    SandboxProcess,
-    SandboxProcesses,
-    SandboxProcessOutput,
     SandboxProcessResult,
     SandboxStartError,
-    SandboxTerminal,
 )
 from conftest import CP_BASE, S3_BASE, error_envelope, ok_envelope
 
@@ -67,128 +62,6 @@ class FakeWebSocket:
         await self._messages.put(_CLOSED)
 
 
-class FakeProcessWebSocket(FakeWebSocket):
-    async def send(self, data: Union[str, bytes]) -> None:
-        await super().send(data)
-        if isinstance(data, bytes):
-            return
-        request = json.loads(data)
-        if request["type"] == "start":
-            await self.push(json.dumps({"type": "started", "process_id": "process-1"}))
-        elif request["type"] == "attach":
-            await self.push(json.dumps({"type": "attached", "process_id": request["process_id"]}))
-        elif request["type"] == "kill":
-            await self.push(
-                json.dumps(
-                    {
-                        "type": "killed",
-                    }
-                )
-            )
-        elif request["type"] == "resize":
-            await self.push(json.dumps({"type": "resized"}))
-
-
-@pytest.mark.asyncio
-async def test_process_connection_retries_transient_control_plane_failures(archil, router, monkeypatch):
-    import archil._sandbox as sandbox_module
-    import archil._http as http_module
-
-    connection_attempts = 0
-
-    def handler(request):
-        nonlocal connection_attempts
-        if not request.url.path.endswith("/connections"):
-            return ok_envelope(sandbox_json())
-        connection_attempts += 1
-        if connection_attempts == 1:
-            raise httpx.ConnectError("TLS handshake failed", request=request)
-        if connection_attempts == 2:
-            return error_envelope(503, "temporarily unavailable")
-        return ok_envelope({"url": "wss://sandbox.example/ws", "expires_at": NOW})
-
-    async def connect(_url: str):
-        return FakeProcessWebSocket()
-
-    router.set(handler)
-    monkeypatch.setattr(sandbox_module, "_websocket_connect", connect)
-    monkeypatch.setattr(http_module, "_retry_delay", lambda _attempt: 0)
-    sandbox = await archil.sandboxes.get.aio("sbx-1")
-
-    process = await sandbox.run.aio("true")
-
-    assert connection_attempts == 3
-    await process.disconnect.aio()
-
-
-@pytest.mark.asyncio
-async def test_process_connection_sends_the_token_as_a_subprotocol(archil, router, monkeypatch):
-    import archil._sandbox as sandbox_module
-
-    connections = []
-
-    def handler(request):
-        if not request.url.path.endswith("/connections"):
-            return ok_envelope(sandbox_json())
-        return ok_envelope(
-            {
-                "url": "wss://sandbox.example/ws?token=signed",
-                "endpoint": "wss://sandbox.example/ws",
-                "token": "c2lnbmVk",
-                "expires_at": NOW,
-            }
-        )
-
-    async def connect(url: str, subprotocols=None):
-        connections.append((url, subprotocols))
-        return FakeProcessWebSocket()
-
-    router.set(handler)
-    monkeypatch.setattr(sandbox_module, "_websocket_connect", connect)
-    sandbox = await archil.sandboxes.get.aio("sbx-1")
-
-    process = await sandbox.run.aio("true")
-
-    assert connections == [("wss://sandbox.example/ws", ["archil.connect.v1", "archil.token.c2lnbmVk"])]
-    await process.disconnect.aio()
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("code", "message", "shared"),
-    [
-        (4001, "Process was taken over by another connection", False),
-        (4003, "Process owner disconnected", True),
-    ],
-)
-async def test_process_connection_closed_by_the_runtime_says_why(archil, router, monkeypatch, code, message, shared):
-    import archil._sandbox as sandbox_module
-
-    sockets = []
-
-    def handler(request):
-        if not request.url.path.endswith("/connections"):
-            return ok_envelope(sandbox_json())
-        return ok_envelope({"url": "wss://sandbox.example/ws", "expires_at": NOW})
-
-    async def connect(_url: str):
-        sockets.append(FakeProcessWebSocket())
-        return sockets[-1]
-
-    router.set(handler)
-    monkeypatch.setattr(sandbox_module, "_websocket_connect", connect)
-    sandbox = await archil.sandboxes.get.aio("sbx-1")
-
-    process = await sandbox.attach.aio("process-1", shared=shared)
-    request = json.loads(sockets[0].sent[0])
-    assert request == {"type": "attach", "process_id": "process-1", "offset": 0, **({"shared": True} if shared else {})}
-    await sockets[0].finish("", code)
-
-    with pytest.raises(ConnectionError, match=message):
-        await process.wait.aio()
-    assert not process.connected
-
-
 @pytest.mark.asyncio
 async def test_process_connection_does_not_retry_non_transient_api_errors(archil, router, monkeypatch):
     connection_attempts = 0
@@ -208,43 +81,6 @@ async def test_process_connection_does_not_retry_non_transient_api_errors(archil
 
     assert exc_info.value.status == 409
     assert connection_attempts == 1
-
-
-@pytest.mark.asyncio
-async def test_process_connection_retries_websocket_handshake_failures(archil, router, monkeypatch):
-    import archil._sandbox as sandbox_module
-
-    connection_urls = []
-
-    def handler(request):
-        if not request.url.path.endswith("/connections"):
-            return ok_envelope(sandbox_json())
-        connection_number = len(connection_urls) + 1
-        return ok_envelope(
-            {
-                "url": f"wss://sandbox.example/ws?token={connection_number}",
-                "expires_at": NOW,
-            }
-        )
-
-    async def connect(url: str):
-        connection_urls.append(url)
-        if len(connection_urls) == 1:
-            raise OSError("TLS handshake failed")
-        return FakeProcessWebSocket()
-
-    router.set(handler)
-    monkeypatch.setattr(sandbox_module, "_websocket_connect", connect)
-    monkeypatch.setattr(sandbox_module, "_retry_delay", lambda _attempt: 0)
-    sandbox = await archil.sandboxes.get.aio("sbx-1")
-
-    process = await sandbox.run.aio("true")
-
-    assert connection_urls == [
-        "wss://sandbox.example/ws?token=1",
-        "wss://sandbox.example/ws?token=2",
-    ]
-    await process.disconnect.aio()
 
 
 @pytest.mark.asyncio
@@ -269,23 +105,6 @@ async def test_process_connection_gives_up_after_retry_budget(archil, router, mo
 
     assert isinstance(exc_info.value.__cause__, httpx.ConnectError)
     assert connection_attempts == 4
-
-
-class BlockingInputWebSocket(FakeProcessWebSocket):
-    def __init__(self) -> None:
-        super().__init__()
-        self.input_started = asyncio.Event()
-        self.release_input = asyncio.Event()
-
-    async def send(self, data: Union[str, bytes]) -> None:
-        await super().send(data)
-        if isinstance(data, bytes) and not self.input_started.is_set():
-            self.input_started.set()
-            await self.release_input.wait()
-
-
-def process_output_frame(stream: int, offset: int, data: bytes) -> bytes:
-    return bytes([stream]) + offset.to_bytes(8, "big") + data
 
 
 def sandbox_json(status: str = "running", **overrides) -> dict:
@@ -323,18 +142,18 @@ async def test_sandbox_control_plane_calls_select_safe_retry_modes():
     calls = []
 
     class RecordingTransport:
-        async def request_json(self, method, path, *, retry="none", retry_throttled=False, **_kwargs):
-            calls.append((method, path, retry, retry_throttled))
+        async def call_operation(
+            self, method, path, *, retry, retry_with_body=None, wait_for_capacity=False, json=None, **_kwargs
+        ):
+            mode = retry_with_body if retry_with_body is not None and json is not None else retry
+            calls.append((method, path, mode, wait_for_capacity))
+            if method == "DELETE":
+                return None
+            if path == "/api/sandboxes" and method == "GET":
+                return {"success": True, "data": {"sandboxes": []}}
             if path.endswith("/network"):
-                return {}
-            return sandbox_json()
-
-        async def request_json_page(self, method, path, *, retry="none", **_kwargs):
-            calls.append((method, path, retry, False))
-            return {"sandboxes": []}, None
-
-        async def request_empty(self, method, path, *, retry="none", **_kwargs):
-            calls.append((method, path, retry, False))
+                return {"success": True, "data": {}}
+            return {"success": True, "data": sandbox_json()}
 
     transport = RecordingTransport()
     sandboxes = _Sandboxes(transport)
@@ -451,7 +270,7 @@ def _client(router, **kwargs):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("code", ["no_capacity", "runtime_retryable"])
 async def test_sandbox_create_waits_out_capacity_errors(archil, router, monkeypatch, code):
-    import archil._http as http_module
+    import archil._http_core as http_core_module
 
     attempts = 0
 
@@ -460,7 +279,7 @@ async def test_sandbox_create_waits_out_capacity_errors(archil, router, monkeypa
         attempts += 1
         return _capacity_error(code) if attempts < 4 else ok_envelope(sandbox_json())
 
-    monkeypatch.setattr(http_module, "_throttle_backoff", lambda _attempt, _retry_after: 0)
+    monkeypatch.setattr(http_core_module, "throttle_delay_ms", lambda _attempt, _retry_after, _random: 0)
     router.set(handler)
 
     sandbox = await archil.sandboxes.create.aio(wait=False)
@@ -471,7 +290,7 @@ async def test_sandbox_create_waits_out_capacity_errors(archil, router, monkeypa
 
 @pytest.mark.asyncio
 async def test_sandbox_resume_waits_out_capacity_errors(archil, router, monkeypatch):
-    import archil._http as http_module
+    import archil._http_core as http_core_module
 
     resumes = 0
 
@@ -482,7 +301,7 @@ async def test_sandbox_resume_waits_out_capacity_errors(archil, router, monkeypa
         resumes += 1
         return _capacity_error("runtime_retryable") if resumes < 3 else ok_envelope(sandbox_json("pending"))
 
-    monkeypatch.setattr(http_module, "_throttle_backoff", lambda _attempt, _retry_after: 0)
+    monkeypatch.setattr(http_core_module, "throttle_delay_ms", lambda _attempt, _retry_after, _random: 0)
     router.set(handler)
     sandbox = await archil.sandboxes.get.aio("sbx-1")
 
@@ -498,7 +317,7 @@ async def test_sandbox_resume_waits_out_capacity_errors(archil, router, monkeypa
     [({}, 10.0), ({"max_throttle_wait": 0}, 1.0), ({"max_throttle_wait": 5}, 10.0), ({"env": "0"}, 1.0)],
 )
 def test_max_throttle_wait_bounds_capacity_retries(router, monkeypatch, operation, configure, backoff):
-    import archil._http as http_module
+    import archil._http_core as http_core_module
 
     attempts = 0
 
@@ -509,7 +328,7 @@ def test_max_throttle_wait_bounds_capacity_retries(router, monkeypatch, operatio
         attempts += 1
         return _capacity_error()
 
-    monkeypatch.setattr(http_module, "_throttle_backoff", lambda _attempt, _retry_after: backoff)
+    monkeypatch.setattr(http_core_module, "throttle_delay_ms", lambda _attempt, _retry_after, _random: backoff * 1000)
     router.set(handler)
     if "env" in configure:
         monkeypatch.setenv("ARCHIL_MAX_THROTTLE_WAIT", configure["env"])
@@ -544,7 +363,7 @@ def test_sandbox_create_does_not_wait_out_other_503s(archil, router):
 
 
 def test_fork_of_paused_source_waits_for_capacity(archil, router, monkeypatch):
-    import archil._http as http_module
+    import archil._http_core as http_core_module
 
     forks = 0
 
@@ -555,7 +374,7 @@ def test_fork_of_paused_source_waits_for_capacity(archil, router, monkeypatch):
             return _capacity_error() if forks < 3 else ok_envelope(sandbox_json(sandbox_id="sbx-fork", name="forked"))
         return ok_envelope(sandbox_json("paused"))
 
-    monkeypatch.setattr(http_module, "_throttle_backoff", lambda _attempt, _retry_after: 0)
+    monkeypatch.setattr(http_core_module, "throttle_delay_ms", lambda _attempt, _retry_after, _random: 0)
     router.set(handler)
 
     fork = archil.sandboxes.get("sbx-1").fork(wait=False)
@@ -565,11 +384,11 @@ def test_fork_of_paused_source_waits_for_capacity(archil, router, monkeypatch):
 
 
 def test_fork_of_running_source_does_not_wait_for_capacity(archil, router, monkeypatch):
-    import archil._http as http_module
+    import archil._http_core as http_core_module
     import archil._sandbox as sandbox_module
 
     monkeypatch.setattr(sandbox_module, "_POLL_INTERVAL_SECONDS", 0)
-    monkeypatch.setattr(http_module, "_throttle_backoff", lambda _attempt, _retry_after: 0)
+    monkeypatch.setattr(http_core_module, "throttle_delay_ms", lambda _attempt, _retry_after, _random: 0)
 
     def handler(request):
         if request.url.path.endswith("/pause"):
@@ -591,11 +410,11 @@ def test_fork_of_running_source_does_not_wait_for_capacity(archil, router, monke
 
 
 def test_throttle_backoff_prefers_retry_after():
-    from archil._http import _throttle_backoff
+    from archil._http_core import throttle_delay_ms
 
-    assert _throttle_backoff(0, "7") == 7
-    assert 0.25 <= _throttle_backoff(0, None) <= 0.5
-    assert 5 <= _throttle_backoff(10, "soon") <= 10
+    assert throttle_delay_ms(0, "7", 0.5) == 7000
+    assert (throttle_delay_ms(0, None, 0.0), throttle_delay_ms(0, None, 1.0)) == (250, 500)
+    assert (throttle_delay_ms(10, "soon", 0.0), throttle_delay_ms(10, "soon", 1.0)) == (5000, 10000)
 
 
 def test_create_and_list_sandboxes(archil, router):
@@ -922,6 +741,7 @@ def test_start_without_mounts_retries_ambiguous_failures(archil, router, monkeyp
 @pytest.mark.parametrize("failure", ["connect", "no_capacity", "runtime_retryable", "rate_limit"])
 def test_mount_start_retries_safe_failures(archil, router, monkeypatch, mounts, failure):
     import archil._http as http_module
+    import archil._http_core as http_core_module
 
     starts = 0
 
@@ -939,7 +759,7 @@ def test_mount_start_retries_safe_failures(archil, router, monkeypatch, mounts, 
         return ok_envelope(sandbox_json("running"))
 
     monkeypatch.setattr(http_module, "_retry_delay", lambda _attempt: 0)
-    monkeypatch.setattr(http_module, "_throttle_backoff", lambda _attempt, _retry_after: 0)
+    monkeypatch.setattr(http_core_module, "throttle_delay_ms", lambda _attempt, _retry_after, _random: 0)
     router.set(handler)
 
     started = archil.sandboxes.get("sbx-1").start(mounts=mounts, wait=False)
@@ -1466,296 +1286,6 @@ def test_module_level_sandbox_helpers(monkeypatch):
     ]
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("legacy", [False, True])
-async def test_run_and_attach_with_streamed_input(archil, router, monkeypatch, legacy):
-    import archil._sandbox as sandbox_module
-
-    sockets = []
-
-    async def connect(url: str):
-        socket = FakeProcessWebSocket()
-        socket.url = url
-        sockets.append(socket)
-        return socket
-
-    def handler(request):
-        if request.url.path.endswith("/connections"):
-            return ok_envelope(
-                {
-                    "url": "wss://sandbox.example/ws?token=signed",
-                    "expires_at": NOW,
-                }
-            )
-        return ok_envelope(sandbox_json())
-
-    monkeypatch.setattr(sandbox_module, "_websocket_connect", connect)
-    router.set(handler)
-    output = []
-    sandbox = await archil.sandboxes.get.aio("sbx-1")
-    assert isinstance(sandbox.processes, SandboxProcesses)
-    run = sandbox.processes.start if legacy else sandbox.run
-    attach = sandbox.processes.connect if legacy else sandbox.attach
-    process = await run.aio(
-        "cat",
-        cwd="/workspace/app",
-        env={"HELLO": "world"},
-        timeout_seconds=10,
-        on_output=output.append,
-    )
-    socket = sockets[0]
-
-    assert isinstance(process, SandboxProcess)
-    assert process.id == "process-1"
-    assert process.connected
-    assert socket.url == "wss://sandbox.example/ws?token=signed"
-    assert json.loads(socket.sent[0]) == {
-        "type": "start",
-        "command": "cat",
-        "cwd": "/workspace/app",
-        "terminal": False,
-        "env": {"HELLO": "world"},
-        "timeout_seconds": 10,
-    }
-
-    await socket.push(process_output_frame(1, 0, b"hello\n"))
-    await asyncio.sleep(0)
-    await process.send_input.aio(bytes(2 * 1024 * 1024 + 3))
-    await socket.push(process_output_frame(1, 6, b"during\n"))
-    await asyncio.sleep(0)
-    await process.close_stdin.aio()
-
-    chunks = [message for message in socket.sent if isinstance(message, bytes)]
-    assert [len(chunk) for chunk in chunks] == [
-        1024 * 1024,
-        1024 * 1024,
-        3,
-    ]
-    assert chunks[0] == chunks[1]
-    assert json.loads(socket.sent[-1]) == {"type": "close_stdin"}
-    assert output == [
-        SandboxProcessOutput("stdout", 0, b"hello\n"),
-        SandboxProcessOutput("stdout", 6, b"during\n"),
-    ]
-
-    cursor = process.cursor
-    await process.disconnect.aio()
-    assert not process.connected
-
-    resumed = await attach.aio(process.id, offset=cursor)
-    resumed_socket = sockets[1]
-    assert json.loads(resumed_socket.sent[0]) == {
-        "type": "attach",
-        "process_id": "process-1",
-        "offset": 13,
-    }
-    await resumed_socket.push(process_output_frame(2, 13, b"warning\n"))
-    await resumed_socket.push(
-        json.dumps(
-            {
-                "type": "exit",
-                "status": "completed",
-                "exit_code": 0,
-                "cursor": 21,
-            }
-        )
-    )
-    result = await resumed.wait.aio()
-
-    assert result.status == "completed"
-    assert result.exit_code == 0
-    assert result.stdout == ""
-    assert result.stderr == "warning\n"
-    assert resumed.cursor == 21
-    await resumed.disconnect.aio()
-
-
-@pytest.mark.asyncio
-async def test_process_stdin_close_waits_for_writes():
-    from archil._sandbox_process import _SandboxProcess
-
-    socket = BlockingInputWebSocket()
-
-    async def connect():
-        return socket
-
-    async def control(_request: dict[str, object]):
-        pass
-
-    process = _SandboxProcess("", 0, None, True, connect, control)
-    await process._connect(
-        {
-            "type": "start",
-            "command": "cat",
-            "terminal": False,
-            "env": {},
-        },
-        "started",
-    )
-
-    writing = asyncio.create_task(process.send_input(bytes(2 * 1024 * 1024)))
-    await socket.input_started.wait()
-    closing = asyncio.create_task(process.close_stdin())
-    await asyncio.sleep(0)
-    assert not closing.done()
-
-    socket.release_input.set()
-    await asyncio.gather(writing, closing)
-    assert [type(message) for message in socket.sent[1:]] == [bytes, bytes, str]
-    assert json.loads(socket.sent[-1]) == {"type": "close_stdin"}
-    await process.disconnect()
-
-
-@pytest.mark.asyncio
-async def test_terminal_process_input_resize_and_kill(archil, router, monkeypatch):
-    import archil._sandbox as sandbox_module
-
-    sockets = []
-
-    async def connect(_url: str):
-        socket = FakeProcessWebSocket()
-        sockets.append(socket)
-        return socket
-
-    router.set(
-        lambda request: ok_envelope(
-            {"url": "wss://sandbox.example/ws", "expires_at": NOW}
-            if request.url.path.endswith("/connections")
-            else sandbox_json()
-        )
-    )
-    monkeypatch.setattr(sandbox_module, "_websocket_connect", connect)
-    sandbox = await archil.sandboxes.get.aio("sbx-1")
-    output = []
-    process = await sandbox.run.aio(
-        "codex",
-        terminal=SandboxTerminal(cols=132, rows=43),
-        on_output=output.append,
-        collect_output=False,
-    )
-    socket = sockets[0]
-    await socket.push(process_output_frame(1, 0, b"ready\n"))
-    await asyncio.sleep(0)
-    await process.send_input.aio("Review this repository\n")
-    await process.resize.aio(cols=160, rows=50)
-    result = await process.kill.aio()
-
-    assert json.loads(socket.sent[0])["terminal"] == {"cols": 132, "rows": 43}
-    controls = [json.loads(message)["type"] for message in socket.sent if isinstance(message, str)]
-    assert controls == ["start"]
-    assert json.loads(sockets[1].sent[0]) == {
-        "type": "resize",
-        "process_id": "process-1",
-        "cols": 160,
-        "rows": 50,
-    }
-    assert json.loads(sockets[2].sent[0]) == {
-        "type": "kill",
-        "process_id": "process-1",
-    }
-    assert output == [SandboxProcessOutput("stdout", 0, b"ready\n")]
-    assert result is None
-    await process.disconnect.aio()
-
-
-@pytest.mark.asyncio
-async def test_process_exit_closes_stdin_locally(archil, router, monkeypatch):
-    import archil._sandbox as sandbox_module
-
-    socket = FakeProcessWebSocket()
-
-    async def connect(_url: str):
-        return socket
-
-    router.set(
-        lambda request: ok_envelope(
-            {"url": "wss://sandbox.example/ws", "expires_at": NOW}
-            if request.url.path.endswith("/connections")
-            else sandbox_json()
-        )
-    )
-    monkeypatch.setattr(sandbox_module, "_websocket_connect", connect)
-    sandbox = await archil.sandboxes.get.aio("sbx-1")
-    process = await sandbox.run.aio("cat")
-
-    await process.send_input.aio(b"input")
-    await socket.push(
-        json.dumps(
-            {
-                "type": "exit",
-                "status": "completed",
-                "exit_code": 0,
-                "cursor": 0,
-            }
-        )
-    )
-
-    assert (await process.wait.aio()).status == "completed"
-    with pytest.raises(RuntimeError, match="stdin is closed"):
-        await process.send_input.aio(b"later")
-    await process.disconnect.aio()
-
-
-@pytest.mark.asyncio
-async def test_process_callback_errors_do_not_hide_connection_errors():
-    from archil._sandbox_process import _SandboxProcess
-
-    socket = FakeProcessWebSocket()
-
-    async def connect():
-        return socket
-
-    async def control(_request: dict[str, object]):
-        pass
-
-    loop = asyncio.get_running_loop()
-    previous_handler = loop.get_exception_handler()
-    callback_error = loop.create_future()
-
-    def capture_callback_error(_loop, context):
-        callback_error.set_result(context.get("exception"))
-
-    loop.set_exception_handler(capture_callback_error)
-
-    def on_output(_output):
-        raise RuntimeError("callback failed")
-
-    try:
-        process = _SandboxProcess("", 0, on_output, True, connect, control)
-        await process._connect(
-            {
-                "type": "start",
-                "command": "echo hello",
-                "terminal": False,
-                "env": {},
-            },
-            "started",
-        )
-        await socket.push(process_output_frame(1, 0, b"hello\n"))
-        error = await asyncio.wait_for(callback_error, 1)
-
-        assert process.connected
-        assert str(error) == "callback failed"
-
-        await socket.push(
-            json.dumps(
-                {
-                    "type": "error",
-                    "error": "process_failed",
-                    "message": "specific runtime failure",
-                }
-            )
-        )
-        await asyncio.sleep(0)
-        await asyncio.sleep(0)
-
-        with pytest.raises(ConnectionError) as exc_info:
-            await process.wait()
-        assert str(exc_info.value.__cause__) == ("process_failed: specific runtime failure")
-    finally:
-        loop.set_exception_handler(previous_handler)
-
-
 @pytest.mark.parametrize("delete_input", ["created", "metadata", "id"])
 async def test_port_tokens_sync_and_async(archil, router, delete_input):
     metadata = {
@@ -1865,3 +1395,4 @@ def test_pause_reports_snapshot_failure(archil, router):
     with pytest.raises(SandboxPauseError, match="snapshot upload timed out") as error:
         sandbox.pause()
     assert error.value.latest.status == "failed"
+

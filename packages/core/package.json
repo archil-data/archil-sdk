@@ -30,7 +30,8 @@
     "build": "tsdown",
     "dev": "tsdown --watch",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "release": "sh ../../scripts/release/npm.sh"
   },
   "devDependencies": {
     "@types/node": "^20.19.33",

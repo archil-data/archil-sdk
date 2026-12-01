@@ -3,20 +3,33 @@ from __future__ import annotations
 import asyncio
 import logging
 import random
+import sys
 import threading
 import time
 import weakref
 from dataclasses import dataclass
-from typing import Any, Literal, Optional, Union
+from typing import Any, Optional, Union
 from urllib.parse import quote, urlsplit
 
 import httpx
 
+from ._http_core import (
+    ConnectError,
+    Response,
+    RetryCore,
+    RetryMode,
+    RetryOutcome,
+    Stop,
+    TransportError,
+    Wait,
+    retry_delay_ms,
+)
+from ._http_spec import DEFAULT_MAX_THROTTLE_WAIT_SECONDS, MAX_RETRIES, TRANSIENT_STATUSES
 from ._version import USER_AGENT
 from .errors import ArchilApiError
 
 BodyType = Union[str, bytes, bytearray, memoryview]
-_RetryMode = Literal["none", "connect", "transient"]
+_RetryMode = RetryMode
 
 
 # Default request timeout (seconds) applied to every control-plane and S3 call.
@@ -25,19 +38,12 @@ _RetryMode = Literal["none", "connect", "transient"]
 # blocking interface runs the work on a background loop thread.
 DEFAULT_TIMEOUT = 30.0
 
-_MAX_RETRIES = 3
-_RETRY_BASE_SECONDS = 0.1
-_RETRY_CAP_SECONDS = 2.0
-_TRANSIENT_STATUSES = frozenset({429, 500, 502, 503, 504})
+_MAX_RETRIES = MAX_RETRIES
+_TRANSIENT_STATUSES = frozenset(TRANSIENT_STATUSES)
 _CONNECT_ERRORS = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
-
-# A capacity 503 leaves no sandbox behind (the control plane deletes one the
-# runtime rejected), so resending is safe for as long as the caller will wait.
-_THROTTLED_CODES = frozenset({"no_capacity", "runtime_retryable"})
-_THROTTLE_BASE_SECONDS = 0.5
-_THROTTLE_CAP_SECONDS = 10.0
-_THROTTLE_WARNING_INTERVAL_SECONDS = 60.0
-DEFAULT_MAX_THROTTLE_WAIT = 10.0
+DEFAULT_MAX_THROTTLE_WAIT = float(DEFAULT_MAX_THROTTLE_WAIT_SECONDS)
+# The retry core's randomness; tests replace it for deterministic delays.
+_random = random.random
 
 logger = logging.getLogger("archil")
 
@@ -66,23 +72,8 @@ _shared_cp_clients_lock = threading.Lock()
 
 
 def _retry_delay(attempt: int) -> float:
-    ceiling = min(_RETRY_CAP_SECONDS, _RETRY_BASE_SECONDS * (2**attempt))
-    return random.random() * ceiling
-
-
-def _is_throttled(resp: httpx.Response, body: Optional[dict]) -> bool:
-    code = body.get("code") if body else None
-    return resp.status_code == 429 or (resp.status_code == 503 and code in _THROTTLED_CODES)
-
-
-def _throttle_backoff(attempt: int, retry_after: Optional[str]) -> float:
-    if retry_after is not None:
-        try:
-            return max(float(retry_after), 0.1)
-        except ValueError:
-            pass
-    ceiling = min(_THROTTLE_CAP_SECONDS, _THROTTLE_BASE_SECONDS * (2**attempt))
-    return ceiling * (0.5 + random.random() / 2)
+    """Seconds before retrying an attempt that is not a control-plane request."""
+    return retry_delay_ms(attempt, _random()) / 1000
 
 
 def _json_body(resp: httpx.Response) -> Optional[dict]:
@@ -214,49 +205,31 @@ class _Transport:
             )
         return self._s3
 
-    async def request_json(
+    async def call_operation(
         self,
         method: str,
         path: str,
         *,
+        retry: RetryMode,
+        retry_with_body: Optional[RetryMode] = None,
+        wait_for_capacity: bool = False,
         params: Optional[dict] = None,
         json: Optional[Any] = None,
         headers: Optional[dict[str, str]] = None,
-        retry: _RetryMode = "none",
-        retry_throttled: bool = False,
     ) -> Any:
-        """Send a control-plane request and unwrap the ``{success, data}`` envelope.
-        ``retry_throttled`` keeps resending while the control plane reports no
-        capacity (or rate-limits), up to the client's ``max_throttle_wait``."""
-        body = await self._request_envelope(
-            method, path, params=params, json=json, headers=headers, retry=retry, retry_throttled=retry_throttled
+        """Run one control-plane call for _operations.py: send it with its policy's
+        retries and return the response envelope, or raise the API's error.
+        packages/disk/src/operation.ts's callOperation is the JS counterpart."""
+        mode = retry_with_body if retry_with_body is not None and json is not None else retry
+        return await self._request_envelope(
+            method,
+            path,
+            params=params,
+            json=json,
+            headers=headers,
+            retry=mode,
+            wait_for_capacity=wait_for_capacity,
         )
-        return body.get("data")
-
-    async def request_json_page(
-        self,
-        method: str,
-        path: str,
-        *,
-        params: Optional[dict] = None,
-        retry: _RetryMode = "none",
-    ) -> tuple[Any, Optional[str]]:
-        """Like :meth:`request_json`, but also return the envelope's
-        ``nextCursor`` (``None`` on the last page or from a server that doesn't
-        paginate)."""
-        body = await self._request_envelope(method, path, params=params, json=None, retry=retry)
-        return body.get("data"), body.get("nextCursor")
-
-    async def request_empty(
-        self,
-        method: str,
-        path: str,
-        *,
-        params: Optional[dict] = None,
-        json: Optional[Any] = None,
-        retry: _RetryMode = "none",
-    ) -> None:
-        await self._request_envelope(method, path, params=params, json=json, allow_empty=True, retry=retry)
 
     async def _request_envelope(
         self,
@@ -266,17 +239,20 @@ class _Transport:
         params,
         json,
         headers: Optional[dict[str, str]] = None,
-        allow_empty: bool = False,
         retry: _RetryMode = "none",
-        retry_throttled: bool = False,
-    ) -> dict:
+        wait_for_capacity: bool = False,
+    ) -> Optional[dict]:
         # Drop None-valued query params so optional args don't serialize as "None".
         clean_params = {k: v for k, v in (params or {}).items() if v is not None} or None
-        attempt = 0
-        throttled_attempt = 0
+        # A capacity 503 leaves no sandbox behind (the control plane deletes one the
+        # runtime rejected), so resending is safe for as long as the caller will wait.
+        core = RetryCore(retry, self._max_throttle_wait * 1000 if wait_for_capacity else None)
         started = time.monotonic()
-        last_warning: Optional[float] = None
         while True:
+            resp: Optional[httpx.Response] = None
+            body: Optional[dict] = None
+            failure: Optional[BaseException] = None
+            outcome: RetryOutcome
             try:
                 client = self._cp_client()
                 url = f"{self._base_url}{path}" if self._cp_pool_handle is not None else path
@@ -289,38 +265,34 @@ class _Transport:
                     timeout=self._timeout,
                 )
             except _CONNECT_ERRORS:
-                if retry == "none" or attempt >= _MAX_RETRIES:
-                    raise
+                failure = sys.exc_info()[1]
+                outcome = ConnectError()
             except httpx.TransportError:
-                if retry != "transient" or attempt >= _MAX_RETRIES:
-                    raise
+                failure = sys.exc_info()[1]
+                outcome = TransportError()
             else:
                 body = _json_body(resp)
-                if retry_throttled and _is_throttled(resp, body):
-                    delay = self._throttle_delay(resp, throttled_attempt, started)
-                    if delay is None:
-                        break
-                    now = time.monotonic()
-                    if last_warning is None or now - last_warning >= _THROTTLE_WARNING_INTERVAL_SECONDS:
-                        last_warning = now
-                        logger.warning(
-                            "%s %s: %s (HTTP %d); retrying (max_throttle_wait=%ss).",
-                            method,
-                            path,
-                            (body or {}).get("error") or "throttled",
-                            resp.status_code,
-                            self._max_throttle_wait,
-                        )
-                    await asyncio.sleep(delay)
-                    throttled_attempt += 1
-                    attempt = 0
-                    continue
-                if retry != "transient" or resp.status_code not in _TRANSIENT_STATUSES or attempt >= _MAX_RETRIES:
-                    break
-            await asyncio.sleep(_retry_delay(attempt))
-            attempt += 1
-        if allow_empty and resp.is_success and body is None:
-            return {}
+                code = body.get("code") if isinstance(body, dict) else None
+                outcome = Response(resp.status_code, code, resp.headers.get("retry-after"))
+            step = core.next(outcome, (time.monotonic() - started) * 1000, _random())
+            if isinstance(step, Stop):
+                if resp is None:
+                    assert failure is not None
+                    raise failure
+                break
+            if isinstance(step, Wait) and step.warn:
+                logger.warning(
+                    "%s %s: %s (HTTP %d); retrying (max_throttle_wait=%ss).",
+                    method,
+                    path,
+                    (body or {}).get("error") or "throttled",
+                    resp.status_code if resp is not None else 0,
+                    self._max_throttle_wait,
+                )
+            await asyncio.sleep(step.delay_ms / 1000)
+        assert resp is not None
+        if resp.status_code == 204:
+            return None
         if not body or not body.get("success"):
             message = (body or {}).get("error") or f"API request failed with status {resp.status_code}"
             # Surface a machine-readable `code` when the control plane provides one
@@ -328,12 +300,6 @@ class _Transport:
             code = body.get("code") if body else None
             raise ArchilApiError(message, resp.status_code, code)
         return body
-
-    def _throttle_delay(self, resp: httpx.Response, attempt: int, started: float) -> Optional[float]:
-        delay = _throttle_backoff(attempt, resp.headers.get("retry-after"))
-        if time.monotonic() - started + delay >= self._max_throttle_wait:
-            return None
-        return delay
 
     async def s3_request(
         self,

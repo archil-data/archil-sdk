@@ -1,6 +1,6 @@
 {
   "name": "@archildata/sqlite",
-  "version": "0.0.28",
+  "version": "0.0.29",
   "description": "serverless SQLite databases on Archil disks",
   "keywords": [
     "archil",
@@ -32,7 +32,8 @@
     "build": "tsdown",
     "dev": "tsdown --watch",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "release": "sh ../../scripts/release/npm.sh"
   },
   "peerDependencies": {
     "disk": "workspace:*"

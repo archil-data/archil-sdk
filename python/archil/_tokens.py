@@ -1,7 +1,8 @@
 from __future__ import annotations
 
-from typing import Optional
+from typing import Any, Optional
 
+from . import _operations as ops
 from ._http import _Transport
 from ._models import ApiTokenResponse
 
@@ -20,19 +21,17 @@ class _Tokens:
     async def list(
         self, *, limit: Optional[int] = None, cursor: Optional[str] = None
     ) -> list[ApiTokenResponse]:
-        data = await self._transport.request_json(
-            "GET", "/api/tokens", params={"limit": limit, "cursor": cursor}
-        )
+        data = (await ops.list_api_tokens(self._transport, params={"limit": limit, "cursor": cursor}))["data"]
         # `or []` (not get's default) so a Go backend serializing an empty/nil
         # slice as JSON `null` is treated as empty, not iterated into a TypeError.
         return [ApiTokenResponse.from_json(t) for t in (data or {}).get("tokens") or []]
 
     async def create(self, *, name: str, description: Optional[str] = None) -> ApiTokenResponse:
-        body: dict = {"name": name}
+        body: Any = {"name": name}
         if description is not None:
             body["description"] = description
-        data = await self._transport.request_json("POST", "/api/tokens", json=body)
+        data = (await ops.create_api_token(self._transport, body=body))["data"]
         return ApiTokenResponse.from_json(data)
 
     async def delete(self, id: str) -> None:
-        await self._transport.request_empty("DELETE", f"/api/tokens/{id}")
+        await ops.delete_api_token(self._transport, token_id=id)

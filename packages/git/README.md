@@ -1,6 +1,6 @@
 # archil.git
 
-Git hosting on Archil, as `archil.git` on the `Archil` client from the [`disk`](https://www.npmjs.com/package/disk) package. Every repo is an Archil disk in your own account, served by archil-git: a small set of sandboxes that also run in your account. There is no central service. `archil.git` manages repos, commits without git, forks, mints scoped tokens for `git`, verifies push webhooks and reads files without cloning.
+Git hosting on Archil, as `archil.git` on the `Archil` client from the [`disk`](https://www.npmjs.com/package/disk) package. Every repo is an Archil disk in your own account, served by a small set of sandboxes that also run in your account. There is no central service. `archil.git` manages repos, commits without git, forks, mints scoped tokens for `git`, verifies push webhooks and reads files without cloning.
 
 > Preview. The API may change before 1.0.
 
@@ -169,7 +169,7 @@ const archil = new Archil({ apiKey: env.ARCHIL_API_KEY, region: "aws-us-west-2",
 | `archil.git.tokens.mint({ repos, scope, ttlSeconds })` | `{ token, expiresAt }`. `repos` takes `Repo`s or IDs. |
 | `archil.git.tokens.credentials(repo, { scope, ttlSeconds })` | A token plus `env`, `remoteUrl` and `authenticatedRemoteUrl`. |
 | `archil.git.webhook.set({ url })` | Sets the account's single endpoint and returns a new signing secret. |
-| `archil.git.setShardCount(n)` | Spreads new repos over `n` dispatcher sandboxes (1 to 64). |
+| `archil.git.setShardCount(n)` | Spreads new repos over `n` shards, each its own sandbox (1 to 64). |
 | `gitEnv(token, remoteUrl)`, `authenticatedRemoteUrl`, `credentialHelper` | From `disk`: ways to hand a token to `git`, described above. |
 | `repoMount(repo)` | From `disk`: a read-only sandbox mount of the repo's disk, `archil.sandboxes.create({ mounts: [repoMount(repo)] })`. Experimental. |
 | `disk/webhooks` | `verifySignature`, `verifyWebhook`, `SIGNATURE_HEADER`, `EVENT_ID_HEADER`, `WebhookVerificationError`. |

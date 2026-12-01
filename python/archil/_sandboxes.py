@@ -1,7 +1,8 @@
 from __future__ import annotations
 
-from typing import Optional
+from typing import Any, Optional
 
+from . import _operations as ops
 from ._http import _Transport
 from ._models import SandboxData, SandboxMountSpec, SandboxNetwork, SandboxTimeoutAction
 from ._sandbox import _Sandbox
@@ -39,9 +40,8 @@ class _Sandboxes:
         sandboxes: list[_Sandbox] = []
         cursor: Optional[str] = None
         while True:
-            data, next_cursor = await self._transport.request_json_page(
-                "GET", "/api/sandboxes", params={**params, "cursor": cursor}, retry="transient"
-            )
+            page = await ops.list_sandboxes(self._transport, params={**params, "cursor": cursor})
+            data, next_cursor = page["data"], page.get("nextCursor")
             for item in (data or {}).get("sandboxes") or []:
                 sandbox = SandboxData.from_json(item)
                 # A control plane that predates these filters ignores them.
@@ -52,7 +52,7 @@ class _Sandboxes:
             cursor = next_cursor
 
     async def get(self, id: str) -> _Sandbox:
-        data = await self._transport.request_json("GET", f"/api/sandboxes/{id}", retry="transient")
+        data = (await ops.get_sandbox(self._transport, sid=id))["data"]
         return _Sandbox(self._transport, SandboxData.from_json(data))
 
     async def create(
@@ -74,7 +74,7 @@ class _Sandboxes:
         labels: Optional[dict[str, str]] = None,
         wait: bool = True,
     ) -> _Sandbox:
-        body = {
+        body: Any = {
             key: value
             for key, value in {
                 "name": name,
@@ -94,9 +94,7 @@ class _Sandboxes:
             }.items()
             if value is not None
         }
-        data = await self._transport.request_json(
-            "POST", "/api/sandboxes", params={"wait": wait}, json=body, retry="connect", retry_throttled=True
-        )
+        data = (await ops.create_sandbox(self._transport, params={"wait": wait}, body=body))["data"]
         sandbox = _Sandbox(self._transport, SandboxData.from_json(data))
         return await sandbox._wait_for_start() if wait else sandbox
 

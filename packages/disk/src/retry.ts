@@ -1,15 +1,9 @@
-// "transient" repeats the call on transport errors and 429/5xx, so it fits
-// reads and idempotent writes only. "connect" repeats only when no connection
-// was established, so the request never reached the server; creations, execs,
-// and deletes take it, since replaying them could duplicate work or report a
-// lost success as a 404.
-export type RetryMode = "none" | "connect" | "transient";
+// The transport for control-plane retries: every decision is in http-core.ts.
+import { RetryCore, type RetryMode, isTransientStatus, retryDelayMs } from "./http-core.js";
+import { MAX_RETRIES } from "./generated/http-spec.js";
 
-export const MAX_RETRIES = 3;
+export { MAX_RETRIES, isTransientStatus, type RetryMode };
 
-const RETRY_BASE_MS = 100;
-const RETRY_CAP_MS = 2_000;
-const TRANSIENT_STATUSES = new Set([429, 500, 502, 503, 504]);
 const CONNECT_ERROR_CODES = new Set([
   "CERT_HAS_EXPIRED",
   "DEPTH_ZERO_SELF_SIGNED_CERT",
@@ -26,17 +20,8 @@ const CONNECT_ERROR_CODES = new Set([
   "UND_ERR_CONNECT_TIMEOUT",
 ]);
 
-export function isTransientStatus(status: number): boolean {
-  return TRANSIENT_STATUSES.has(status);
-}
-
-export function retryDelayMs(attempt: number): number {
-  const ceiling = Math.min(RETRY_CAP_MS, RETRY_BASE_MS * 2 ** attempt);
-  return Math.random() * ceiling;
-}
-
 export function retrySleep(attempt: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, retryDelayMs(attempt)));
+  return new Promise((resolve) => setTimeout(resolve, retryDelayMs(attempt, Math.random())));
 }
 
 function isConnectionEstablishmentError(error: unknown): boolean {
@@ -73,26 +58,48 @@ function isConnectionEstablishmentError(error: unknown): boolean {
   return false;
 }
 
-export async function retryApiRequest<T extends { response: Response }>(
+/**
+ * Send a control-plane request with `mode`'s retries. With `maxThrottleWaitMs`,
+ * also keep resending, with a warning, while the region has no capacity, for up
+ * to that long.
+ */
+export async function retryApiRequest<T extends { error?: unknown; response: Response }>(
   request: () => Promise<T>,
   mode: RetryMode,
+  maxThrottleWaitMs?: number,
 ): Promise<T> {
-  for (let attempt = 0; ; attempt++) {
+  const core = new RetryCore(mode, maxThrottleWaitMs);
+  const started = Date.now();
+  for (;;) {
+    let result: T | undefined;
+    let failure: unknown;
     try {
-      const result = await request();
-      if (
-        mode !== "transient" ||
-        !isTransientStatus(result.response.status) ||
-        attempt >= MAX_RETRIES
-      ) {
-        return result;
-      }
+      result = await request();
     } catch (error) {
-      const retry =
-        mode === "transient" ||
-        (mode === "connect" && isConnectionEstablishmentError(error));
-      if (!retry || attempt >= MAX_RETRIES) throw error;
+      failure = error;
     }
-    await retrySleep(attempt);
+    const step = core.next(
+      result
+        ? {
+            type: "response",
+            status: result.response.status,
+            code: (result.error as { code?: string } | undefined)?.code,
+            retryAfter: result.response.headers.get("retry-after") ?? undefined,
+          }
+        : { type: isConnectionEstablishmentError(failure) ? "connectError" : "transportError" },
+      Date.now() - started,
+      Math.random(),
+    );
+    if (step.type === "stop") {
+      if (result) return result;
+      throw failure;
+    }
+    if (step.type === "wait" && step.warn) {
+      const message = (result?.error as { error?: string } | undefined)?.error ?? "throttled";
+      console.warn(
+        `archil: ${message} (HTTP ${result?.response.status}); retrying for up to ${(maxThrottleWaitMs ?? 0) / 1000}s.`,
+      );
+    }
+    await new Promise((resolve) => setTimeout(resolve, step.delayMs));
   }
 }

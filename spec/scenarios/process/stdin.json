@@ -1,0 +1,584 @@
+[
+  {
+    "name": "stdin waits for credit and resumes when the runtime returns it",
+    "steps": [
+      {
+        "start": "p",
+        "request": {
+          "command": "cat"
+        }
+      },
+      {
+        "receive": {
+          "channelId": 1,
+          "started": {
+            "processId": "proc-1"
+          }
+        },
+        "expect": {
+          "sent": [
+            {
+              "channelId": 1,
+              "start": {
+                "command": "cat"
+              }
+            }
+          ]
+        }
+      },
+      {
+        "input": "p",
+        "bytes": 524288,
+        "as": "w",
+        "expect": {
+          "sent": [
+            {
+              "channelId": 1,
+              "stdin": {
+                "$zeros": 65536
+              }
+            },
+            {
+              "channelId": 1,
+              "stdin": {
+                "$zeros": 65536
+              }
+            },
+            {
+              "channelId": 1,
+              "stdin": {
+                "$zeros": 65536
+              }
+            },
+            {
+              "channelId": 1,
+              "stdin": {
+                "$zeros": 65536
+              }
+            }
+          ],
+          "writes": {
+            "w": "pending"
+          }
+        }
+      },
+      {
+        "receive": {
+          "channelId": 1,
+          "windowUpdate": {
+            "bytes": 262144
+          }
+        },
+        "expect": {
+          "sent": [
+            {
+              "channelId": 1,
+              "stdin": {
+                "$zeros": 65536
+              }
+            },
+            {
+              "channelId": 1,
+              "stdin": {
+                "$zeros": 65536
+              }
+            },
+            {
+              "channelId": 1,
+              "stdin": {
+                "$zeros": 65536
+              }
+            },
+            {
+              "channelId": 1,
+              "stdin": {
+                "$zeros": 65536
+              }
+            }
+          ],
+          "writes": {
+            "w": "sent"
+          }
+        }
+      }
+    ]
+  },
+  {
+    "name": "EOF follows the stdin queued before it, and later stdin is refused",
+    "steps": [
+      {
+        "start": "p",
+        "request": {
+          "command": "cat"
+        }
+      },
+      {
+        "receive": {
+          "channelId": 1,
+          "started": {
+            "processId": "proc-1"
+          }
+        },
+        "expect": {
+          "sent": [
+            {
+              "channelId": 1,
+              "start": {
+                "command": "cat"
+              }
+            }
+          ]
+        }
+      },
+      {
+        "input": "p",
+        "bytes": 262400,
+        "as": "w",
+        "expect": {
+          "sent": [
+            {
+              "channelId": 1,
+              "stdin": {
+                "$zeros": 65536
+              }
+            },
+            {
+              "channelId": 1,
+              "stdin": {
+                "$zeros": 65536
+              }
+            },
+            {
+              "channelId": 1,
+              "stdin": {
+                "$zeros": 65536
+              }
+            },
+            {
+              "channelId": 1,
+              "stdin": {
+                "$zeros": 65536
+              }
+            }
+          ]
+        }
+      },
+      {
+        "closeStdin": "p",
+        "expect": {
+          "sent": [],
+          "process": {
+            "p": {
+              "closeStdin": "pending"
+            }
+          }
+        }
+      },
+      {
+        "input": "p",
+        "text": "late",
+        "expect": {
+          "throws": "stdinClosed"
+        }
+      },
+      {
+        "receive": {
+          "channelId": 1,
+          "windowUpdate": {
+            "bytes": 256
+          }
+        },
+        "expect": {
+          "sent": [
+            {
+              "channelId": 1,
+              "stdin": {
+                "$zeros": 256
+              }
+            },
+            {
+              "channelId": 1,
+              "closeStdin": {}
+            }
+          ],
+          "writes": {
+            "w": "sent"
+          },
+          "process": {
+            "p": {
+              "closeStdin": "sent"
+            }
+          }
+        }
+      }
+    ]
+  },
+  {
+    "name": "a send that fails fails only the stdin queued at the time",
+    "steps": [
+      {
+        "start": "p",
+        "request": {
+          "command": "cat"
+        }
+      },
+      {
+        "receive": {
+          "channelId": 1,
+          "started": {
+            "processId": "proc-1"
+          }
+        },
+        "expect": {
+          "sent": [
+            {
+              "channelId": 1,
+              "start": {
+                "command": "cat"
+              }
+            }
+          ]
+        }
+      },
+      {
+        "sendFails": "stdin"
+      },
+      {
+        "input": "p",
+        "text": "a",
+        "as": "first",
+        "expect": {
+          "sent": [],
+          "writes": {
+            "first": {
+              "text": "send failed"
+            }
+          }
+        }
+      },
+      {
+        "input": "p",
+        "text": "b",
+        "as": "second",
+        "expect": {
+          "sent": [
+            {
+              "channelId": 1,
+              "stdin": {
+                "$text": "b"
+              }
+            }
+          ],
+          "writes": {
+            "first": {
+              "text": "send failed"
+            },
+            "second": "sent"
+          }
+        }
+      }
+    ]
+  },
+  {
+    "name": "EOF that fails to send can be sent again",
+    "steps": [
+      {
+        "start": "p",
+        "request": {
+          "command": "cat"
+        }
+      },
+      {
+        "receive": {
+          "channelId": 1,
+          "started": {
+            "processId": "proc-1"
+          }
+        },
+        "expect": {
+          "sent": [
+            {
+              "channelId": 1,
+              "start": {
+                "command": "cat"
+              }
+            }
+          ]
+        }
+      },
+      {
+        "sendFails": "closeStdin"
+      },
+      {
+        "closeStdin": "p",
+        "expect": {
+          "sent": [],
+          "process": {
+            "p": {
+              "closeStdin": {
+                "text": "send failed"
+              },
+              "stdinClosed": true
+            }
+          }
+        }
+      },
+      {
+        "closeStdinFailed": "p",
+        "expect": {
+          "process": {
+            "p": {
+              "stdinClosed": false
+            }
+          }
+        }
+      },
+      {
+        "closeStdin": "p",
+        "expect": {
+          "sent": [
+            {
+              "channelId": 1,
+              "closeStdin": {}
+            }
+          ],
+          "process": {
+            "p": {
+              "closeStdin": "sent"
+            }
+          }
+        }
+      }
+    ]
+  },
+  {
+    "name": "stdin waits while the socket cannot take more writes",
+    "steps": [
+      {
+        "start": "p",
+        "request": {
+          "command": "cat"
+        }
+      },
+      {
+        "receive": {
+          "channelId": 1,
+          "started": {
+            "processId": "proc-1"
+          }
+        },
+        "expect": {
+          "sent": [
+            {
+              "channelId": 1,
+              "start": {
+                "command": "cat"
+              }
+            }
+          ]
+        }
+      },
+      {
+        "writable": false
+      },
+      {
+        "input": "p",
+        "text": "hi",
+        "as": "w",
+        "expect": {
+          "sent": [],
+          "writes": {
+            "w": "pending"
+          }
+        }
+      },
+      {
+        "writable": true,
+        "expect": {
+          "sent": [
+            {
+              "channelId": 1,
+              "stdin": {
+                "$text": "hi"
+              }
+            }
+          ],
+          "writes": {
+            "w": "sent"
+          }
+        }
+      }
+    ]
+  },
+  {
+    "name": "stdin still waiting when the channel closes fails",
+    "steps": [
+      {
+        "start": "p",
+        "request": {
+          "command": "cat"
+        }
+      },
+      {
+        "receive": {
+          "channelId": 1,
+          "started": {
+            "processId": "proc-1"
+          }
+        }
+      },
+      {
+        "writable": false
+      },
+      {
+        "input": "p",
+        "text": "hi",
+        "as": "w"
+      },
+      {
+        "receive": {
+          "channelId": 1,
+          "exit": {
+            "status": "COMPLETED",
+            "exitCode": 0
+          }
+        },
+        "expect": {
+          "writes": {
+            "w": "disconnected"
+          }
+        }
+      }
+    ]
+  },
+  {
+    "name": "exit closes stdin, and disconnecting refuses it",
+    "steps": [
+      {
+        "start": "p",
+        "request": {
+          "command": "cat"
+        }
+      },
+      {
+        "start": "q",
+        "request": {
+          "command": "cat"
+        }
+      },
+      {
+        "receive": [
+          {
+            "channelId": 1,
+            "started": {
+              "processId": "proc-1"
+            }
+          },
+          {
+            "channelId": 2,
+            "started": {
+              "processId": "proc-2"
+            }
+          }
+        ]
+      },
+      {
+        "receive": {
+          "channelId": 1,
+          "exit": {
+            "status": "COMPLETED",
+            "exitCode": 0
+          }
+        }
+      },
+      {
+        "input": "p",
+        "text": "x",
+        "expect": {
+          "throws": "stdinClosed"
+        }
+      },
+      {
+        "closeStdin": "p",
+        "expect": {
+          "process": {
+            "p": {
+              "stdinClosed": true
+            }
+          }
+        }
+      },
+      {
+        "disconnect": "q"
+      },
+      {
+        "input": "q",
+        "text": "x",
+        "expect": {
+          "throws": "disconnected"
+        }
+      }
+    ]
+  },
+  {
+    "name": "each failed send keeps failing the writes it covered",
+    "steps": [
+      {
+        "start": "p",
+        "request": {
+          "command": "cat"
+        }
+      },
+      {
+        "receive": {
+          "channelId": 1,
+          "started": {
+            "processId": "proc-1"
+          }
+        }
+      },
+      {
+        "sendFails": "stdin"
+      },
+      {
+        "input": "p",
+        "text": "a",
+        "as": "first"
+      },
+      {
+        "sendFails": "stdin"
+      },
+      {
+        "input": "p",
+        "text": "b",
+        "as": "second",
+        "expect": {
+          "writes": {
+            "first": {
+              "text": "send failed"
+            },
+            "second": {
+              "text": "send failed"
+            }
+          }
+        }
+      },
+      {
+        "input": "p",
+        "text": "c",
+        "as": "third",
+        "expect": {
+          "writes": {
+            "first": {
+              "text": "send failed"
+            },
+            "second": {
+              "text": "send failed"
+            },
+            "third": "sent"
+          }
+        }
+      }
+    ]
+  }
+]

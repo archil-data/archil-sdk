@@ -1,7 +1,6 @@
 import type { ApiClient } from "./client.js";
-import { type ExecVmOptions, execVmBody } from "./exec-options.js";
-import { unwrap, unwrapPage } from "./client.js";
-import { retryApiRequest } from "./retry.js";
+import { completedExec, type ExecVmOptions, execVmBody } from "./exec-options.js";
+import * as ops from "./generated/operations.js";
 import { Disk, type ExecResult } from "./disk.js";
 import type { AuthorizedUser, CreateDiskRequest, DiskResponse } from "./types.js";
 
@@ -84,15 +83,9 @@ export class Disks {
    * listing (it can also be persisted, e.g. across requests of a paginated UI).
    */
   async listPage(opts?: ListDisksOptions): Promise<DiskListPage> {
-    const { data, nextCursor } = await unwrapPage(
-      retryApiRequest(
-        () =>
-          this._client.GET("/api/disks", {
-            params: { query: { limit: opts?.limit, cursor: opts?.cursor, name: opts?.name } },
-          }),
-        "transient",
-      ),
-    );
+    const { data, nextCursor } = await ops.listDisks(this._client, {
+      params: { query: { limit: opts?.limit, cursor: opts?.cursor, name: opts?.name } },
+    });
     // `?? []`: an empty account serializes as JSON null (Go nil slice).
     const disks = ((data ?? []) as DiskResponse[]).map(
       (d) => new Disk(d, this._client, this._region, this._s3BaseUrl),
@@ -101,16 +94,8 @@ export class Disks {
   }
 
   async get(id: string): Promise<Disk> {
-    const data = await unwrap(
-      retryApiRequest(
-        () =>
-          this._client.GET("/api/disks/{id}", {
-            params: { path: { id } },
-          }),
-        "transient",
-      ),
-    );
-    return new Disk(data as DiskResponse, this._client, this._region, this._s3BaseUrl);
+    const { data } = await ops.getDisk(this._client, { params: { path: { id } } });
+    return new Disk(data, this._client, this._region, this._s3BaseUrl);
   }
 
   /**
@@ -125,13 +110,7 @@ export class Disks {
    * Creation-time only.
    */
   async create(req: CreateDiskRequest): Promise<CreateDiskResult> {
-    const created = await unwrap(
-      retryApiRequest(() => this._client.POST("/api/disks", { body: req }), "connect"),
-    );
-    const resp = created as {
-      diskId?: string;
-      authorizedUsers?: AuthorizedUser[];
-    };
+    const { data: resp } = await ops.createDisk(this._client, { body: req });
     if (!resp.diskId) {
       throw new Error("API returned success but no diskId");
     }
@@ -154,15 +133,11 @@ export class Disks {
    * without fetching the disk first.
    */
   async exec(id: string, command: string, options?: ExecVmOptions): Promise<ExecResult> {
-    return unwrap<ExecResult>(
-      retryApiRequest(
-        () =>
-          this._client.POST("/api/disks/{id}/exec", {
-            params: { path: { id } },
-            body: { ...execVmBody(options), command },
-          }),
-        "connect",
-      ),
+    return completedExec<ExecResult>(
+      await ops.execDisk(this._client, {
+        params: { path: { id } },
+        body: { ...execVmBody(options), command },
+      }),
     );
   }
 }

@@ -1,0 +1,115 @@
+[
+  {
+    "name": "each process has one output consumer",
+    "steps": [
+      { "start": "p", "request": { "command": "cat" } },
+      { "beginIterating": "p", "expect": { "process": { "p": { "iteratorTaken": true } } } },
+      { "beginIterating": "p", "expect": { "throws": "alreadyConsumed" } }
+    ]
+  },
+  {
+    "name": "an iterator stopped early disconnects a running process, not an exited one",
+    "steps": [
+      { "start": "p", "request": { "command": "cat" } },
+      { "receive": { "channelId": 1, "started": { "processId": "proc-1" } }, "expect": { "process": { "p": { "stopNeedsDisconnect": true } } } },
+      { "receive": { "channelId": 1, "exit": { "status": "COMPLETED", "exitCode": 0 } }, "expect": { "process": { "p": { "stopNeedsDisconnect": false } } } }
+    ]
+  },
+  {
+    "name": "stopping drops the output left behind, and the result no longer waits for it",
+    "steps": [
+      { "start": "p", "request": { "command": "cat" } },
+      { "receive": { "channelId": 1, "started": { "processId": "proc-1" } } },
+      { "receive": { "channelId": 1, "stdout": { "offset": "0", "data": { "$text": "a" } } } },
+      { "receive": { "channelId": 1, "exit": { "status": "COMPLETED", "exitCode": 0, "cursor": "1" } }, "expect": { "process": { "p": { "result": null, "cursor": 1 } } } },
+      {
+        "stoppedIterating": "p",
+        "expect": { "process": { "p": { "cursor": 0, "result": { "status": "completed", "exitCode": 0, "stdout": "", "stderr": "" } } } }
+      }
+    ]
+  },
+  {
+    "name": "disconnecting detaches, and leaves a running process failed as disconnected",
+    "steps": [
+      { "start": "p", "request": { "command": "sleep" } },
+      { "receive": { "channelId": 1, "started": { "processId": "proc-1" } }, "expect": { "sent": [{ "channelId": 1, "start": { "command": "sleep" } }] } },
+      { "disconnect": "p", "expect": { "sent": [{ "channelId": 1, "detach": {} }], "process": { "p": { "connected": false, "error": null } } } },
+      { "receive": { "channelId": 1, "detached": {} }, "expect": { "process": { "p": { "channelClosed": true, "error": null } }, "connection": { "channels": 0, "idleTimer": true } } },
+      { "disconnected": "p", "expect": { "process": { "p": { "error": "disconnected" } } } }
+    ]
+  },
+  {
+    "name": "disconnecting an exited process leaves its result",
+    "steps": [
+      { "start": "p", "request": { "command": "true" } },
+      { "receive": { "channelId": 1, "started": { "processId": "proc-1" } } },
+      { "receive": { "channelId": 1, "exit": { "status": "COMPLETED", "exitCode": 0 } } },
+      { "disconnect": "p", "expect": { "sent": [{ "channelId": 1, "start": { "command": "true" } }] } },
+      { "disconnected": "p", "expect": { "process": { "p": { "error": null } } } }
+    ]
+  },
+  {
+    "name": "a closed connection fails a running process without replaying its start",
+    "steps": [
+      { "start": "p", "request": { "command": "once" } },
+      { "receive": { "channelId": 1, "started": { "processId": "proc-1" } }, "expect": { "sent": [{ "channelId": 1, "start": { "command": "once" } }] } },
+      {
+        "socketClosed": true,
+        "expect": {
+          "sent": [{ "channelId": 1, "detach": {} }],
+          "connection": { "closed": true, "socketClosed": true, "canOpen": false },
+          "process": { "p": { "error": { "message": "runtimeError", "args": { "code": "connection_closed", "message": "Process connection closed before exit" } } } }
+        }
+      }
+    ]
+  },
+  {
+    "name": "a runtime error fails the process with its code",
+    "steps": [
+      { "start": "p", "request": { "command": "cat" } },
+      { "receive": { "channelId": 1, "started": { "processId": "proc-1" } } },
+      {
+        "receive": { "channelId": 1, "error": { "code": "process_failed", "message": "boom" } },
+        "expect": { "process": { "p": { "error": { "text": "process_failed: boom" }, "channelClosed": true } } }
+      }
+    ]
+  },
+  {
+    "name": "an exit status from a newer runtime fails only its own process",
+    "steps": [
+      { "start": "p", "request": { "command": "one" } },
+      { "start": "q", "request": { "command": "two" } },
+      { "receive": [{ "channelId": 1, "started": { "processId": "proc-1" } }, { "channelId": 2, "started": { "processId": "proc-2" } }] },
+      {
+        "receive": { "channelId": 1, "exit": { "status": 99, "exitCode": 0 } },
+        "expect": {
+          "sent": [{ "channelId": 1, "start": { "command": "one" } }, { "channelId": 2, "start": { "command": "two" } }, { "channelId": 1, "detach": {} }],
+          "process": {
+            "p": { "error": { "message": "runtimeError", "args": { "code": "unsupported_exit_status", "message": "Unknown process exit status 99" } } },
+            "q": { "error": null }
+          },
+          "connection": { "closed": false, "channels": 1 }
+        }
+      }
+    ]
+  },
+  {
+    "name": "messages from a newer runtime are ignored",
+    "steps": [
+      { "start": "p", "request": { "command": "cat" } },
+      { "receive": { "channelId": 1, "started": { "processId": "proc-1" } } },
+      { "receive": { "channelId": 0 }, "rawSuffix": "c03e01" },
+      { "receive": { "channelId": 1 }, "rawSuffix": "c03e01" },
+      { "receive": { "channelId": 1, "stdout": { "offset": "0", "data": { "$text": "ok" } } } },
+      { "receive": { "channelId": 1, "exit": { "status": "COMPLETED", "exitCode": 0, "cursor": "2" } } },
+      { "next": "p" },
+      {
+        "check": true,
+        "expect": {
+          "process": { "p": { "result": { "status": "completed", "exitCode": 0, "stdout": "ok", "stderr": "" } } },
+          "connection": { "closed": false, "canOpen": true }
+        }
+      }
+    ]
+  }
+]

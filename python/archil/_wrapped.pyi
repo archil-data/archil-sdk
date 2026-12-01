@@ -1,15 +1,14 @@
 import archil._archil
 import archil._http
 import archil._models
+import archil._process_core
 import archil._workspace
 import archil.agent_tools._toolset
 import archil.git._wrapped
-import asyncio
 import collections.abc
 import os
 import typing
 import typing_extensions
-import websockets.asyncio.client
 
 class Archil:
     """Top-level Archil client. Holds the account-level ``disks``, ``images``,
@@ -59,41 +58,32 @@ class Archil:
         ...
 
     class __exec_spec(typing_extensions.Protocol):
-        def __call__(self, /, *, disks: dict[str, object | str | archil._archil.ExecMountSpec], command: str, base_image: str | None = None, image_id: str | None = None, vcpu_count: int | None = None, mem_size_mib: int | None = None, network: archil._models.SandboxNetwork | None = None) -> archil._models.ExecResult:
-            """Run a command in a container with multiple disks mounted
-            simultaneously, each at its own relative path under ``/mnt/archil``.
-            Blocks until the command completes and returns its stdout, stderr, exit
-            code, and timing.
-
-            ``base_image`` is a public Linux OCI image reference (such as
-            ``python:3.12-slim``) to run the command in; the first exec with an
-            image waits while it is converted. ``image_id`` is a ready image from
-            ``images.build()`` instead, for images that need registry credentials.
-            Without either, the command runs in Archil's exec image.
-            ``vcpu_count`` (1-32, default 2) and ``mem_size_mib`` (256-65536,
-            default 4096) size the VM. ``network`` sets an egress policy (not
-            available on free plans).
-            """
+        @typing.overload
+        def __call__(self, /, *, command: str, disks: dict[str, object | str | archil._archil.ExecMountSpec] | None = None, base_image: str | None = None, image_id: str | None = None, vcpu_count: int | None = None, mem_size_mib: int | None = None, network: archil._models.SandboxNetwork | None = None, stream: typing.Literal[False] = False) -> archil._models.ExecResult:
             ...
 
-        async def aio(self, /, *, disks: dict[str, object | str | archil._archil.ExecMountSpec], command: str, base_image: str | None = None, image_id: str | None = None, vcpu_count: int | None = None, mem_size_mib: int | None = None, network: archil._models.SandboxNetwork | None = None) -> archil._models.ExecResult:
-            """Run a command in a container with multiple disks mounted
-            simultaneously, each at its own relative path under ``/mnt/archil``.
-            Blocks until the command completes and returns its stdout, stderr, exit
-            code, and timing.
+        @typing.overload
+        def __call__(self, /, *, command: str, stream: typing.Literal[True], disks: dict[str, object | str | archil._archil.ExecMountSpec] | None = None, base_image: str | None = None, image_id: str | None = None, vcpu_count: int | None = None, mem_size_mib: int | None = None, network: archil._models.SandboxNetwork | None = None, cwd: str | None = None, env: dict[str, str] | None = None, terminal: bool | archil._models.SandboxTerminal = False, timeout_seconds: int | None = None, collect_output: bool = True) -> SandboxProcess:
+            ...
 
-            ``base_image`` is a public Linux OCI image reference (such as
-            ``python:3.12-slim``) to run the command in; the first exec with an
-            image waits while it is converted. ``image_id`` is a ready image from
-            ``images.build()`` instead, for images that need registry credentials.
-            Without either, the command runs in Archil's exec image.
-            ``vcpu_count`` (1-32, default 2) and ``mem_size_mib`` (256-65536,
-            default 4096) size the VM. ``network`` sets an egress policy (not
-            available on free plans).
-            """
+        @typing.overload
+        async def aio(self, /, *, command: str, disks: dict[str, object | str | archil._archil.ExecMountSpec] | None = None, base_image: str | None = None, image_id: str | None = None, vcpu_count: int | None = None, mem_size_mib: int | None = None, network: archil._models.SandboxNetwork | None = None, stream: typing.Literal[False] = False) -> archil._models.ExecResult:
+            ...
+
+        @typing.overload
+        async def aio(self, /, *, command: str, stream: typing.Literal[True], disks: dict[str, object | str | archil._archil.ExecMountSpec] | None = None, base_image: str | None = None, image_id: str | None = None, vcpu_count: int | None = None, mem_size_mib: int | None = None, network: archil._models.SandboxNetwork | None = None, cwd: str | None = None, env: dict[str, str] | None = None, terminal: bool | archil._models.SandboxTerminal = False, timeout_seconds: int | None = None, collect_output: bool = True) -> SandboxProcess:
             ...
 
     exec: __exec_spec
+
+    class ___exec_stream_spec(typing_extensions.Protocol):
+        def __call__(self, /, *, command: str, disks: dict[str, object | str | archil._archil.ExecMountSpec], base_image: str | None, image_id: str | None, vcpu_count: int | None, mem_size_mib: int | None, network: archil._models.SandboxNetwork | None, cwd: str | None, env: dict[str, str] | None, terminal: bool | archil._models.SandboxTerminal, timeout_seconds: int | None, collect_output: bool) -> SandboxProcess:
+            ...
+
+        async def aio(self, /, *, command: str, disks: dict[str, object | str | archil._archil.ExecMountSpec], base_image: str | None, image_id: str | None, vcpu_count: int | None, mem_size_mib: int | None, network: archil._models.SandboxNetwork | None, cwd: str | None, env: dict[str, str] | None, terminal: bool | archil._models.SandboxTerminal, timeout_seconds: int | None, collect_output: bool) -> SandboxProcess:
+            ...
+
+    _exec_stream: ___exec_stream_spec
 
     def workspace(self, mounts: dict[str, object | str | archil._archil.ExecMountSpec]) -> Workspace:
         """Build a :class:`Workspace`: a filesystem spanning several disks at once.
@@ -113,13 +103,15 @@ class Archil:
     class __close_spec(typing_extensions.Protocol):
         def __call__(self, /) -> None:
             """Close the underlying HTTP connections. Optional — also usable as a
-            context manager (``with Archil(...) as archil:``).
+            context manager (``with Archil(...) as archil:``). Also closes streamed
+            execs' connections, which stops any still running.
             """
             ...
 
         async def aio(self, /) -> None:
             """Close the underlying HTTP connections. Optional — also usable as a
-            context manager (``with Archil(...) as archil:``).
+            context manager (``with Archil(...) as archil:``). Also closes streamed
+            execs' connections, which stops any still running.
             """
             ...
 
@@ -135,6 +127,9 @@ class Archil:
         ...
 
     async def __aexit__(self, exc_type, exc, tb) -> None:
+        ...
+
+    def _close_exec_connection(self) -> None:
         ...
 
 
@@ -292,10 +287,10 @@ class Images:
     build: __build_spec
 
     class ___request_spec(typing_extensions.Protocol):
-        def __call__(self, /, body: dict) -> archil._models.Image:
+        def __call__(self, /, body: typing.Any) -> archil._models.Image:
             ...
 
-        async def aio(self, /, body: dict) -> archil._models.Image:
+        async def aio(self, /, body: typing.Any) -> archil._models.Image:
             ...
 
     _request: ___request_spec
@@ -486,7 +481,15 @@ class Disk:
         ...
 
     @property
+    def last_mounted_at(self) -> str | None:
+        """Latest recorded time a client mounted the disk or refreshed its mount; a
+        mounted client refreshes every few minutes. Reads and writes do not change it.
+        """
+        ...
+
+    @property
     def last_accessed(self) -> str | None:
+        """Deprecated: the API no longer returns it; use ``last_mounted_at``."""
         ...
 
     @property
@@ -1180,7 +1183,7 @@ class SandboxFiles:
 
 class SandboxProcess:
 
-    def __init__(self, process_id: str, cursor: int, on_output: collections.abc.Callable[[archil._models.SandboxProcessOutput], None] | None, collect_output: bool, new_connection: collections.abc.Callable[[], websockets.asyncio.client.ClientConnection], control_process: collections.abc.Callable[[dict[str, object]], None]) -> None:
+    def __init__(self, process_id: str, cursor: int, collect_output: bool, open_connection: collections.abc.Callable[[], archil._process_core.ChannelCore], control_process: collections.abc.Callable[[dict[str, typing.Any]], None]) -> None:
         ...
 
     @property
@@ -1189,29 +1192,35 @@ class SandboxProcess:
 
     @property
     def cursor(self) -> int:
+        """Next byte after output accepted into the SDK's buffer."""
         ...
 
     @property
     def connected(self) -> bool:
         ...
 
+    @property
+    def status(self) -> typing.Literal['running', 'completed', 'failed', 'cancelled', 'timed_out']:
+        ...
+
+    @property
+    def stdout(self) -> str:
+        ...
+
+    @property
+    def stderr(self) -> str:
+        ...
+
     class __send_input_spec(typing_extensions.Protocol):
         def __call__(self, /, data: str | bytes | bytearray | memoryview) -> None:
+            """Returns once the runtime has accepted the input; waits while the process is not reading."""
             ...
 
         async def aio(self, /, data: str | bytes | bytearray | memoryview) -> None:
+            """Returns once the runtime has accepted the input; waits while the process is not reading."""
             ...
 
     send_input: __send_input_spec
-
-    class __resize_spec(typing_extensions.Protocol):
-        def __call__(self, /, *, cols: int, rows: int) -> None:
-            ...
-
-        async def aio(self, /, *, cols: int, rows: int) -> None:
-            ...
-
-    resize: __resize_spec
 
     class __close_stdin_spec(typing_extensions.Protocol):
         def __call__(self, /) -> None:
@@ -1222,23 +1231,14 @@ class SandboxProcess:
 
     close_stdin: __close_stdin_spec
 
-    class __disconnect_spec(typing_extensions.Protocol):
-        def __call__(self, /) -> None:
+    class __resize_spec(typing_extensions.Protocol):
+        def __call__(self, /, *, cols: int, rows: int) -> None:
             ...
 
-        async def aio(self, /) -> None:
+        async def aio(self, /, *, cols: int, rows: int) -> None:
             ...
 
-    disconnect: __disconnect_spec
-
-    class __wait_spec(typing_extensions.Protocol):
-        def __call__(self, /) -> archil._models.SandboxProcessResult:
-            ...
-
-        async def aio(self, /) -> archil._models.SandboxProcessResult:
-            ...
-
-    wait: __wait_spec
+    resize: __resize_spec
 
     class __kill_spec(typing_extensions.Protocol):
         def __call__(self, /) -> None:
@@ -1249,64 +1249,117 @@ class SandboxProcess:
 
     kill: __kill_spec
 
-    class ___connect_spec(typing_extensions.Protocol):
-        def __call__(self, /, request: dict[str, object], expected_ready: str) -> None:
+    class __disconnect_spec(typing_extensions.Protocol):
+        def __call__(self, /) -> None:
             ...
 
-        async def aio(self, /, request: dict[str, object], expected_ready: str) -> None:
+        async def aio(self, /) -> None:
+            ...
+
+    disconnect: __disconnect_spec
+
+    class __output_spec(typing_extensions.Protocol):
+        def __call__(self, /) -> typing.Iterator[archil._models.SandboxProcessOutput]:
+            """Yield the process's output as it arrives, ending once it exits and its
+            output has been taken.
+
+            A process's output has one consumer: this iterator or an ``on_output``
+            handler. Leaving the loop early disconnects from a process that is still
+            running, without stopping it.
+            """
+            ...
+
+        def aio(self, /) -> typing.AsyncIterator[archil._models.SandboxProcessOutput]:
+            """Yield the process's output as it arrives, ending once it exits and its
+            output has been taken.
+
+            A process's output has one consumer: this iterator or an ``on_output``
+            handler. Leaving the loop early disconnects from a process that is still
+            running, without stopping it.
+            """
+            ...
+
+    output: __output_spec
+
+    class ___iterate_output_spec(typing_extensions.Protocol):
+        def __call__(self, /) -> typing.Iterator[archil._models.SandboxProcessOutput]:
+            """The output iterator, for a consumer that has already called begin_iterating."""
+            ...
+
+        def aio(self, /) -> typing.AsyncIterator[archil._models.SandboxProcessOutput]:
+            """The output iterator, for a consumer that has already called begin_iterating."""
+            ...
+
+    _iterate_output: ___iterate_output_spec
+
+    class __wait_spec(typing_extensions.Protocol):
+        def __call__(self, /) -> archil._models.SandboxProcessResult:
+            ...
+
+        async def aio(self, /) -> archil._models.SandboxProcessResult:
+            ...
+
+    wait: __wait_spec
+
+    class ___drain_spec(typing_extensions.Protocol):
+        def __call__(self, /) -> None:
+            """Collect or discard the output until exit. Unlike the iterator it never
+            detaches, so a wait() that is cancelled leaves the process attached and a
+            later wait() carries on.
+            """
+            ...
+
+        async def aio(self, /) -> None:
+            """Collect or discard the output until exit. Unlike the iterator it never
+            detaches, so a wait() that is cancelled leaves the process attached and a
+            later wait() carries on.
+            """
+            ...
+
+    _drain: ___drain_spec
+
+    class ___deliver_to_spec(typing_extensions.Protocol):
+        def __call__(self, /, handler: collections.abc.Callable[[archil._models.SandboxProcessOutput], None]) -> None:
+            """Feed the output to ``handler``, waiting for each call that returns an awaitable."""
+            ...
+
+        def aio(self, /, handler: collections.abc.Callable[[archil._models.SandboxProcessOutput], typing.Awaitable[None] | None]) -> None:
+            """Feed the output to ``handler``, waiting for each call that returns an awaitable."""
+            ...
+
+    _deliver_to: ___deliver_to_spec
+
+    class ___connect_spec(typing_extensions.Protocol):
+        def __call__(self, /, request: dict[str, typing.Any]) -> None:
+            ...
+
+        async def aio(self, /, request: dict[str, typing.Any]) -> None:
             ...
 
     _connect: ___connect_spec
 
-    class ___receive_spec(typing_extensions.Protocol):
-        def __call__(self, /, socket: websockets.asyncio.client.ClientConnection, expected_ready: str) -> None:
+    def _changed(self) -> None:
+        ...
+
+    class ___change_spec(typing_extensions.Protocol):
+        def __call__(self, /) -> None:
+            """Resolves on the core's next change."""
             ...
 
-        async def aio(self, /, socket: websockets.asyncio.client.ClientConnection, expected_ready: str) -> None:
+        def aio(self, /) -> typing.Awaitable[None]:
+            """Resolves on the core's next change."""
             ...
 
-    _receive: ___receive_spec
+    _change: ___change_spec
 
-    class ___send_json_spec(typing_extensions.Protocol):
-        def __call__(self, /, message: dict[str, object]) -> None:
+    class ___until_spec(typing_extensions.Protocol):
+        def __call__(self, /, condition: collections.abc.Callable[[], bool]) -> None:
             ...
 
-        async def aio(self, /, message: dict[str, object]) -> None:
+        async def aio(self, /, condition: collections.abc.Callable[[], bool]) -> None:
             ...
 
-    _send_json: ___send_json_spec
-
-    class ___send_spec(typing_extensions.Protocol):
-        def __call__(self, /, message: str | bytes) -> None:
-            ...
-
-        async def aio(self, /, message: str | bytes) -> None:
-            ...
-
-    _send: ___send_spec
-
-    def _handle_control(self, event: dict, expected_ready: str) -> None:
-        ...
-
-    def _handle_output(self, frame: bytes) -> archil._models.SandboxProcessOutput | None:
-        ...
-
-    def _finish(self, event: dict) -> None:
-        ...
-
-    @staticmethod
-    def _decoder():
-        ...
-
-    def _append_text(self, stream: typing.Literal['stdout', 'stderr'], data: str) -> None:
-        ...
-
-    def _flush_decoders(self) -> None:
-        ...
-
-    @staticmethod
-    def _fail(future: asyncio.Future | None, error: BaseException) -> None:
-        ...
+    _until: ___until_spec
 
 
 class SandboxProcesses:
@@ -1314,12 +1367,23 @@ class SandboxProcesses:
     def __init__(self, sandbox: Sandbox) -> None:
         ...
 
+    class __disconnect_spec(typing_extensions.Protocol):
+        def __call__(self, /) -> None:
+            """Deprecated: close the sandbox's process connections without stopping its processes."""
+            ...
+
+        async def aio(self, /) -> None:
+            """Deprecated: close the sandbox's process connections without stopping its processes."""
+            ...
+
+    disconnect: __disconnect_spec
+
     class __start_spec(typing_extensions.Protocol):
         def __call__(self, /, command: str, *, cwd: str | None = None, terminal: bool | archil._models.SandboxTerminal = False, env: dict[str, str] | None = None, timeout_seconds: int | None = None, on_output: collections.abc.Callable[[archil._models.SandboxProcessOutput], None] | None = None, collect_output: bool = True) -> SandboxProcess:
             """Deprecated: use sandbox.run(); removed in the next version."""
             ...
 
-        async def aio(self, /, command: str, *, cwd: str | None = None, terminal: bool | archil._models.SandboxTerminal = False, env: dict[str, str] | None = None, timeout_seconds: int | None = None, on_output: collections.abc.Callable[[archil._models.SandboxProcessOutput], None] | None = None, collect_output: bool = True) -> SandboxProcess:
+        async def aio(self, /, command: str, *, cwd: str | None = None, terminal: bool | archil._models.SandboxTerminal = False, env: dict[str, str] | None = None, timeout_seconds: int | None = None, on_output: collections.abc.Callable[[archil._models.SandboxProcessOutput], typing.Awaitable[None] | None] | None = None, collect_output: bool = True) -> SandboxProcess:
             """Deprecated: use sandbox.run(); removed in the next version."""
             ...
 
@@ -1330,7 +1394,7 @@ class SandboxProcesses:
             """Deprecated: use sandbox.attach(); removed in the next version."""
             ...
 
-        async def aio(self, /, process_id: str, *, offset: int = 0, on_output: collections.abc.Callable[[archil._models.SandboxProcessOutput], None] | None = None, collect_output: bool = True) -> SandboxProcess:
+        async def aio(self, /, process_id: str, *, offset: int = 0, on_output: collections.abc.Callable[[archil._models.SandboxProcessOutput], typing.Awaitable[None] | None] | None = None, collect_output: bool = True) -> SandboxProcess:
             """Deprecated: use sandbox.attach(); removed in the next version."""
             ...
 
@@ -1442,11 +1506,21 @@ class Sandbox:
 
     class __run_spec(typing_extensions.Protocol):
         def __call__(self, /, command: str, *, cwd: str | None = None, terminal: bool | archil._models.SandboxTerminal = False, env: dict[str, str] | None = None, timeout_seconds: int | None = None, on_output: collections.abc.Callable[[archil._models.SandboxProcessOutput], None] | None = None, collect_output: bool = True) -> SandboxProcess:
-            """Start a process and return its handle without waiting for exit."""
+            """Start a process and return its handle without waiting for exit.
+
+            ``on_output`` is deprecated: iterate ``process.output()`` instead. It
+            receives each chunk in order; one that returns an awaitable holds back
+            the process's output until it completes.
+            """
             ...
 
-        async def aio(self, /, command: str, *, cwd: str | None = None, terminal: bool | archil._models.SandboxTerminal = False, env: dict[str, str] | None = None, timeout_seconds: int | None = None, on_output: collections.abc.Callable[[archil._models.SandboxProcessOutput], None] | None = None, collect_output: bool = True) -> SandboxProcess:
-            """Start a process and return its handle without waiting for exit."""
+        async def aio(self, /, command: str, *, cwd: str | None = None, terminal: bool | archil._models.SandboxTerminal = False, env: dict[str, str] | None = None, timeout_seconds: int | None = None, on_output: collections.abc.Callable[[archil._models.SandboxProcessOutput], typing.Awaitable[None] | None] | None = None, collect_output: bool = True) -> SandboxProcess:
+            """Start a process and return its handle without waiting for exit.
+
+            ``on_output`` is deprecated: iterate ``process.output()`` instead. It
+            receives each chunk in order; one that returns an awaitable holds back
+            the process's output until it completes.
+            """
             ...
 
     run: __run_spec
@@ -1455,46 +1529,61 @@ class Sandbox:
         def __call__(self, /, process_id: str, *, offset: int = 0, on_output: collections.abc.Callable[[archil._models.SandboxProcessOutput], None] | None = None, collect_output: bool = True, shared: bool = False) -> SandboxProcess:
             """Reattach to a process, optionally resuming output from a cursor.
 
-            Attaching takes the process over: the runtime closes the connection
-            that held it. With ``shared``, watch alongside that connection instead;
-            a shared connection is closed when the owner's closes.
+            Attaching takes the process over: the handle that held it fails with a
+            ``superseded`` error. With ``shared``, watch alongside that handle
+            instead; a shared handle fails with ``owner_disconnected`` when the
+            owner's goes away. ``on_output`` is deprecated, as for :meth:`run`.
             """
             ...
 
-        async def aio(self, /, process_id: str, *, offset: int = 0, on_output: collections.abc.Callable[[archil._models.SandboxProcessOutput], None] | None = None, collect_output: bool = True, shared: bool = False) -> SandboxProcess:
+        async def aio(self, /, process_id: str, *, offset: int = 0, on_output: collections.abc.Callable[[archil._models.SandboxProcessOutput], typing.Awaitable[None] | None] | None = None, collect_output: bool = True, shared: bool = False) -> SandboxProcess:
             """Reattach to a process, optionally resuming output from a cursor.
 
-            Attaching takes the process over: the runtime closes the connection
-            that held it. With ``shared``, watch alongside that connection instead;
-            a shared connection is closed when the owner's closes.
+            Attaching takes the process over: the handle that held it fails with a
+            ``superseded`` error. With ``shared``, watch alongside that handle
+            instead; a shared handle fails with ``owner_disconnected`` when the
+            owner's goes away. ``on_output`` is deprecated, as for :meth:`run`.
             """
             ...
 
     attach: __attach_spec
 
-    class ___new_process_connection_spec(typing_extensions.Protocol):
-        def __call__(self, /) -> websockets.asyncio.client.ClientConnection:
+    class ___connect_process_spec(typing_extensions.Protocol):
+        def __call__(self, /, process_id: str, offset: int, collect_output: bool, request: dict[str, object]) -> SandboxProcess:
             ...
 
-        async def aio(self, /) -> websockets.asyncio.client.ClientConnection:
+        async def aio(self, /, process_id: str, offset: int, collect_output: bool, request: dict[str, object]) -> SandboxProcess:
             ...
 
-    _new_process_connection: ___new_process_connection_spec
+    _connect_process: ___connect_process_spec
 
-    class ___control_process_spec(typing_extensions.Protocol):
+    def _moved(self) -> None:
+        """The sandbox may now run on another host, so later processes open a fresh connection."""
+        ...
+
+    class ___connection_endpoint_spec(typing_extensions.Protocol):
+        def __call__(self, /) -> dict[str, str]:
+            ...
+
+        async def aio(self, /) -> dict[str, str]:
+            ...
+
+    _connection_endpoint: ___connection_endpoint_spec
+
+    class ___control_spec(typing_extensions.Protocol):
         def __call__(self, /, request: dict[str, object]) -> None:
             ...
 
         async def aio(self, /, request: dict[str, object]) -> None:
             ...
 
-    _control_process: ___control_process_spec
+    _control: ___control_spec
 
     class __exec_spec(typing_extensions.Protocol):
         def __call__(self, /, command: str, *, cwd: str | None = None, terminal: bool | archil._models.SandboxTerminal = False, env: dict[str, str] | None = None, timeout_seconds: int | None = None, on_output: collections.abc.Callable[[archil._models.SandboxProcessOutput], None] | None = None, collect_output: bool = True) -> archil._models.SandboxProcessResult:
             ...
 
-        async def aio(self, /, command: str, *, cwd: str | None = None, terminal: bool | archil._models.SandboxTerminal = False, env: dict[str, str] | None = None, timeout_seconds: int | None = None, on_output: collections.abc.Callable[[archil._models.SandboxProcessOutput], None] | None = None, collect_output: bool = True) -> archil._models.SandboxProcessResult:
+        async def aio(self, /, command: str, *, cwd: str | None = None, terminal: bool | archil._models.SandboxTerminal = False, env: dict[str, str] | None = None, timeout_seconds: int | None = None, on_output: collections.abc.Callable[[archil._models.SandboxProcessOutput], typing.Awaitable[None] | None] | None = None, collect_output: bool = True) -> archil._models.SandboxProcessResult:
             ...
 
     exec: __exec_spec

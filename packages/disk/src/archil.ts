@@ -1,5 +1,22 @@
 import { ArchilGit } from "@archildata/git";
-import { type ApiClient, type ArchilTlsOptions, createApiClient, unwrap } from "./client.js";
+import {
+  type ApiClient,
+  type ArchilTlsOptions,
+  apiKeyAuthorization,
+  createApiClient,
+  controlPlaneSocket,
+} from "./client.js";
+import { ProcessConnection, openProcessSocket } from "./process-connection.js";
+import { execSandbox, stateError, type ExecMountInput } from "./process-core.js";
+import {
+  DEFAULT_TERMINAL_COLS,
+  DEFAULT_TERMINAL_ROWS,
+  EXEC_MAX_CHANNELS,
+  EXEC_STREAM_PATH,
+  PROTOCOL,
+  messages,
+} from "./generated/process-spec.js";
+import { SandboxProcess, type SandboxProcessStartOptions } from "./sandbox-process.js";
 import { Disk } from "./disk.js";
 import { Disks } from "./disks.js";
 import { Images } from "./images.js";
@@ -7,8 +24,10 @@ import { Sandboxes } from "./sandboxes.js";
 import { Tokens } from "./tokens.js";
 import { Workspace } from "./workspace.js";
 import { deriveS3BaseUrl, resolveBaseUrl } from "./regions.js";
-import { retryApiRequest } from "./retry.js";
-import { type ExecVmOptions, execVmBody } from "./exec-options.js";
+import { ArchilApiError } from "./errors.js";
+import { isHandshakeRejection } from "./http-core.js";
+import * as ops from "./generated/operations.js";
+import { completedExec, type ExecVmOptions, execVmBody } from "./exec-options.js";
 import type { ExecDiskResult } from "./types.js";
 
 export interface ArchilOptions {
@@ -34,6 +53,13 @@ export interface ArchilOptions {
      */
     endpoint?: string;
   };
+  /**
+   * Seconds sandbox create, start, resume, and fork keep retrying while the
+   * region has no capacity, logging a warning, before throwing the 503. Falls
+   * back to ARCHIL_MAX_THROTTLE_WAIT, then 10. `0` throws at once; `Infinity`
+   * waits indefinitely.
+   */
+  maxThrottleWait?: number;
 }
 
 /**
@@ -92,12 +118,24 @@ export type ExecMount = Disk | string | ExecMountSpec;
 export interface ExecOptions extends ExecVmOptions {
   /**
    * Disks to mount, keyed by the relative path under `/mnt/archil` at which
-   * to mount each one. At least one entry is required. Paths must be
-   * non-empty, non-absolute, and contain no `.` or `..` segments.
+   * to mount each one. Paths must be non-absolute and contain no `.` or `..`
+   * segments. Running without any takes the `workspace:exec` permission.
    */
-  disks: Record<string, ExecMount>;
+  disks?: Record<string, ExecMount>;
   /** Shell command to run inside the container. */
   command: string;
+  /** Set `true` to stream the command's input and output; see {@link ExecStreamOptions}. */
+  stream?: false;
+}
+
+/**
+ * An exec whose input and output stream while it runs. Takes exec's options,
+ * plus the process options `sandbox.run()` takes.
+ */
+export interface ExecStreamOptions
+  extends Omit<ExecOptions, "stream">,
+    Omit<SandboxProcessStartOptions, "onOutput"> {
+  stream: true;
 }
 
 /**
@@ -127,6 +165,10 @@ export class Archil {
   private readonly _client: ApiClient;
   readonly #gitOptions: { apiKey: string; endpoint?: string };
   #git: ArchilGit | undefined;
+  /** @internal Opens control-plane WebSockets for streamed execs. */
+  private readonly _execSocket: () => Promise<() => WebSocket>;
+  /** @internal Created on the first streamed exec. */
+  private _execConnection?: ProcessConnection;
 
   constructor(opts: ArchilOptions = {}) {
     const apiKey = opts.apiKey ?? envVar("ARCHIL_API_KEY");
@@ -144,11 +186,16 @@ export class Archil {
     // even on the common region-based path.
     const controlBaseUrl = opts.baseUrl ?? resolveBaseUrl(region);
 
+    const throttleWaitEnv = envVar("ARCHIL_MAX_THROTTLE_WAIT");
+    if (throttleWaitEnv && Number.isNaN(Number(throttleWaitEnv))) {
+      throw new Error(`ARCHIL_MAX_THROTTLE_WAIT must be a number of seconds, got ${JSON.stringify(throttleWaitEnv)}`);
+    }
     const client = createApiClient({
       apiKey,
       region,
       baseUrl: controlBaseUrl,
       tls: opts.tls,
+      maxThrottleWait: opts.maxThrottleWait ?? (throttleWaitEnv ? Number(throttleWaitEnv) : undefined),
     });
 
     // Derive the S3 endpoint from the control plane URL when not given
@@ -158,6 +205,15 @@ export class Archil {
 
     this._client = client;
     this.#gitOptions = { apiKey, endpoint: opts.git?.endpoint };
+    const authorization = apiKeyAuthorization(apiKey);
+    this._execSocket = () =>
+      controlPlaneSocket({
+        baseUrl: controlBaseUrl,
+        path: EXEC_STREAM_PATH,
+        protocols: [PROTOCOL],
+        authorization,
+        tls: opts.tls,
+      });
     this.disks = new Disks(client, region, s3BaseUrl);
     this.images = new Images(client);
     this.sandboxes = new Sandboxes(client);
@@ -178,7 +234,18 @@ export class Archil {
    * each at its own relative path under `/mnt/archil`. Blocks until the
    * command completes and returns its stdout, stderr, exit code, and timing.
    */
-  async exec(opts: ExecOptions): Promise<ExecDiskResult> {
+  exec(opts: ExecOptions): Promise<ExecDiskResult>;
+  /**
+   * Run a command in a fresh VM and stream its input and output, as
+   * `sandbox.run()` does for a sandbox's processes. Resolves once the command
+   * has started; iterate the handle's `output`, send it input, and `wait()` for
+   * its exit. Concurrent and sequential streamed execs share connections.
+   * `kill()` and `disconnect()` both stop the command and its VM.
+   * Requires Node.js or Bun.
+   */
+  exec(opts: ExecStreamOptions): Promise<SandboxProcess>;
+  async exec(opts: ExecOptions | ExecStreamOptions): Promise<ExecDiskResult | SandboxProcess> {
+    if (opts.stream) return this._execStream(opts);
     type ExecDiskWire = {
       disk: string;
       subdirectory?: string;
@@ -188,7 +255,7 @@ export class Archil {
       checkoutPaths?: string[];
     };
     const disks: Record<string, string | ExecDiskWire> = {};
-    for (const [relPath, mount] of Object.entries(opts.disks)) {
+    for (const [relPath, mount] of Object.entries(opts.disks ?? {})) {
       if (isExecMountSpec(mount)) {
         const entry: ExecDiskWire = {
           disk: diskIdFromMount(mount.disk),
@@ -207,14 +274,91 @@ export class Archil {
         disks[relPath] = diskIdFromMount(mount);
       }
     }
-    return unwrap<ExecDiskResult>(
-      retryApiRequest(
-        () =>
-          this._client.POST("/api/exec", {
-            body: { ...execVmBody(opts), disks, command: opts.command },
-          }),
-        "connect",
-      ),
+    return completedExec<ExecDiskResult>(
+      await ops.exec(this._client, {
+        body: {
+          ...execVmBody(opts),
+          disks: opts.disks === undefined ? undefined : disks,
+          command: opts.command,
+        },
+      }),
+    );
+  }
+
+  /** @internal */
+  private async _execStream(opts: ExecStreamOptions): Promise<SandboxProcess> {
+    const sandbox = execSandbox({
+      baseImage: opts.baseImage,
+      imageId: opts.imageId,
+      vcpuCount: opts.vcpuCount,
+      memSizeMib: opts.memSizeMib,
+      egress: opts.network?.egress,
+      mounts: Object.entries(opts.disks ?? {}).map(([key, mount]): ExecMountInput =>
+        isExecMountSpec(mount)
+          ? {
+              key,
+              diskId: diskIdFromMount(mount.disk),
+              subdirectory: mount.subdirectory,
+              readOnly: mount.readOnly,
+              conditional: mount.conditional,
+              queueMs: mount.queueMs,
+              checkoutPaths: mount.checkoutPaths,
+            }
+          : { key, diskId: diskIdFromMount(mount) }),
+    });
+    this._execConnection ??= new ProcessConnection(
+      () => openProcessSocket(this._execSocket, () => this._execStreamRejection()),
+      { maxChannels: EXEC_MAX_CHANNELS, server: messages.execEndpoint },
+    );
+    const connection = this._execConnection;
+    const handle: SandboxProcess = new SandboxProcess(
+      "",
+      0,
+      opts.collectOutput ?? true,
+      () => connection.open(),
+      // An exec ends with its channel, and its endpoint has no resize.
+      (request) => request.type === "kill"
+        ? handle.disconnect()
+        : Promise.reject(stateError(messages.execNotResizable)),
+    );
+    const terminal =
+      typeof opts.terminal === "object"
+        ? { cols: opts.terminal.cols ?? DEFAULT_TERMINAL_COLS, rows: opts.terminal.rows ?? DEFAULT_TERMINAL_ROWS }
+        : opts.terminal;
+    await handle._connect({
+      type: "exec",
+      start: {
+        command: opts.command,
+        cwd: opts.cwd,
+        terminal,
+        env: opts.env ?? {},
+        timeout_seconds: opts.timeoutSeconds,
+      },
+      sandbox,
+    });
+    return handle;
+  }
+
+
+  /**
+   * Why the exec endpoint refused a WebSocket, if it did. A refused handshake
+   * reaches the WebSocket as a bare error, so ask with a plain request, which
+   * the endpoint refuses the same way, or answers 426 when nothing refuses it.
+   */
+  private async _execStreamRejection(): Promise<Error | undefined> {
+    const get = this._client.GET as unknown as (path: string) => Promise<{ error?: unknown; response: Response }>;
+    let result: { error?: unknown; response: Response };
+    try {
+      result = await get(EXEC_STREAM_PATH);
+    } catch {
+      return undefined;
+    }
+    if (!isHandshakeRejection(result.response.status)) return undefined;
+    const body = result.error as { error?: string; code?: string } | undefined;
+    return new ArchilApiError(
+      body?.error ?? `API request failed with status ${result.response.status}`,
+      result.response.status,
+      body?.code,
     );
   }
 
