@@ -32,7 +32,8 @@
     "build": "tsdown",
     "dev": "tsdown --watch",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "release": "sh ../../scripts/release/npm.sh"
   },
   "peerDependencies": {
     "disk": "workspace:*"

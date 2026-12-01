@@ -62,7 +62,8 @@
     "dev": "tsdown --watch",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "test:bun": "bun test test/client-pool.test.ts test/client-tls.test.ts test/control-plane-retries.test.ts test/http2-goaway.test.ts"
+    "test:bun": "bun test test/client-pool.test.ts test/client-tls.test.ts test/control-plane-retries.test.ts test/http2-goaway.test.ts",
+    "release": "sh ../../scripts/release/npm.sh"
   },
   "dependencies": {
     "@archildata/api-types": "^0.0.111",
