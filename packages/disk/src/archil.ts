@@ -1,3 +1,4 @@
+import { ArchilGit, type SandboxExec } from "@archildata/git";
 import { type ApiClient, type ArchilTlsOptions, createApiClient, unwrap } from "./client.js";
 import { Disk } from "./disk.js";
 import { Disks } from "./disks.js";
@@ -25,6 +26,14 @@ export interface ArchilOptions {
   s3BaseUrl?: string;
   /** Per-client TLS trust for control-plane and S3 requests (Node.js only). */
   tls?: ArchilTlsOptions;
+  /** Options for `archil.git`. Its key, region, control plane and sandbox access come from this client. */
+  git?: {
+    /**
+     * The account's archil-git endpoint (what `archil.git.enable()` returned). Falls back to
+     * ARCHIL_GIT_URL. With it, `archil.git` never looks the front up, so it also runs on edge runtimes.
+     */
+    endpoint?: string;
+  };
 }
 
 /**
@@ -116,6 +125,8 @@ export class Archil {
   readonly tokens: Tokens;
   /** @internal */
   private readonly _client: ApiClient;
+  readonly #gitOptions: { apiKey: string; region: string; controlPlaneUrl?: string; endpoint?: string };
+  #git: ArchilGit | undefined;
 
   constructor(opts: ArchilOptions = {}) {
     const apiKey = opts.apiKey ?? envVar("ARCHIL_API_KEY");
@@ -146,11 +157,29 @@ export class Archil {
       opts.s3BaseUrl ?? envVar("ARCHIL_S3_BASE_URL") ?? deriveS3BaseUrl(controlBaseUrl);
 
     this._client = client;
+    this.#gitOptions = { apiKey, region, controlPlaneUrl: opts.baseUrl, endpoint: opts.git?.endpoint };
     this.disks = new Disks(client, region, s3BaseUrl);
     this.images = new Images(client);
     this.sandboxes = new Sandboxes(client);
     this.tokens = new Tokens(client);
   }
+
+  /**
+   * Git hosting in this account, created on first use: `archil.git.enable()`,
+   * `archil.git.repos.create(...)`. It shares this client's API key, region, control plane and
+   * sandbox process API.
+   */
+  get git(): ArchilGit {
+    this.#git ??= new ArchilGit({ ...this.#gitOptions, exec: this.#execInSandbox });
+    return this.#git;
+  }
+
+  /** Runs `archil.git.enable()`'s install and the front's proof through this client's sandboxes. */
+  readonly #execInSandbox: SandboxExec = async ({ sandboxId, command, env, timeoutSeconds }) => {
+    const sandbox = await this.sandboxes.get(sandboxId);
+    const result = await sandbox.exec(command, { env, timeoutSeconds });
+    return { exitCode: result.exitCode ?? -1, output: `${result.stdout}${result.stderr}` };
+  };
 
   /**
    * Run a command in a container with multiple disks mounted simultaneously,

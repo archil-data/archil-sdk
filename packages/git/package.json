@@ -1,7 +1,7 @@
 {
   "name": "@archildata/git",
   "version": "0.1.0",
-  "description": "The implementation of archil.git (git hosting on Archil) for the archil package. Install archil, not this.",
+  "description": "The implementation of archil.git (git hosting on Archil) for the disk package. Install disk, not this.",
   "keywords": [
     "archil",
     "git",

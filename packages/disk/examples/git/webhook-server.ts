@@ -3,7 +3,7 @@
 //   const { secret } = await archil.git.webhook.set({ url: "https://your-host.example.com/hooks/git" });
 //
 // then run it with that secret: ARCHIL_GIT_WEBHOOK_SECRET=whsec_... npx tsx examples/git/webhook-server.ts
-// In your code, import these from "archil/webhooks".
+// In your code, import these from "disk/webhooks".
 import { createServer } from "node:http";
 import { EVENT_ID_HEADER, SIGNATURE_HEADER, WebhookVerificationError, verifyWebhook } from "../../src/webhooks.js";
 

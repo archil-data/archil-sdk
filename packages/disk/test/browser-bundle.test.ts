@@ -49,6 +49,8 @@ async function bundleForBrowser(format: BundleFormat, globalName?: string) {
       alwaysBundle: (id) =>
         id.startsWith("@bufbuild/protobuf") ||
         id.startsWith("@archildata/api-types") ||
+        id.startsWith("@archildata/core") ||
+        id.startsWith("@archildata/git") ||
         id === "zod" ||
         id.startsWith("zod/"),
     },
@@ -302,6 +304,47 @@ test("SDK runs in a browser sandbox: control-plane list over fetch", async () =>
   assert.equal(disks[0].id, "dsk-1");
   assert.ok(disks[0] instanceof sdk.Disk);
   assert.ok(calls.some((c) => c.url.includes("control.") && c.url.includes("/api/disks")));
+});
+
+test("SDK runs in a browser sandbox: archil.git with an explicit endpoint, no control plane or sandboxes", async () => {
+  const calls: BrowserCall[] = [];
+  const fetchImpl: FetchMock = async (input: any, init?: any) => {
+    const url = typeof input === "string" ? input : input.url;
+    calls.push({ url, method: (typeof input === "string" ? init?.method : input.method) ?? "GET" });
+    assert.equal(new Headers(init?.headers).get("authorization"), "Bearer key-test");
+    return new Response(
+      JSON.stringify({
+        repos: [{ id: "repo_1", name: "demo", remote_url: "https://git.example.test/org/demo.git", created_at: "2026-12-01T00:00:00Z" }],
+      }),
+      { headers: { "content-type": "application/json" } },
+    );
+  };
+  const { sdk } = await loadSdkInBrowserSandbox(fetchImpl);
+
+  const archil = new sdk.Archil({ apiKey: "key-test", region: "aws-us-east-1", git: { endpoint: "https://git.example.test" } });
+  const page = await archil.git.repos.listPage();
+
+  assert.equal(page.repos[0].name, "demo");
+  assert.ok(page.repos[0] instanceof sdk.Repo);
+  assert.deepEqual(calls.map((c) => `${c.method} ${c.url}`), ["GET https://git.example.test/v1/repos"]);
+});
+
+test("disk/webhooks bundles for the browser with no Node built-ins", async () => {
+  const bundles = await build({
+    cwd: pkgRoot,
+    entry: ["src/webhooks.ts"],
+    platform: "browser",
+    format: "esm",
+    dts: false,
+    logLevel: "silent",
+    report: false,
+    write: false,
+    clean: false,
+    deps: { alwaysBundle: (id) => id.startsWith("@archildata/") },
+  });
+  const code = bundles.flatMap((b) => b.chunks).map((c) => ("code" in c ? c.code : "")).join("\n");
+  assert.match(code, /verifyWebhook/);
+  assert.ok(!/from\s*['"`](node:|crypto['"`])/.test(code), "webhooks bundle imports a Node built-in");
 });
 
 test("browser clients reject unsupported custom CA configuration", async () => {

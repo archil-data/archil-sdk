@@ -13,9 +13,12 @@
  *    environment only. It upgrades the binary in place from the image if needed and restarts the front.
  * 7. Wait until `/healthz` reports the wanted version.
  *
+ * The version is {@link ARCHIL_GIT_RELEASE}, the archil-git release this SDK was tested with, so a newer
+ * SDK upgrades the install. Customers don't pick versions.
+ *
  * The key stays inside the account. Commands run through the parent `Archil` client's sandbox process API.
  */
-import { type CredentialOptions, controlPlaneUrl as regionControlPlaneUrl, resolveRegionalCredentials } from "@archildata/core";
+import { type CredentialOptions, envVar, controlPlaneUrl as regionControlPlaneUrl, resolveRegionalCredentials } from "@archildata/core";
 import { ArchilGitError } from "./errors.js";
 import { type SandboxExec, requireExec } from "./exec.js";
 import { ControlPlane, resolveFetch } from "./http.js";
@@ -24,19 +27,17 @@ import { verifyFront } from "./trust.js";
 
 export const STATE_DISK_NAME = "archil-git-state";
 /** Where archil-git publishes its image (public, linux/amd64 and arm64). The tag is the version. */
-export const DEFAULT_IMAGE = "ghcr.io/archil-data/archil-git/dispatcher";
-/** The archil-git release `enable()` installs unless told otherwise. */
-export const DEFAULT_VERSION = "v0.1.3";
+export const ARCHIL_GIT_IMAGE = "ghcr.io/archil-data/archil-git/dispatcher";
+/** The archil-git release this SDK was tested with; `enable()` installs or upgrades to it. Not exported publicly. */
+export const ARCHIL_GIT_RELEASE = "v0.1.3";
+/** Development only: overrides {@link ARCHIL_GIT_RELEASE}, e.g. to try an unreleased archil-git build. */
+const VERSION_OVERRIDE_ENV = "ARCHIL_GIT_VERSION";
 const INSTALL_COMMAND = "/usr/local/bin/archil-git install front";
 const MAX_SHARDS = 64;
 const DISK_ID = /^dsk-[0-9a-f]{16}$/;
 const SKIP_CHECK_MS = 20_000;
 
 export interface BootstrapOptions extends CredentialOptions {
-  /** The archil-git version to run: an image tag such as `v0.1.3`. Defaults to {@link DEFAULT_VERSION}. */
-  version?: string;
-  /** The image repository, without a tag. Defaults to {@link DEFAULT_IMAGE}. */
-  image?: string;
   /** Shard count for a new install (1 to 64; the front defaults to 4). Later, use `setShardCount()`. */
   shards?: number;
   /** Idle time before the front and its dispatchers pause themselves (the front defaults to 5 minutes). */
@@ -66,7 +67,7 @@ export interface Install {
   endpoint: string;
   frontSandboxId: string;
   stateDiskId: string;
-  /** The version the front reports. */
+  /** The archil-git version the front reports, for information. */
   version: string;
   /** False when the front was already healthy on this version and nothing was touched. */
   changed: boolean;
@@ -97,12 +98,9 @@ export async function bootstrap(options: BootstrapOptions = {}): Promise<Install
   // Sent exactly as given: issued keys already carry "key-", and a credential-injecting proxy only
   // swaps the Bearer token when its placeholder is the whole value.
   const { apiKey, region } = resolveRegionalCredentials(options);
-  const image = options.image ?? DEFAULT_IMAGE;
-  const version = options.version ?? DEFAULT_VERSION;
-  if (/:[^/]*$/.test(image) || image.includes("@")) {
-    throw new TypeError("bootstrap: image is a repository without a tag; pass the tag as version");
-  }
-  if (!/^[\w][\w.-]{0,127}$/.test(version)) throw new TypeError(`bootstrap: invalid version ${JSON.stringify(version)}`);
+  const image = ARCHIL_GIT_IMAGE;
+  const version = envVar(VERSION_OVERRIDE_ENV) || ARCHIL_GIT_RELEASE;
+  if (!/^[\w][\w.-]{0,127}$/.test(version)) throw new TypeError(`bootstrap: invalid ${VERSION_OVERRIDE_ENV} ${JSON.stringify(version)}`);
   if (options.shards !== undefined && (!Number.isInteger(options.shards) || options.shards < 1 || options.shards > MAX_SHARDS)) {
     throw new RangeError(`bootstrap: shards must be an integer from 1 to ${MAX_SHARDS}`);
   }

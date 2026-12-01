@@ -100,3 +100,14 @@ test("with git.endpoint, archil.git makes no control-plane or sandbox calls (the
   assert.deepEqual(gets, []);
   assert.equal(fake.proxyCalls[0]!.authorization, `Bearer ${KEY}`);
 });
+
+test("ArchilGitError is disk's ArchilError, so one instanceof covers disks, sandboxes and git", async () => {
+  const { ArchilError } = await import("../src/index.js");
+  const fake = new FakeArchil();
+  const planted = fake.addFront("key-attacker");
+  const { archil } = client(fake);
+  const err = await archil.git.repos.listPage().catch((e) => e);
+  assert.ok(err instanceof ArchilError);
+  assert.ok(err instanceof ArchilGitError);
+  assert.match(err.message, new RegExp(planted.sandbox_id));
+});

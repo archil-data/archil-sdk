@@ -1,7 +1,7 @@
 // Give an agent sandbox a repo: clone it with a short-lived write token passed in the environment, so
 // the token never lands in .git/config, then push the agent's work back.
 //
-// In your code, import from "archil".
+// In your code, import from "disk".
 //
 //   ARCHIL_API_KEY=key-... ARCHIL_REGION=aws-us-west-2 REPO_ID=repo_... npx tsx examples/git/sandbox-agent.ts
 import { Archil } from "../../src/index.js";

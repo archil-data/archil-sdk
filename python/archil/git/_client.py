@@ -215,7 +215,7 @@ async def find_front(http: _Http, control_plane_url: str, api_key: str, run: Pro
     if not live:
         raise ArchilGitError(
             "archil-git is not enabled in this account (no sandbox labelled app=archil-git, role=front): "
-            "enable it with archil.git.enable() from the TypeScript client (npm install archil) or `archil-git bootstrap`",
+            "enable it with archil.git.enable() from the TypeScript client (npm install disk) or `archil-git bootstrap`",
             404,
             "not_enabled",
         )

@@ -1,33 +1,33 @@
 # archil.git
 
-Git hosting on Archil, as `archil.git` on the `Archil` client from the [`archil`](https://www.npmjs.com/package/archil) package. Every repo is an Archil disk in your own account, served by archil-git: a small set of sandboxes that also run in your account. There is no central service. `archil.git` installs archil-git, manages repos, mints scoped tokens for `git`, verifies push webhooks and reads files without cloning.
+Git hosting on Archil, as `archil.git` on the `Archil` client from the [`disk`](https://www.npmjs.com/package/disk) package. Every repo is an Archil disk in your own account, served by archil-git: a small set of sandboxes that also run in your account. There is no central service. `archil.git` installs archil-git, manages repos, mints scoped tokens for `git`, verifies push webhooks and reads files without cloning.
 
 > Preview. The API may change before 1.0.
 
 ```sh
-npm install archil
+npm install disk
 ```
 
-That is the only package you need. `@archildata/git`, where this README lives, is the implementation that `archil` depends on; don't install or import it directly.
+That is the only package you need. `@archildata/git`, where this README lives, is the implementation that `disk` depends on; don't install or import it directly. (The `archil` package is the CLI plus an alias of `disk`, so `import { Archil } from "archil"` works too.)
 
 ## Quickstart
 
 ### 1. Enable
 
 ```ts
-import { Archil } from "archil";
+import { Archil } from "disk";
 
 const archil = new Archil({ region: "aws-us-west-2" }); // API key from ARCHIL_API_KEY
 const install = await archil.git.enable({ onProgress: console.error });
-// { accountId, endpoint: "https://8080-....archil.app", frontSandboxId, stateDiskId, version: "v0.1.3", changed: true }
+// { accountId, endpoint: "https://8080-....archil.app", frontSandboxId, stateDiskId, version, changed: true }
 ```
 
 `archil.git` shares the client's API key, region and control plane. Commands that run in sandboxes go through the client's own process API.
 
 `enable()` follows archil-git's [bootstrap contract](https://github.com/archil-data/archil-git/blob/main/docs/bootstrap.md). It finds or creates a disk named `archil-git-state` and a sandbox labelled `app=archil-git, role=front`, created from the public image `ghcr.io/archil-data/archil-git/dispatcher:<version>`. Then it runs `archil-git install front` in that sandbox and waits until `/healthz` reports the version. The first run takes a minute or two.
 
-- **Idempotent.** If the front already runs the requested version, `enable()` changes and restarts nothing (`changed: false`), so it is safe to call at startup.
-- **Upgrades.** `enable({ version: "v0.2.0" })` swaps the binary in place. The sandbox and the endpoint stay the same, and the dispatchers follow. The default is `v0.1.3`. `image` overrides the repository (no tag).
+- **Idempotent.** If the front already runs the release this SDK installs, `enable()` changes and restarts nothing (`changed: false`), so it is safe to call at startup.
+- **Stays up to date.** You don't pick archil-git versions. The git service keeps itself up to date; until its self-update ships, calling `enable()` from a newer SDK upgrades the install in place. The sandbox and the endpoint stay the same, and the dispatchers follow. `install.version` reports what is running.
 - **Options.** `shards` (1 to 64) and `idlePauseSeconds` apply only when the front first starts. Use `archil.git.setShardCount()` later. `onProgress` gets one line per step, never a secret.
 
 Only one place needs to call `enable()`. After that, `archil.git` on any client for the account finds the front by itself. You can also pass the returned endpoint as `new Archil({ git: { endpoint } })`.
@@ -93,7 +93,7 @@ execFileSync("git", ["clone", repo.remoteUrl, "my-app"], { env: { ...process.env
 execFileSync("git", ["push", "origin", "main"], { cwd: "my-app", env: { ...process.env, ...env } });
 ```
 
-Pass the same `env` to a sandbox with `sandbox.exec(cmd, { env })`. There are two other options, both exported from `archil`:
+Pass the same `env` to a sandbox with `sandbox.exec(cmd, { env })`. There are two other options, both exported from `disk`:
 
 - `authenticatedRemoteUrl(repo.remoteUrl, token)` gives `https://t:<token>@.../my-app.git`, for a quick `git clone <url>`. Git then stores the token in `.git/config`.
 - `credentialHelper(repo.remoteUrl)` returns git config for a credential helper that reads the token from `$ARCHIL_GIT_TOKEN`. Apply it once with `git config --global <key> <value>`, and plain `git push` works for as long as the variable holds a valid token.
@@ -107,7 +107,7 @@ const { secret } = await archil.git.webhook.set({ url: "https://example.com/hook
 ```
 
 ```ts
-import { verifySignature, verifyWebhook } from "archil/webhooks";
+import { verifySignature, verifyWebhook } from "disk/webhooks";
 
 // In your handler. Pass the raw body exactly as received.
 const ok = await verifySignature(rawBody, req.headers["x-archil-signature"], secret); // boolean
@@ -115,7 +115,7 @@ const event = await verifyWebhook(rawBody, req.headers["x-archil-signature"], se
 for (const u of event.data.updates) console.log(event.data.repoId, u.ref, u.before, "->", u.after);
 ```
 
-The header is `X-Archil-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256(secret, "<t>.<body>")>`. Signatures more than 5 minutes old (`toleranceSeconds`) are rejected. Delivery is at least once, so de-duplicate on `event.id`, which is also sent as `X-Archil-Event-ID`. A full receiver is in [examples/git/webhook-server.ts](../archil/examples/git/webhook-server.ts).
+The header is `X-Archil-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256(secret, "<t>.<body>")>`. Signatures more than 5 minutes old (`toleranceSeconds`) are rejected. Delivery is at least once, so de-duplicate on `event.id`, which is also sent as `X-Archil-Event-ID`. A full receiver is in [examples/git/webhook-server.ts](../disk/examples/git/webhook-server.ts).
 
 ### 6. Read a file
 
@@ -132,7 +132,7 @@ const { refs, head } = await repo.refs();
 
 ## Edge runtimes
 
-`archil` runs in edge runtimes (Workers, Vercel Edge) when you give `archil.git` its endpoint. It then makes no control-plane or sandbox calls, only HTTPS requests to your install:
+`disk` runs in edge runtimes (Workers, Vercel Edge) when you give `archil.git` its endpoint. It then makes no control-plane or sandbox calls, only HTTPS requests to your install:
 
 ```ts
 // In a Worker: env holds your secrets and the endpoint enable() returned.
@@ -146,7 +146,7 @@ const archil = new Archil({ apiKey: env.ARCHIL_API_KEY, region: "aws-us-west-2",
 | | |
 |---|---|
 | `new Archil({ apiKey?, region?, baseUrl?, git?: { endpoint? } })` | `archil.git` uses the client's key, region and `baseUrl`. `git.endpoint` falls back to `ARCHIL_GIT_URL`. Without it, `archil.git` finds and verifies the account's front, then caches it. |
-| `archil.git.enable(options?)` | Installs or upgrades archil-git and returns `{ accountId, endpoint, frontSandboxId, stateDiskId, version, changed }`. Options: `version` (default `v0.1.3`), `image`, `shards`, `idlePauseSeconds`, `trustFront`, `healthTimeoutMs`, `onProgress`. |
+| `archil.git.enable(options?)` | Installs or upgrades archil-git and returns `{ accountId, endpoint, frontSandboxId, stateDiskId, version, changed }`. Options: `shards`, `idlePauseSeconds`, `trustFront`, `healthTimeoutMs`, `onProgress`. `version` is what the front reports. |
 | `archil.git.endpoint({ refresh? })` | The endpoint in use. Use `refresh` after the front sandbox was replaced: it finds and verifies the front again, and `repo.remoteUrl` on `Repo`s you already hold follows. |
 | `archil.git.repos.create / get / delete` | `create({ name, defaultBranch? })`. `delete` removes the disk, LFS objects included. |
 | `archil.git.repos.list({ limit? })` | Async iterator over every repo: `for await (const repo of archil.git.repos.list())`. |
@@ -156,16 +156,20 @@ const archil = new Archil({ apiKey: env.ARCHIL_API_KEY, region: "aws-us-west-2",
 | `archil.git.tokens.credentials(repo, { scope, ttlSeconds })` | A token plus `env`, `remoteUrl` and `authenticatedRemoteUrl`. |
 | `archil.git.webhook.set({ url })` | Sets the account's single endpoint and returns a new signing secret. |
 | `archil.git.setShardCount(n)` | Spreads new repos over `n` dispatcher sandboxes (1 to 64). |
-| `gitEnv(token, remoteUrl)`, `authenticatedRemoteUrl`, `credentialHelper` | From `archil`: ways to hand a token to `git`, described above. |
-| `repoMount(repo)` | From `archil`: a read-only sandbox mount of the repo's disk, `archil.sandboxes.create({ mounts: [repoMount(repo)] })`. Experimental. |
-| `archil/webhooks` | `verifySignature`, `verifyWebhook`, `SIGNATURE_HEADER`, `EVENT_ID_HEADER`, `WebhookVerificationError`. |
+| `gitEnv(token, remoteUrl)`, `authenticatedRemoteUrl`, `credentialHelper` | From `disk`: ways to hand a token to `git`, described above. |
+| `repoMount(repo)` | From `disk`: a read-only sandbox mount of the repo's disk, `archil.sandboxes.create({ mounts: [repoMount(repo)] })`. Experimental. |
+| `disk/webhooks` | `verifySignature`, `verifyWebhook`, `SIGNATURE_HEADER`, `EVENT_ID_HEADER`, `WebhookVerificationError`. |
 
-Failed calls throw `ArchilGitError` (exported from `archil`) with `status`, `code` and `requestId`. Network failures have `status: 0` and `code: "network_error"`. When the account has no front, the code is `"not_enabled"`. When a labelled front fails the proof, it is `"untrusted_front"`.
+Failed calls throw `ArchilGitError` (exported from `disk`, and an `ArchilError` like every other `disk` error) with `status`, `code` and `requestId`. Network failures have `status: 0` and `code: "network_error"`. When the account has no front, the code is `"not_enabled"`. When a labelled front fails the proof, it is `"untrusted_front"`.
 
 ## Examples
 
-In [`packages/archil/examples/git`](../archil/examples/git):
+In [`packages/disk/examples/git`](../disk/examples/git):
 
-- [quickstart.ts](../archil/examples/git/quickstart.ts): enable, create, push and read, end to end. Set `ARCHIL_GIT_VERSION` to pick the version.
-- [webhook-server.ts](../archil/examples/git/webhook-server.ts): a push-webhook receiver on `node:http`.
-- [sandbox-agent.ts](../archil/examples/git/sandbox-agent.ts): clone into an Archil sandbox with a short-lived token and push the result.
+- [quickstart.ts](../disk/examples/git/quickstart.ts): enable, create, push and read, end to end.
+- [webhook-server.ts](../disk/examples/git/webhook-server.ts): a push-webhook receiver on `node:http`.
+- [sandbox-agent.ts](../disk/examples/git/sandbox-agent.ts): clone into an Archil sandbox with a short-lived token and push the result.
+
+## Development
+
+`ARCHIL_GIT_VERSION` overrides the archil-git release `enable()` installs, to try an unreleased archil-git build. It is for archil-git development only; don't set it in production.

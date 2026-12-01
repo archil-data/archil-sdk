@@ -1,7 +1,7 @@
 // archil.git end to end against a real account: enable, create a repo, push with a scoped token, read a
-// file back. In your code, import from "archil".
+// file back. In your code, import from "disk".
 //
-//   ARCHIL_API_KEY=key-... ARCHIL_REGION=aws-us-west-2 [ARCHIL_GIT_VERSION=v0.1.3] npx tsx examples/git/quickstart.ts
+//   ARCHIL_API_KEY=key-... ARCHIL_REGION=aws-us-west-2 npx tsx examples/git/quickstart.ts
 //
 // Needs git on PATH. Creates a repo named quickstart-<time>.
 import { execFileSync } from "node:child_process";
@@ -12,7 +12,7 @@ import { Archil } from "../../src/index.js";
 
 const archil = new Archil(); // ARCHIL_API_KEY, ARCHIL_REGION
 
-const install = await archil.git.enable({ version: process.env.ARCHIL_GIT_VERSION, onProgress: (line) => console.error(line) });
+const install = await archil.git.enable({ onProgress: (line) => console.error(line) });
 console.log(`archil-git ${install.version} ${install.changed ? "installed" : "already running"} at ${install.endpoint}`);
 
 const repo = await archil.git.repos.create({ name: `quickstart-${Date.now()}` });

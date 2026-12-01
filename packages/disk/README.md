@@ -888,6 +888,21 @@ const data = await ws.getObject("data/reports/q1.csv"); // routes to the "data" 
 ws.addDisk("scratch", diskTmp); // mount another disk live; ws.removeDisk("scratch")
 ```
 
+## Git hosting
+
+`archil.git` is git hosting where every repo is a disk in your own account: repos, scoped tokens for `git`, push webhooks (`disk/webhooks`) and a read API. It shares the client's API key, region and sandboxes. It is a preview.
+
+```ts
+import { Archil } from "disk";
+
+const archil = new Archil({ region: "aws-us-west-2" });
+await archil.git.enable(); // once per account; safe to call at startup
+const repo = await archil.git.repos.create({ name: "my-app" });
+const { env } = await archil.git.tokens.credentials(repo, { scope: "write", ttlSeconds: 600 });
+```
+
+See the [archil.git guide](https://github.com/archil-data/archil-sdk/tree/main/packages/git#readme) and [examples/git](./examples/git).
+
 ## Connecting to a disk's data plane
 
 To run a command against a disk, use `Disk.exec()` — it returns stdout, stderr, and an exit code from an Archil-managed container with the disk pre-mounted. No local filesystem involved.

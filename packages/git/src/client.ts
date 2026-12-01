@@ -8,7 +8,7 @@ import { findTrustedFront } from "./trust.js";
 import type { MintedToken, Scope } from "./types.js";
 
 /**
- * How the `Archil` client from the `archil` package builds `archil.git`. Users don't construct
+ * How the `Archil` client from the `disk` package builds `archil.git`. Users don't construct
  * {@link ArchilGit} themselves.
  */
 export interface ArchilGitOptions extends CredentialOptions {
@@ -45,11 +45,11 @@ export interface GitCredentials {
 }
 
 /**
- * Git hosting on Archil, as `archil.git` on the `Archil` client from the `archil` package. archil-git
+ * Git hosting on Archil, as `archil.git` on the `Archil` client from the `disk` package. archil-git
  * runs inside your own Archil account: `enable()` installs it once, and `archil.git` then finds it.
  *
  * ```ts
- * import { Archil } from "archil";
+ * import { Archil } from "disk";
  *
  * const archil = new Archil({ region: "aws-us-west-2" });
  * await archil.git.enable();

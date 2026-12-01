@@ -1,13 +1,14 @@
 import assert from "node:assert/strict";
-import { afterEach, test, vi } from "vitest";
+import { afterEach, beforeEach, test, vi } from "vitest";
 import { ArchilGit } from "../src/index.js";
-import { DEFAULT_IMAGE, DEFAULT_VERSION, bootstrap } from "../src/bootstrap.js";
+import { ARCHIL_GIT_RELEASE, bootstrap } from "../src/bootstrap.js";
 import { FRONT_PROOF_SCRIPT } from "../src/trust.js";
 import { CONTROL, FakeArchil, type FakeSandbox, INSTALL_COMMAND } from "./fake-archil.js";
 
 const KEY = "key-test-secret";
 const OTHER_KEY = "key-someone-else";
 
+beforeEach(() => vi.stubEnv("ARCHIL_GIT_VERSION", ""));
 afterEach(() => vi.unstubAllEnvs());
 
 function options(fake: FakeArchil) {
@@ -46,7 +47,7 @@ test("a fresh account gets a state disk and a front from the published image, in
     endpoint: fake.endpoint(front),
     frontSandboxId: front.sandbox_id,
     stateDiskId: fake.disks[0]!.id,
-    version: DEFAULT_VERSION,
+    version: ARCHIL_GIT_RELEASE,
     changed: true,
   });
 
@@ -78,7 +79,7 @@ test("a fresh account gets a state disk and a front from the published image, in
     ARCHIL_GIT_STATE_DISK: install.stateDiskId,
     ARCHIL_GIT_PUBLIC_URL: install.endpoint,
     ARCHIL_GIT_SANDBOX_ID: front.sandbox_id,
-    ARCHIL_GIT_IMAGE: DEFAULT_IMAGE,
+    ARCHIL_GIT_IMAGE: "ghcr.io/archil-data/archil-git/dispatcher",
     ARCHIL_GIT_VERSION: "v0.1.3",
     ARCHIL_GIT_SHARDS: "8",
     ARCHIL_GIT_IDLE_PAUSE: "120s",
@@ -113,13 +114,13 @@ test("an existing front on another version is upgraded in place, only after it p
   const front = fake.addFront(KEY, { status: "paused", version: "d3677e6" });
   fake.addSandbox({ status: "running", labels: { app: "archil-git", role: "dispatcher" } });
 
-  const install = await bootstrap({ ...options(fake), version: "v0.1.0" });
+  const install = await bootstrap(options(fake));
 
   assert.equal(install.stateDiskId, "dsk-00000000000000aa");
   assert.equal(install.frontSandboxId, front.sandbox_id);
   assert.equal(install.endpoint, fake.endpoint(front));
   assert.equal(install.changed, true);
-  assert.equal(front.version, "v0.1.0");
+  assert.equal(front.version, ARCHIL_GIT_RELEASE);
   assert.equal(fake.callsTo("POST", "/api/disks").length, 0);
   assert.equal(fake.callsTo("POST", "/api/sandboxes").length, 0);
   assert.equal(fake.callsTo("POST", `/api/sandboxes/${front.sandbox_id}/resume`).length, 1);
@@ -130,7 +131,7 @@ test("an existing front on another version is upgraded in place, only after it p
   assert.deepEqual(Object.keys(proof!.env), ["ARCHIL_GIT_PROOF_CHALLENGE"]);
   assert.match(proof!.env.ARCHIL_GIT_PROOF_CHALLENGE!, /^[A-Za-z0-9]{32}$/);
   assert.equal(installExec!.command, INSTALL_COMMAND);
-  assert.equal(installExec!.env.ARCHIL_GIT_VERSION, "v0.1.0");
+  assert.equal(installExec!.env.ARCHIL_GIT_VERSION, ARCHIL_GIT_RELEASE);
 });
 
 test("a planted front with another key is refused: no key, no install, no second front", async () => {
@@ -151,7 +152,7 @@ test("a planted front with another key is refused: no key, no install, no second
 
 test("a labelled sandbox that can't run the proof is refused after the timeout", async () => {
   const fake = new FakeArchil();
-  const planted = fake.addSandbox({ status: "running", serving: true, version: DEFAULT_VERSION });
+  const planted = fake.addSandbox({ status: "running", serving: true, version: ARCHIL_GIT_RELEASE });
 
   const err = (await bootstrap(options(fake)).catch((e) => e)) as Error & { code?: string };
 
@@ -177,7 +178,7 @@ test("trustFront vouches for a front installed with a rotated key", async () => 
 
 test("trustFront reinstalls even when the front already runs the version, so the new key lands", async () => {
   const fake = new FakeArchil();
-  const front = fake.addFront(OTHER_KEY, { version: DEFAULT_VERSION });
+  const front = fake.addFront(OTHER_KEY, { version: ARCHIL_GIT_RELEASE });
 
   const install = await bootstrap({ ...options(fake), trustFront: front.sandbox_id });
 
@@ -192,7 +193,7 @@ test("losing a creation race deletes our front and adopts the older one once it 
   fake.afterCreate = (ours) => {
     fake.afterCreate = undefined;
     // Another enable() with the same key created its front a moment earlier.
-    rival = fake.addFront(KEY, { version: DEFAULT_VERSION });
+    rival = fake.addFront(KEY, { version: ARCHIL_GIT_RELEASE });
     rival.created_at = new Date(Date.parse(ours.created_at) - 1000).toISOString();
   };
 
@@ -271,9 +272,20 @@ test("options are validated before any call", async () => {
   await assert.rejects(bootstrap({ ...options(fake), region: undefined }), /Missing region/);
   await assert.rejects(bootstrap({ ...options(fake), shards: 65 }), /shards must be/);
   await assert.rejects(bootstrap({ ...options(fake), idlePauseSeconds: 0 }), /idlePauseSeconds/);
-  await assert.rejects(bootstrap({ ...options(fake), image: `${DEFAULT_IMAGE}:v0.1.0` }), /without a tag/);
-  await assert.rejects(bootstrap({ ...options(fake), version: "v1; rm -rf /" }), /invalid version/);
+  vi.stubEnv("ARCHIL_GIT_VERSION", "v1; rm -rf /");
+  await assert.rejects(bootstrap(options(fake)), /invalid ARCHIL_GIT_VERSION/);
   assert.equal(fake.calls.length, 0);
+});
+
+test("enable() has no version option; ARCHIL_GIT_VERSION overrides the pinned release for development", async () => {
+  const fake = new FakeArchil();
+  vi.stubEnv("ARCHIL_GIT_VERSION", "v9.9.9-dev");
+  const install = await bootstrap(options(fake));
+  assert.equal(install.version, "v9.9.9-dev");
+  const create = fake.callsTo("POST", "/api/sandboxes")[0]!.body as { base_image: string };
+  assert.equal(create.base_image, "ghcr.io/archil-data/archil-git/dispatcher:v9.9.9-dev");
+  // @ts-expect-error version is not a public option
+  await bootstrap({ ...options(new FakeArchil()), version: "v0.1.0" });
 });
 
 test("the key is sent exactly as given, so a credential-injecting proxy's placeholder survives", async () => {

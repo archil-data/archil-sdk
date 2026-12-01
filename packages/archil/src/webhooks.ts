@@ -1,2 +1,2 @@
-// Push-webhook signature checks for archil.git, edge-safe: `import { verifyWebhook } from "archil/webhooks"`.
-export * from "@archildata/git/webhooks";
+// Alias for disk/webhooks: `import { verifyWebhook } from "archil/webhooks"` works like "disk/webhooks".
+export * from "disk/webhooks";
