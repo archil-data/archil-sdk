@@ -4,10 +4,10 @@ import asyncio
 import time
 import uuid
 from email.utils import parsedate_to_datetime
-from typing import AsyncIterator, List, Literal, Optional, Union
-from urllib.parse import quote
+from typing import Any, AsyncIterator, List, Literal, Optional, Union
 from xml.etree.ElementTree import ParseError
 
+from . import _operations as ops
 from ._http import BodyType, _Transport
 from ._models import (
     AuthorizedUser,
@@ -38,6 +38,7 @@ from ._models import (
     SandboxNetwork,
     ShareUrl,
     UploadPart,
+    completed_exec,
     exec_vm_body,
 )
 from ._s3xml import (
@@ -240,25 +241,18 @@ class _Disk:
     # --- User & access management ------------------------------------------
 
     async def add_user(self, user: Union[DiskUser, dict]) -> AuthorizedUser:
-        data = await self._transport.request_json(
-            "POST", f"/api/disks/{self.id}/users", json=_user_payload(user)
-        )
+        data = (await ops.add_disk_user(self._transport, id=self.id, body=_user_payload(user)))["data"]
         return AuthorizedUser.from_json(data)
 
     async def remove_user(self, user_type: Literal["token", "awssts", "s3"], identifier: str) -> None:
-        await self._transport.request_empty(
-            "DELETE",
-            f"/api/disks/{self.id}/users/{user_type}",
-            params={"identifier": identifier},
+        await ops.remove_disk_user(
+            self._transport, id=self.id, user_type=user_type, params={"identifier": identifier}
         )
 
     async def create_token(self, nickname: str) -> AuthorizedUser:
         """Create a token user and return it, including the one-time ``token`` and
         its ``identifier``. The token is shown exactly once."""
-        data = await self._transport.request_json(
-            "POST", f"/api/disks/{self.id}/users", json={"type": "token", "nickname": nickname}
-        )
-        user = AuthorizedUser.from_json(data)
+        user = await self.add_user({"type": "token", "nickname": nickname})
         if not user.token or not user.identifier:
             raise RuntimeError("Server did not return a generated token")
         return user
@@ -289,20 +283,15 @@ class _Disk:
 
     async def list_delegations(self) -> list[Delegation]:
         """List the delegations currently held on this disk."""
-        data = await self._transport.request_json(
-            "GET", f"/api/disks/{self.id}/delegations"
-        )
+        data = (await ops.list_delegations(self._transport, id=self.id))["data"]
         return [Delegation.from_json(d) for d in data["delegations"]]
 
     async def revoke_delegation(self, delegation: Delegation) -> None:
         """Forcibly revoke a delegation identified by its client and inode."""
-        await self._transport.request_empty(
-            "POST",
-            f"/api/disks/{self.id}/revoke-delegation",
-            json={
-                "clientId": delegation.client_id,
-                "inodeId": delegation.inode_id,
-            },
+        await ops.revoke_delegation(
+            self._transport,
+            id=self.id,
+            body={"clientId": delegation.client_id, "inodeId": delegation.inode_id},
         )
 
     async def create_branch(
@@ -322,45 +311,37 @@ class _Disk:
         (and arguments) when you retry a create yourself, so a retry of one that
         succeeded returns that branch instead of a 409. It defaults to a fresh
         key per call; the SDK's own retries always reuse it."""
-        body: dict = {"branch_name": name, "from_checkpoint_name": from_checkpoint}
+        body: Any = {"branch_name": name, "from_checkpoint_name": from_checkpoint}
         if from_branch is not None:
             body["from_branch"] = from_branch
         # The transport resends these headers on every attempt, so a retry after a
         # timeout returns the branch the first attempt created instead of a 409.
         if idempotency_key is None:
             idempotency_key = str(uuid.uuid4())
-        data = await self._transport.request_json(
-            "POST",
-            f"/api/disks/{self.id}/branches",
-            json=body,
-            headers={"Idempotency-Key": idempotency_key},
-            retry="transient",
-        )
+        data = (
+            await ops.create_branch(
+                self._transport, id=self.id, body=body, headers={"Idempotency-Key": idempotency_key}
+            )
+        )["data"]
         return Branch.from_json(data)
 
     async def list_branches(self) -> list[Branch]:
         """List every branch of this disk, including branches of branches, in no particular order."""
-        data = await self._transport.request_json(
-            "GET", f"/api/disks/{self.id}/branches", retry="transient"
-        )
+        data = (await ops.list_branches(self._transport, id=self.id))["data"]
         return [Branch.from_json(b) for b in data or []]
 
     async def get_branch(self, name: str) -> Branch:
-        data = await self._transport.request_json(
-            "GET", f"/api/disks/{self.id}/branches/{quote(name, safe='')}", retry="transient"
-        )
+        data = (await ops.get_branch(self._transport, id=self.id, name=name))["data"]
         return Branch.from_json(data)
 
     async def get_allowed_ips(self) -> list[str]:
-        data = await self._transport.request_json("GET", f"/api/disks/{self.id}/allowed-ips")
+        data = (await ops.get_allowed_ips(self._transport, id=self.id))["data"]
         # `or []`: an empty allowlist can serialize as JSON `null`; callers
         # (add/remove_allowed_ip) iterate the result, so never hand back None.
         return (data or {}).get("allowedIps") or []
 
     async def set_allowed_ips(self, allowed_ips: list[str]) -> list[str]:
-        data = await self._transport.request_json(
-            "PUT", f"/api/disks/{self.id}/allowed-ips", json={"allowedIps": allowed_ips}
-        )
+        data = (await ops.set_allowed_ips(self._transport, id=self.id, body={"allowedIps": allowed_ips}))["data"]
         return (data or {}).get("allowedIps") or []
 
     async def add_allowed_ip(self, ip: str) -> list[str]:
@@ -374,13 +355,13 @@ class _Disk:
         return await self.set_allowed_ips([i for i in current if i != ip])
 
     async def delete(self) -> None:
-        await self._transport.request_empty("DELETE", f"/api/disks/{self.id}")
+        await ops.delete_disk(self._transport, id=self.id)
 
     async def refresh(self) -> "_Disk":
         """Re-fetch this disk and return a fresh snapshot. A ``Disk`` is immutable,
         so the returned object reflects the current state — the original is
         unchanged. Rebind: ``disk = disk.refresh()``."""
-        data = await self._transport.request_json("GET", f"/api/disks/{self.id}")
+        data = (await ops.get_disk(self._transport, id=self.id))["data"]
         return _Disk(self._transport, self._archil_region, DiskData.from_json(data))
 
     async def wait_until_ready(
@@ -427,10 +408,10 @@ class _Disk:
         ``vcpu_count`` (1-32, default 2) and ``mem_size_mib`` (256-65536,
         default 4096) size the VM. ``network`` sets an egress policy (not
         available on free plans)."""
-        data = await self._transport.request_json(
-            "POST",
-            f"/api/disks/{self.id}/exec",
-            json={
+        envelope = await ops.exec_disk(
+            self._transport,
+            id=self.id,
+            body={
                 **exec_vm_body(
                     base_image=base_image,
                     image_id=image_id,
@@ -441,7 +422,7 @@ class _Disk:
                 "command": command,
             },
         )
-        return ExecResult.from_json(data)
+        return ExecResult.from_json(completed_exec(envelope))
 
     async def grep(
         self,
@@ -470,25 +451,27 @@ class _Disk:
         leading ``!`` excludes), and ``types`` / ``types_not`` take ripgrep
         file type names such as ``py``. Setting ``context_before`` or
         ``context_after`` (0 to 10 lines) adds ``groups`` to the result."""
-        data = await self._transport.request_json(
-            "POST",
-            f"/api/disks/{self.id}/grep",
-            json={
-                "directory": directory,
-                "pattern": pattern,
-                "recursive": recursive,
-                "maxDurationSeconds": max_duration_seconds,
-                "concurrency": concurrency,
-                "maxResults": max_results,
-                "ignoreCase": ignore_case,
-                "multiline": multiline,
-                "globs": globs or [],
-                "types": types or [],
-                "typesNot": types_not or [],
-                "contextBefore": context_before,
-                "contextAfter": context_after,
-            },
-        )
+        data = (
+            await ops.grep_disk(
+                self._transport,
+                id=self.id,
+                body={
+                    "directory": directory,
+                    "pattern": pattern,
+                    "recursive": recursive,
+                    "maxDurationSeconds": max_duration_seconds,
+                    "concurrency": concurrency,
+                    "maxResults": max_results,
+                    "ignoreCase": ignore_case,
+                    "multiline": multiline,
+                    "globs": globs or [],
+                    "types": types or [],
+                    "typesNot": types_not or [],
+                    "contextBefore": context_before,
+                    "contextAfter": context_after,
+                },
+            )
+        )["data"]
         return GrepResult.from_json(data)
 
     # --- Sharing -----------------------------------------------------------
@@ -505,12 +488,10 @@ class _Disk:
         Async: ``await disk.share.aio(key)``."""
         # The key and expiry travel in the JSON body, so keys containing "/" or
         # other reserved characters need no path/query encoding.
-        body: dict = {"key": key}
+        body: Any = {"key": key}
         if expires_in is not None:
             body["expiresIn"] = expires_in
-        data = await self._transport.request_json(
-            "POST", f"/api/disks/{self.id}/share", json=body
-        )
+        data = (await ops.create_share_url(self._transport, id=self.id, body=body))["data"]
         return ShareUrl.from_json(data)
 
     # --- Agent tools -------------------------------------------------------

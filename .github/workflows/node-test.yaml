@@ -7,7 +7,7 @@ on:
     paths:
       - 'packages/**'
       - 'spec/**'
-      - 'scripts/generate-process.mjs'
+      - 'scripts/generate-spec.mjs'
       - 'package.json'
       - 'pnpm-lock.yaml'
       - 'pnpm-workspace.yaml'
@@ -17,7 +17,7 @@ on:
     paths:
       - 'packages/**'
       - 'spec/**'
-      - 'scripts/generate-process.mjs'
+      - 'scripts/generate-spec.mjs'
       - 'package.json'
       - 'pnpm-lock.yaml'
       - 'pnpm-workspace.yaml'
@@ -54,8 +54,8 @@ jobs:
       # same release of the generated API types.
       - name: Generated process files are current
         run: |
-          pnpm run generate:process
-          git diff --exit-code -- packages/disk/src/generated python/archil/_process_spec.py
+          pnpm run generate:spec
+          git diff --exit-code -- packages/disk/src/generated python/archil/_process_spec.py python/archil/_http_spec.py python/archil/_operations.py
 
       - name: Test
         run: pnpm run test

@@ -5,7 +5,7 @@
     "typecheck": "pnpm -r --parallel run typecheck",
     "test": "pnpm -r --parallel run test",
     "build": "pnpm -r run build",
-    "generate:process": "node scripts/generate-process.mjs",
+    "generate:spec": "node scripts/generate-spec.mjs",
     "release": "pnpm build && changeset publish"
   },
   "devDependencies": {

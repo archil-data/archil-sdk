@@ -142,18 +142,18 @@ async def test_sandbox_control_plane_calls_select_safe_retry_modes():
     calls = []
 
     class RecordingTransport:
-        async def request_json(self, method, path, *, retry="none", retry_throttled=False, **_kwargs):
-            calls.append((method, path, retry, retry_throttled))
+        async def call_operation(
+            self, method, path, *, retry, retry_with_body=None, wait_for_capacity=False, json=None, **_kwargs
+        ):
+            mode = retry_with_body if retry_with_body is not None and json is not None else retry
+            calls.append((method, path, mode, wait_for_capacity))
+            if method == "DELETE":
+                return None
+            if path == "/api/sandboxes" and method == "GET":
+                return {"success": True, "data": {"sandboxes": []}}
             if path.endswith("/network"):
-                return {}
-            return sandbox_json()
-
-        async def request_json_page(self, method, path, *, retry="none", **_kwargs):
-            calls.append((method, path, retry, False))
-            return {"sandboxes": []}, None
-
-        async def request_empty(self, method, path, *, retry="none", **_kwargs):
-            calls.append((method, path, retry, False))
+                return {"success": True, "data": {}}
+            return {"success": True, "data": sandbox_json()}
 
     transport = RecordingTransport()
     sandboxes = _Sandboxes(transport)
@@ -270,7 +270,7 @@ def _client(router, **kwargs):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("code", ["no_capacity", "runtime_retryable"])
 async def test_sandbox_create_waits_out_capacity_errors(archil, router, monkeypatch, code):
-    import archil._http as http_module
+    import archil._http_core as http_core_module
 
     attempts = 0
 
@@ -279,7 +279,7 @@ async def test_sandbox_create_waits_out_capacity_errors(archil, router, monkeypa
         attempts += 1
         return _capacity_error(code) if attempts < 4 else ok_envelope(sandbox_json())
 
-    monkeypatch.setattr(http_module, "_throttle_backoff", lambda _attempt, _retry_after: 0)
+    monkeypatch.setattr(http_core_module, "throttle_delay_ms", lambda _attempt, _retry_after, _random: 0)
     router.set(handler)
 
     sandbox = await archil.sandboxes.create.aio(wait=False)
@@ -290,7 +290,7 @@ async def test_sandbox_create_waits_out_capacity_errors(archil, router, monkeypa
 
 @pytest.mark.asyncio
 async def test_sandbox_resume_waits_out_capacity_errors(archil, router, monkeypatch):
-    import archil._http as http_module
+    import archil._http_core as http_core_module
 
     resumes = 0
 
@@ -301,7 +301,7 @@ async def test_sandbox_resume_waits_out_capacity_errors(archil, router, monkeypa
         resumes += 1
         return _capacity_error("runtime_retryable") if resumes < 3 else ok_envelope(sandbox_json("pending"))
 
-    monkeypatch.setattr(http_module, "_throttle_backoff", lambda _attempt, _retry_after: 0)
+    monkeypatch.setattr(http_core_module, "throttle_delay_ms", lambda _attempt, _retry_after, _random: 0)
     router.set(handler)
     sandbox = await archil.sandboxes.get.aio("sbx-1")
 
@@ -317,7 +317,7 @@ async def test_sandbox_resume_waits_out_capacity_errors(archil, router, monkeypa
     [({}, 10.0), ({"max_throttle_wait": 0}, 1.0), ({"max_throttle_wait": 5}, 10.0), ({"env": "0"}, 1.0)],
 )
 def test_max_throttle_wait_bounds_capacity_retries(router, monkeypatch, operation, configure, backoff):
-    import archil._http as http_module
+    import archil._http_core as http_core_module
 
     attempts = 0
 
@@ -328,7 +328,7 @@ def test_max_throttle_wait_bounds_capacity_retries(router, monkeypatch, operatio
         attempts += 1
         return _capacity_error()
 
-    monkeypatch.setattr(http_module, "_throttle_backoff", lambda _attempt, _retry_after: backoff)
+    monkeypatch.setattr(http_core_module, "throttle_delay_ms", lambda _attempt, _retry_after, _random: backoff * 1000)
     router.set(handler)
     if "env" in configure:
         monkeypatch.setenv("ARCHIL_MAX_THROTTLE_WAIT", configure["env"])
@@ -363,7 +363,7 @@ def test_sandbox_create_does_not_wait_out_other_503s(archil, router):
 
 
 def test_fork_of_paused_source_waits_for_capacity(archil, router, monkeypatch):
-    import archil._http as http_module
+    import archil._http_core as http_core_module
 
     forks = 0
 
@@ -374,7 +374,7 @@ def test_fork_of_paused_source_waits_for_capacity(archil, router, monkeypatch):
             return _capacity_error() if forks < 3 else ok_envelope(sandbox_json(sandbox_id="sbx-fork", name="forked"))
         return ok_envelope(sandbox_json("paused"))
 
-    monkeypatch.setattr(http_module, "_throttle_backoff", lambda _attempt, _retry_after: 0)
+    monkeypatch.setattr(http_core_module, "throttle_delay_ms", lambda _attempt, _retry_after, _random: 0)
     router.set(handler)
 
     fork = archil.sandboxes.get("sbx-1").fork(wait=False)
@@ -384,11 +384,11 @@ def test_fork_of_paused_source_waits_for_capacity(archil, router, monkeypatch):
 
 
 def test_fork_of_running_source_does_not_wait_for_capacity(archil, router, monkeypatch):
-    import archil._http as http_module
+    import archil._http_core as http_core_module
     import archil._sandbox as sandbox_module
 
     monkeypatch.setattr(sandbox_module, "_POLL_INTERVAL_SECONDS", 0)
-    monkeypatch.setattr(http_module, "_throttle_backoff", lambda _attempt, _retry_after: 0)
+    monkeypatch.setattr(http_core_module, "throttle_delay_ms", lambda _attempt, _retry_after, _random: 0)
 
     def handler(request):
         if request.url.path.endswith("/pause"):
@@ -410,11 +410,11 @@ def test_fork_of_running_source_does_not_wait_for_capacity(archil, router, monke
 
 
 def test_throttle_backoff_prefers_retry_after():
-    from archil._http import _throttle_backoff
+    from archil._http_core import throttle_delay_ms
 
-    assert _throttle_backoff(0, "7") == 7
-    assert 0.25 <= _throttle_backoff(0, None) <= 0.5
-    assert 5 <= _throttle_backoff(10, "soon") <= 10
+    assert throttle_delay_ms(0, "7", 0.5) == 7000
+    assert (throttle_delay_ms(0, None, 0.0), throttle_delay_ms(0, None, 1.0)) == (250, 500)
+    assert (throttle_delay_ms(10, "soon", 0.0), throttle_delay_ms(10, "soon", 1.0)) == (5000, 10000)
 
 
 def test_create_and_list_sandboxes(archil, router):
@@ -741,6 +741,7 @@ def test_start_without_mounts_retries_ambiguous_failures(archil, router, monkeyp
 @pytest.mark.parametrize("failure", ["connect", "no_capacity", "runtime_retryable", "rate_limit"])
 def test_mount_start_retries_safe_failures(archil, router, monkeypatch, mounts, failure):
     import archil._http as http_module
+    import archil._http_core as http_core_module
 
     starts = 0
 
@@ -758,7 +759,7 @@ def test_mount_start_retries_safe_failures(archil, router, monkeypatch, mounts, 
         return ok_envelope(sandbox_json("running"))
 
     monkeypatch.setattr(http_module, "_retry_delay", lambda _attempt: 0)
-    monkeypatch.setattr(http_module, "_throttle_backoff", lambda _attempt, _retry_after: 0)
+    monkeypatch.setattr(http_core_module, "throttle_delay_ms", lambda _attempt, _retry_after, _random: 0)
     router.set(handler)
 
     started = archil.sandboxes.get("sbx-1").start(mounts=mounts, wait=False)

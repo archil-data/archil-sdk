@@ -1,0 +1,117 @@
+[
+  {
+    "name": "transient retries a 5xx with growing jittered delays, then stops",
+    "mode": "transient",
+    "steps": [
+      { "outcome": { "status": 503 }, "elapsedMs": 0, "random": 0.5, "expect": { "retry": 50 } },
+      { "outcome": { "status": 502 }, "elapsedMs": 50, "random": 0.5, "expect": { "retry": 100 } },
+      { "outcome": { "status": 500 }, "elapsedMs": 150, "random": 0.5, "expect": { "retry": 200 } },
+      { "outcome": { "status": 504 }, "elapsedMs": 350, "random": 0.5, "expect": "stop" }
+    ]
+  },
+  {
+    "name": "transient caps the retry delay",
+    "mode": "transient",
+    "steps": [
+      { "outcome": { "transportError": true }, "elapsedMs": 0, "random": 1, "expect": { "retry": 100 } },
+      { "outcome": { "transportError": true }, "elapsedMs": 100, "random": 1, "expect": { "retry": 200 } },
+      { "outcome": { "connectError": true }, "elapsedMs": 300, "random": 1, "expect": { "retry": 400 } }
+    ]
+  },
+  {
+    "name": "transient stops on a status that is not transient",
+    "mode": "transient",
+    "steps": [{ "outcome": { "status": 409 }, "elapsedMs": 0, "random": 0.5, "expect": "stop" }]
+  },
+  {
+    "name": "connect retries only a connection that never opened",
+    "mode": "connect",
+    "steps": [
+      { "outcome": { "connectError": true }, "elapsedMs": 0, "random": 0.5, "expect": { "retry": 50 } },
+      { "outcome": { "transportError": true }, "elapsedMs": 50, "random": 0.5, "expect": "stop" }
+    ]
+  },
+  {
+    "name": "connect does not retry a 5xx",
+    "mode": "connect",
+    "steps": [{ "outcome": { "status": 503 }, "elapsedMs": 0, "random": 0.5, "expect": "stop" }]
+  },
+  {
+    "name": "none never retries",
+    "mode": "none",
+    "steps": [{ "outcome": { "connectError": true }, "elapsedMs": 0, "random": 0.5, "expect": "stop" }]
+  },
+  {
+    "name": "a call that does not wait for capacity treats a throttle as any other status",
+    "mode": "connect",
+    "steps": [{ "outcome": { "status": 503, "code": "no_capacity" }, "elapsedMs": 0, "random": 0.5, "expect": "stop" }]
+  },
+  {
+    "name": "waiting for capacity backs off on 429 and warns once a minute",
+    "mode": "connect",
+    "maxThrottleWaitMs": 600000,
+    "steps": [
+      { "outcome": { "status": 429 }, "elapsedMs": 0, "random": 0, "expect": { "wait": 250, "warn": true } },
+      { "outcome": { "status": 429 }, "elapsedMs": 250, "random": 0, "expect": { "wait": 500, "warn": false } },
+      { "outcome": { "status": 503, "code": "runtime_retryable" }, "elapsedMs": 59999, "random": 1, "expect": { "wait": 2000, "warn": false } },
+      { "outcome": { "status": 503, "code": "no_capacity" }, "elapsedMs": 60000, "random": 1, "expect": { "wait": 4000, "warn": true } }
+    ]
+  },
+  {
+    "name": "waiting for capacity caps the throttle delay",
+    "mode": "connect",
+    "maxThrottleWaitMs": 600000,
+    "steps": [
+      { "outcome": { "status": 429 }, "elapsedMs": 0, "random": 1, "expect": { "wait": 500, "warn": true } },
+      { "outcome": { "status": 429 }, "elapsedMs": 1, "random": 1, "expect": { "wait": 1000, "warn": false } },
+      { "outcome": { "status": 429 }, "elapsedMs": 2, "random": 1, "expect": { "wait": 2000, "warn": false } },
+      { "outcome": { "status": 429 }, "elapsedMs": 3, "random": 1, "expect": { "wait": 4000, "warn": false } },
+      { "outcome": { "status": 429 }, "elapsedMs": 4, "random": 1, "expect": { "wait": 8000, "warn": false } },
+      { "outcome": { "status": 429 }, "elapsedMs": 5, "random": 1, "expect": { "wait": 10000, "warn": false } }
+    ]
+  },
+  {
+    "name": "Retry-After sets the throttle delay, with a floor",
+    "mode": "connect",
+    "maxThrottleWaitMs": 600000,
+    "steps": [
+      { "outcome": { "status": 429, "retryAfter": "2" }, "elapsedMs": 0, "random": 0.5, "expect": { "wait": 2000, "warn": true } },
+      { "outcome": { "status": 429, "retryAfter": "0" }, "elapsedMs": 1, "random": 0.5, "expect": { "wait": 100, "warn": false } },
+      { "outcome": { "status": 429, "retryAfter": "soon" }, "elapsedMs": 2, "random": 0, "expect": { "wait": 1000, "warn": false } },
+      { "outcome": { "status": 429, "retryAfter": " " }, "elapsedMs": 3, "random": 0, "expect": { "wait": 2000, "warn": false } }
+    ]
+  },
+  {
+    "name": "waiting for capacity stops when the next wait would pass the limit",
+    "mode": "connect",
+    "maxThrottleWaitMs": 1000,
+    "steps": [
+      { "outcome": { "status": 429, "retryAfter": "0.5" }, "elapsedMs": 0, "random": 0, "expect": { "wait": 500, "warn": true } },
+      { "outcome": { "status": 429, "retryAfter": "0.5" }, "elapsedMs": 500, "random": 0, "expect": "stop" }
+    ]
+  },
+  {
+    "name": "a zero wait limit stops at the first throttle",
+    "mode": "transient",
+    "maxThrottleWaitMs": 0,
+    "steps": [{ "outcome": { "status": 429 }, "elapsedMs": 0, "random": 0, "expect": "stop" }]
+  },
+  {
+    "name": "a 503 with another code is not a throttle",
+    "mode": "connect",
+    "maxThrottleWaitMs": 600000,
+    "steps": [{ "outcome": { "status": 503, "code": "internal" }, "elapsedMs": 0, "random": 0.5, "expect": "stop" }]
+  },
+  {
+    "name": "a throttle restarts the retry budget",
+    "mode": "transient",
+    "maxThrottleWaitMs": 600000,
+    "steps": [
+      { "outcome": { "status": 500 }, "elapsedMs": 0, "random": 0.5, "expect": { "retry": 50 } },
+      { "outcome": { "status": 500 }, "elapsedMs": 50, "random": 0.5, "expect": { "retry": 100 } },
+      { "outcome": { "status": 500 }, "elapsedMs": 150, "random": 0.5, "expect": { "retry": 200 } },
+      { "outcome": { "status": 429 }, "elapsedMs": 350, "random": 0, "expect": { "wait": 250, "warn": true } },
+      { "outcome": { "status": 500 }, "elapsedMs": 600, "random": 0.5, "expect": { "retry": 50 } }
+    ]
+  }
+]

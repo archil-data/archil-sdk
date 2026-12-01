@@ -4,10 +4,11 @@ import os
 from dataclasses import dataclass
 from typing import Optional, Union
 
+from . import _operations as ops
 from ._disks import _Disks
 from ._http import DEFAULT_MAX_THROTTLE_WAIT, _Transport
 from ._images import _Images
-from ._models import ExecResult, SandboxNetwork, exec_vm_body
+from ._models import ExecResult, SandboxNetwork, completed_exec, exec_vm_body
 from ._regions import derive_s3_base_url, resolve_base_url
 from ._sandboxes import _Sandboxes
 from ._tokens import _Tokens
@@ -153,10 +154,9 @@ class _Archil:
                 payload[rel_path] = entry
             else:
                 payload[rel_path] = _disk_id(mount)
-        data = await self._transport.request_json(
-            "POST",
-            "/api/exec",
-            json={
+        envelope = await ops.exec(
+            self._transport,
+            body={
                 **exec_vm_body(
                     base_image=base_image,
                     image_id=image_id,
@@ -168,7 +168,7 @@ class _Archil:
                 "command": command,
             },
         )
-        return ExecResult.from_json(data)
+        return ExecResult.from_json(completed_exec(envelope))
 
     def workspace(self, mounts: dict[str, ExecMount]) -> "_Workspace":
         """Build a :class:`Workspace`: a filesystem spanning several disks at once.

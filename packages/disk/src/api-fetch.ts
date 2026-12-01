@@ -1,4 +1,5 @@
 import type { paths } from "@archildata/api-types";
+import { DEFAULT_MAX_THROTTLE_WAIT_SECONDS } from "./generated/http-spec.js";
 
 // A minimal typed fetch client over the control plane's OpenAPI `paths`: each
 // method takes a templated path plus its `params` (path/query/header) and JSON
@@ -11,7 +12,7 @@ type PathsWith<M extends HttpMethod> = {
   [P in keyof paths]: paths[P] extends { [K in M]: unknown } ? P : never;
 }[keyof paths];
 
-type Operation<P extends keyof paths, M extends HttpMethod> = paths[P] extends { [K in M]: infer O } ? O : never;
+export type Operation<P extends keyof paths, M extends HttpMethod> = paths[P] extends { [K in M]: infer O } ? O : never;
 
 type RequiredKeys<T> = { [K in keyof T]-?: {} extends Pick<T, K> ? never : K }[keyof T];
 
@@ -27,13 +28,19 @@ type JsonBodyInit<O> = O extends { requestBody: { content: { "application/json":
 
 type RequestOptions<O> = ParamsInit<O> & JsonBodyInit<O>;
 
+/** What a call to operation O takes: its path, query, and header params and JSON body. */
+export type CallInit<O> = RequestOptions<O>;
+
+/** Operation O's JSON request body. */
+export type JsonBody<O> = O extends { requestBody?: { content: { "application/json": infer B } } } ? B : never;
+
 type InitArgs<O> = [RequiredKeys<RequestOptions<O>>] extends [never]
   ? [init?: RequestOptions<O>]
   : [init: RequestOptions<O>];
 
 type SuccessStatus = 200 | 201 | 202 | 203 | 204 | 206;
 
-type ResponseData<O> = O extends { responses: infer R }
+export type ResponseData<O> = O extends { responses: infer R }
   ? R[Extract<keyof R, SuccessStatus>] extends infer S
     ? S extends { content: { "application/json": infer J } } ? J : undefined
     : never
@@ -54,6 +61,8 @@ export interface ApiClient {
   POST: MethodFn<"post">;
   DELETE: MethodFn<"delete">;
   PATCH: MethodFn<"patch">;
+  /** Seconds a call that waits for capacity keeps retrying while the region has none. */
+  readonly maxThrottleWait: number;
   /**
    * Send an untyped request through the client's transport and default
    * headers, returning the raw response (used for the S3 gateway).
@@ -66,6 +75,8 @@ export interface ApiClientConfig {
   headers: Record<string, string>;
   /** Transport for every request; defaults to the global fetch. */
   fetch?: (request: Request) => Promise<Response>;
+  /** Seconds a call that waits for capacity keeps retrying; defaults to spec/http.json's. */
+  maxThrottleWait?: number;
 }
 
 type QueryValue = string | number | boolean | null | undefined;
@@ -140,6 +151,7 @@ export function createClient(config: ApiClientConfig): ApiClient {
   const method = (name: string) => ((path: string, init?: UntypedInit) => call(name, path, init)) as never;
 
   return {
+    maxThrottleWait: config.maxThrottleWait ?? DEFAULT_MAX_THROTTLE_WAIT_SECONDS,
     GET: method("GET"),
     PUT: method("PUT"),
     POST: method("POST"),

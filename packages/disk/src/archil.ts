@@ -1,5 +1,5 @@
 import type { components } from "@archildata/api-types";
-import { type ApiClient, type ArchilTlsOptions, createApiClient, unwrap } from "./client.js";
+import { type ApiClient, type ArchilTlsOptions, createApiClient } from "./client.js";
 import { Disk } from "./disk.js";
 import { Disks } from "./disks.js";
 import { Images } from "./images.js";
@@ -7,7 +7,7 @@ import { Sandboxes } from "./sandboxes.js";
 import { Tokens } from "./tokens.js";
 import { Workspace } from "./workspace.js";
 import { deriveS3BaseUrl, resolveBaseUrl } from "./regions.js";
-import { retryApiRequest } from "./retry.js";
+import * as ops from "./generated/operations.js";
 import { completedExec, type ExecVmOptions, execVmBody, restExecBody } from "./exec-options.js";
 import type { ExecDiskResult } from "./types.js";
 
@@ -26,6 +26,13 @@ export interface ArchilOptions {
   s3BaseUrl?: string;
   /** Per-client TLS trust for control-plane and S3 requests (Node.js only). */
   tls?: ArchilTlsOptions;
+  /**
+   * Seconds sandbox create, start, resume, and fork keep retrying while the
+   * region has no capacity, logging a warning, before throwing the 503. Falls
+   * back to ARCHIL_MAX_THROTTLE_WAIT, then 10. `0` throws at once; `Infinity`
+   * waits indefinitely.
+   */
+  maxThrottleWait?: number;
 }
 
 /**
@@ -134,11 +141,13 @@ export class Archil {
     // even on the common region-based path.
     const controlBaseUrl = opts.baseUrl ?? resolveBaseUrl(region);
 
+    const throttleWaitEnv = envVar("ARCHIL_MAX_THROTTLE_WAIT");
     const client = createApiClient({
       apiKey,
       region,
       baseUrl: controlBaseUrl,
       tls: opts.tls,
+      maxThrottleWait: opts.maxThrottleWait ?? (throttleWaitEnv ? Number(throttleWaitEnv) : undefined),
     });
 
     // Derive the S3 endpoint from the control plane URL when not given
@@ -187,16 +196,10 @@ export class Archil {
         disks[relPath] = diskIdFromMount(mount);
       }
     }
-    return unwrap(
-      completedExec<ExecDiskResult>(
-        retryApiRequest(
-          () =>
-            this._client.POST("/api/exec", {
-              body: restExecBody<components["schemas"]["ExecRequest"]>({ ...execVmBody(opts), disks, command: opts.command }),
-            }),
-          "connect",
-        ),
-      ),
+    return completedExec<ExecDiskResult>(
+      await ops.exec(this._client, {
+        body: restExecBody<components["schemas"]["ExecRequest"]>({ ...execVmBody(opts), disks, command: opts.command }),
+      }),
     );
   }
 

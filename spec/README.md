@@ -1,8 +1,8 @@
 # Shared SDK spec
 
 The JS (`packages/disk`) and Python (`python`) SDKs implement the sandbox process
-protocol (`archil.connect.v2`) the same way. What they share lives here so a
-change is made once and checked against both.
+protocol (`archil.connect.v2`) and their control-plane calls the same way. What
+they share lives here so a change is made once and checked against both.
 
 ## How the process code is laid out
 
@@ -17,22 +17,58 @@ change is made once and checked against both.
 The two cores are line-for-line copies: the same classes, methods, and branches
 in the same order. The shells differ only where the languages do.
 
+## How the control-plane code is laid out
+
+| | JS | Python |
+|---|---|---|
+| One function per call, with its retry policy | `src/generated/operations.ts` | `archil/_operations.py` |
+| Retry core: every retry decision, no I/O | `src/http-core.ts` | `archil/_http_core.py` |
+| Transport: sends, sleeps, raises the API's error | `src/operation.ts`, `src/retry.ts` | `archil/_http.py` |
+| Generated retry constants | `src/generated/http-spec.ts` | `archil/_http_spec.py` |
+| Request and response types | `@archildata/api-types` | `archil_api_types.schemas`, from `archil-api-types` |
+
+`operations.json` lists every call both SDKs make, keyed by its operationId in
+the API spec, with its retry mode, whether it waits out capacity errors, and its
+request and response schemas. The JS build checks each entry against
+`@archildata/api-types`, so a wrong path, method, or schema fails to compile.
+`http.json` holds the retry numbers. Resource classes (`disk.ts`, `_disk.py`,
+and so on) call the generated functions and map the response into the SDK's
+types.
+
+## Changing a control-plane call
+
+1. Edit its entry in `operations.json`, or add one, and run `pnpm generate:spec`.
+2. Call it from the resource class in both SDKs.
+3. For a retry decision, write the case in `scenarios/http/retry.json`, then
+   change `http-core.ts` and `_http_core.py` the same way.
+4. Run both: `pnpm --filter disk exec vitest run test/http-scenarios.test.ts`
+   and `cd python && uv run pytest tests/test_http_scenarios.py`.
+
 ## Changing process behavior
 
 1. Write the case in `scenarios/process/` first.
 2. Change `process-core.ts`, then make the same change in `_process_core.py`.
 3. For a new constant or error message, edit `process.json` and run
-   `pnpm generate:process`.
+   `pnpm generate:spec`.
 4. Run both: `pnpm --filter disk exec vitest run test/process-scenarios.test.ts`
    and `cd python && uv run pytest tests/test_process_scenarios.py`.
 5. Add one changeset naming both packages.
 
 The archil repo publishes `@archildata/api-types` and `archil-api-types` together,
 at one version, from the same schema. Bump both pins together
-(`packages/disk/package.json` and `python/pyproject.toml`); `pnpm generate:process`
+(`packages/disk/package.json` and `python/pyproject.toml`); `pnpm generate:spec`
 fails while they differ, and CI fails while any generated file is stale.
 
-## Scenarios
+## Retry scenarios
+
+`scenarios/http/retry.json` is a list of scenarios, each driving one retry core
+built from `mode` and, for a call that waits for capacity, `maxThrottleWaitMs`.
+Each step reports an `outcome` (`{"connectError": true}`,
+`{"transportError": true}`, or a response's `status`, `code` and `retryAfter`)
+at `elapsedMs` with a `random` number, and `expect`s `"stop"`, `{"retry": ms}`,
+or `{"wait": ms, "warn": bool}`.
+
+## Process scenarios
 
 Each file in `scenarios/process/` is a list of scenarios. A scenario drives one
 connection core through `steps`. Each step does one thing and may `expect`

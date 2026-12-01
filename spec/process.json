@@ -1,5 +1,5 @@
 {
-  "$comment": "Shared by the JS and Python SDKs' process protocol cores. scripts/generate-process.mjs writes packages/disk/src/generated/process-spec.ts and python/archil/_process_spec.py from it. Templates name their parameters in braces; {@name} is a public API name spelled per language.",
+  "$comment": "Shared by the JS and Python SDKs' process protocol cores. scripts/generate-spec.mjs writes packages/disk/src/generated/process-spec.ts and python/archil/_process_spec.py from it. Templates name their parameters in braces; {@name} is a public API name spelled per language.",
   "names": {
     "onOutput": { "ts": "onOutput", "py": "on_output" }
   },

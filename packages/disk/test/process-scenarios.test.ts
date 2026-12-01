@@ -1,7 +1,7 @@
 /**
  * Runs spec/scenarios/process/*.json against the process core. The Python SDK
  * runs the same files (python/tests/test_process_scenarios.py), so a behavior
- * either SDK changes is one both must agree on. spec/scenarios/README.md
+ * either SDK changes is one both must agree on. spec/README.md
  * describes the format.
  */
 import assert from "node:assert/strict";

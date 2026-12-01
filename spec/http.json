@@ -1,0 +1,15 @@
+{
+  "$comment": "How both SDKs retry control-plane requests. scripts/generate-spec.mjs writes packages/disk/src/generated/http-spec.ts and python/archil/_http_spec.py from it; packages/disk/src/http-core.ts and python/archil/_http_core.py make the decisions with these values, and spec/operations.json says which retry each call takes.",
+  "constants": {
+    "maxRetries": 3,
+    "retryBaseMs": 100,
+    "retryCapMs": 2000,
+    "transientStatuses": [429, 500, 502, 503, 504],
+    "throttledCodes": ["no_capacity", "runtime_retryable"],
+    "throttleBaseMs": 500,
+    "throttleCapMs": 10000,
+    "minRetryAfterMs": 100,
+    "defaultMaxThrottleWaitSeconds": 10,
+    "throttleWarningIntervalMs": 60000
+  }
+}

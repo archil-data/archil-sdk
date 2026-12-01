@@ -41,12 +41,10 @@ export function restExecBody<T>(body: Omit<T, "timeoutSeconds" | "async">): T {
 }
 
 /**
- * @internal A REST exec response as the SDK returns it: the completed result.
- * The API's `202` hand-off for a command still running after the request's
- * wait is not handled yet.
+ * @internal A REST exec's result as the SDK returns it: the completed one. The
+ * API's `202` hand-off for a command still running after the request's wait is
+ * not handled yet. python/archil/_models.py's completed_exec is the counterpart.
  */
-export function completedExec<T>(
-  response: Promise<unknown>,
-): Promise<{ data?: { success: boolean; data?: T; error?: string }; error?: unknown; response: Response }> {
-  return response as Promise<{ data?: { success: boolean; data?: T; error?: string }; error?: unknown; response: Response }>;
+export function completedExec<T>(envelope: { data?: unknown }): T {
+  return envelope.data as T;
 }

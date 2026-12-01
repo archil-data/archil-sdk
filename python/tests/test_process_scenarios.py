@@ -1,6 +1,6 @@
 """Runs spec/scenarios/process/*.json against the process core. The JS SDK runs
 the same files (packages/disk/test/process-scenarios.test.ts), so a behavior
-either SDK changes is one both must agree on. spec/scenarios/README.md
+either SDK changes is one both must agree on. spec/README.md
 describes the format."""
 
 from __future__ import annotations
