@@ -1,7 +1,7 @@
 // archil.git end to end against a real account: enable, create a repo, push with a scoped token, read a
 // file back. In your code, import from "archil".
 //
-//   ARCHIL_API_KEY=key-... ARCHIL_REGION=aws-us-west-2 [ARCHIL_GIT_VERSION=v0.1.0] npx tsx examples/git/quickstart.ts
+//   ARCHIL_API_KEY=key-... ARCHIL_REGION=aws-us-west-2 [ARCHIL_GIT_VERSION=v0.1.1] npx tsx examples/git/quickstart.ts
 //
 // Needs git on PATH. Creates a repo named quickstart-<time>.
 import { execFileSync } from "node:child_process";
