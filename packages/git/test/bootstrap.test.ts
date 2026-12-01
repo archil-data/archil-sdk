@@ -58,7 +58,7 @@ test("a fresh account gets a state disk and a front from the published image, in
   const { name, ...rest } = create.body as Record<string, unknown>;
   assert.match(String(name), /^archil-git-front-[0-9a-f]{6}$/);
   assert.deepEqual(rest, {
-    base_image: "ghcr.io/archil-data/archil-git/dispatcher:v0.1.3",
+    base_image: "ghcr.io/archil-data/archil-git/dispatcher:v0.1.4",
     vcpu_count: 4,
     mem_size_mib: 4096,
     labels: { app: "archil-git", role: "front" },
@@ -80,7 +80,7 @@ test("a fresh account gets a state disk and a front from the published image, in
     ARCHIL_GIT_PUBLIC_URL: install.endpoint,
     ARCHIL_GIT_SANDBOX_ID: front.sandbox_id,
     ARCHIL_GIT_IMAGE: "ghcr.io/archil-data/archil-git/dispatcher",
-    ARCHIL_GIT_VERSION: "v0.1.3",
+    ARCHIL_GIT_VERSION: "v0.1.4",
     ARCHIL_GIT_SHARDS: "8",
     ARCHIL_GIT_IDLE_PAUSE: "120s",
   });
@@ -257,7 +257,7 @@ test("a failed install leaves an adopted front alone", async () => {
 test("a front that never reports the version times out", async () => {
   const fake = new FakeArchil();
   fake.installServes = false;
-  await assert.rejects(bootstrap(options(fake)), /did not report version v0\.1\.3 within .*last: no answer/);
+  await assert.rejects(bootstrap(options(fake)), /did not report version v0\.1\.4 within .*last: no answer/);
 });
 
 test("a state disk without an organization fails", async () => {

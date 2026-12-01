@@ -29,7 +29,7 @@ export const STATE_DISK_NAME = "archil-git-state";
 /** Where archil-git publishes its image (public, linux/amd64 and arm64). The tag is the version. */
 export const ARCHIL_GIT_IMAGE = "ghcr.io/archil-data/archil-git/dispatcher";
 /** The archil-git release this SDK was tested with; `enable()` installs or upgrades to it. Not exported publicly. */
-export const ARCHIL_GIT_RELEASE = "v0.1.3";
+export const ARCHIL_GIT_RELEASE = "v0.1.4";
 /** Development only: overrides {@link ARCHIL_GIT_RELEASE}, e.g. to try an unreleased archil-git build. */
 const VERSION_OVERRIDE_ENV = "ARCHIL_GIT_VERSION";
 const INSTALL_COMMAND = "/usr/local/bin/archil-git install front";
