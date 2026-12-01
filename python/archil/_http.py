@@ -216,23 +216,20 @@ class _Transport:
         params: Optional[dict] = None,
         json: Optional[Any] = None,
         headers: Optional[dict[str, str]] = None,
-        empty: bool = False,
     ) -> Any:
         """Run one control-plane call for _operations.py: send it with its policy's
         retries and return the response envelope, or raise the API's error.
         packages/disk/src/operation.ts's callOperation is the JS counterpart."""
         mode = retry_with_body if retry_with_body is not None and json is not None else retry
-        body = await self._request_envelope(
+        return await self._request_envelope(
             method,
             path,
             params=params,
             json=json,
             headers=headers,
-            allow_empty=empty,
             retry=mode,
             wait_for_capacity=wait_for_capacity,
         )
-        return None if empty else body
 
     async def _request_envelope(
         self,
@@ -242,10 +239,9 @@ class _Transport:
         params,
         json,
         headers: Optional[dict[str, str]] = None,
-        allow_empty: bool = False,
         retry: _RetryMode = "none",
         wait_for_capacity: bool = False,
-    ) -> dict:
+    ) -> Optional[dict]:
         # Drop None-valued query params so optional args don't serialize as "None".
         clean_params = {k: v for k, v in (params or {}).items() if v is not None} or None
         # A capacity 503 leaves no sandbox behind (the control plane deletes one the
@@ -295,8 +291,8 @@ class _Transport:
                 )
             await asyncio.sleep(step.delay_ms / 1000)
         assert resp is not None
-        if allow_empty and resp.is_success and body is None:
-            return {}
+        if resp.status_code == 204:
+            return None
         if not body or not body.get("success"):
             message = (body or {}).get("error") or f"API request failed with status {resp.status_code}"
             # Surface a machine-readable `code` when the control plane provides one

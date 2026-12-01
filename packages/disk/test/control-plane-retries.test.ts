@@ -71,3 +71,15 @@ test("creations, execs, and deletes surface a transient failure without a second
     await control.close();
   }
 });
+
+test("a non-numeric ARCHIL_MAX_THROTTLE_WAIT is rejected rather than waiting forever", () => {
+  vi.stubEnv("ARCHIL_MAX_THROTTLE_WAIT", "10s");
+  try {
+    assert.throws(
+      () => new Archil({ apiKey: "key-test", region: "aws-us-east-1", baseUrl: "http://control.test" }),
+      /ARCHIL_MAX_THROTTLE_WAIT must be a number of seconds/,
+    );
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});

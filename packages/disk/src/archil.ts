@@ -142,6 +142,9 @@ export class Archil {
     const controlBaseUrl = opts.baseUrl ?? resolveBaseUrl(region);
 
     const throttleWaitEnv = envVar("ARCHIL_MAX_THROTTLE_WAIT");
+    if (throttleWaitEnv && Number.isNaN(Number(throttleWaitEnv))) {
+      throw new Error(`ARCHIL_MAX_THROTTLE_WAIT must be a number of seconds, got ${JSON.stringify(throttleWaitEnv)}`);
+    }
     const client = createApiClient({
       apiKey,
       region,

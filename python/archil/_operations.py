@@ -105,7 +105,7 @@ async def create_sandbox(transport: _Transport, *, body: schemas.CreateSandboxRe
 
 
 async def delete_sandbox(transport: _Transport, *, sid: str | int, params: Optional[dict[str, Any]] = None, headers: Optional[dict[str, str]] = None, wait_for_capacity: Optional[bool] = None) -> None:
-    await transport.call_operation("DELETE", f"/api/sandboxes/{_segment(sid)}", retry="transient", wait_for_capacity=False if wait_for_capacity is None else wait_for_capacity, params=params, json=None, headers=headers, empty=True)
+    await transport.call_operation("DELETE", f"/api/sandboxes/{_segment(sid)}", retry="transient", wait_for_capacity=False if wait_for_capacity is None else wait_for_capacity, params=params, json=None, headers=headers)
 
 
 async def create_sandbox_connection(transport: _Transport, *, sid: str | int, params: Optional[dict[str, Any]] = None, headers: Optional[dict[str, str]] = None, wait_for_capacity: Optional[bool] = None) -> schemas.ApiResponseSandboxConnection:
@@ -141,7 +141,7 @@ async def list_sandbox_ports(transport: _Transport, *, sid: str | int, params: O
 
 
 async def delete_sandbox_port(transport: _Transport, *, sid: str | int, port: str | int, params: Optional[dict[str, Any]] = None, headers: Optional[dict[str, str]] = None, wait_for_capacity: Optional[bool] = None) -> None:
-    await transport.call_operation("DELETE", f"/api/sandboxes/{_segment(sid)}/ports/{_segment(port)}", retry="transient", wait_for_capacity=False if wait_for_capacity is None else wait_for_capacity, params=params, json=None, headers=headers, empty=True)
+    await transport.call_operation("DELETE", f"/api/sandboxes/{_segment(sid)}/ports/{_segment(port)}", retry="transient", wait_for_capacity=False if wait_for_capacity is None else wait_for_capacity, params=params, json=None, headers=headers)
 
 
 async def create_sandbox_port_token(transport: _Transport, *, sid: str | int, body: schemas.CreateSandboxPortTokenRequest, params: Optional[dict[str, Any]] = None, headers: Optional[dict[str, str]] = None, wait_for_capacity: Optional[bool] = None) -> schemas.ApiResponseCreatedSandboxPortToken:
@@ -157,7 +157,7 @@ async def get_sandbox_port_token(transport: _Transport, *, sid: str | int, token
 
 
 async def delete_sandbox_port_token(transport: _Transport, *, sid: str | int, token_id: str | int, params: Optional[dict[str, Any]] = None, headers: Optional[dict[str, str]] = None, wait_for_capacity: Optional[bool] = None) -> None:
-    await transport.call_operation("DELETE", f"/api/sandboxes/{_segment(sid)}/port-tokens/{_segment(token_id)}", retry="transient", wait_for_capacity=False if wait_for_capacity is None else wait_for_capacity, params=params, json=None, headers=headers, empty=True)
+    await transport.call_operation("DELETE", f"/api/sandboxes/{_segment(sid)}/port-tokens/{_segment(token_id)}", retry="transient", wait_for_capacity=False if wait_for_capacity is None else wait_for_capacity, params=params, json=None, headers=headers)
 
 
 async def get_sandbox_network(transport: _Transport, *, sid: str | int, params: Optional[dict[str, Any]] = None, headers: Optional[dict[str, str]] = None, wait_for_capacity: Optional[bool] = None) -> schemas.ApiResponseSandboxNetwork:

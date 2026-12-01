@@ -188,7 +188,6 @@ function operationsPy() {
       "params=params",
       `json=${op.request ? "body" : "None"}`,
       "headers=headers",
-      ...(op.response ? [] : ["empty=True"]),
     ];
     lines.push(
       "",
