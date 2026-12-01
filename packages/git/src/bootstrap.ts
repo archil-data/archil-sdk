@@ -94,8 +94,9 @@ interface DiskSummary {
 
 /** Installs or upgrades archil-git in the account; see the module comment. Idempotent. */
 export async function bootstrap(options: BootstrapOptions = {}): Promise<Install> {
-  const { apiKey: key, region } = resolveRegionalCredentials(options);
-  const apiKey = key.startsWith("key-") ? key : `key-${key}`;
+  // Sent exactly as given: issued keys already carry "key-", and a credential-injecting proxy only
+  // swaps the Bearer token when its placeholder is the whole value.
+  const { apiKey, region } = resolveRegionalCredentials(options);
   const image = options.image ?? DEFAULT_IMAGE;
   const version = options.version ?? DEFAULT_VERSION;
   if (/:[^/]*$/.test(image) || image.includes("@")) {
@@ -236,9 +237,9 @@ async function ensureFront(ctx: Context): Promise<{ id: string; created: boolean
       mem_size_mib: 4096,
       labels: { ...FRONT_LABELS },
       ports: [FRONT_PORT],
-      // Port-proxy traffic doesn't count as activity, so the front pauses itself instead.
+      // Port-proxy traffic doesn't count as activity, so the front pauses itself instead. No
+      // on_timeout: the default is already pause, and older control planes don't know the field.
       idle_ttl_seconds: 0,
-      on_timeout: "pause",
     },
   });
   const id = data?.sandbox_id;

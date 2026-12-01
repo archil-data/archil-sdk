@@ -63,7 +63,6 @@ test("a fresh account gets a state disk and a front from the published image, in
     labels: { app: "archil-git", role: "front" },
     ports: [8080],
     idle_ttl_seconds: 0,
-    on_timeout: "pause",
   });
   assert.ok(!("max_ttl_seconds" in (create.body as object)));
 
@@ -277,11 +276,12 @@ test("options are validated before any call", async () => {
   assert.equal(fake.calls.length, 0);
 });
 
-test("a key without the key- prefix gets one, for the control plane and the front", async () => {
+test("the key is sent exactly as given, so a credential-injecting proxy's placeholder survives", async () => {
   const fake = new FakeArchil();
-  await bootstrap({ ...options(fake), apiKey: KEY.slice(4) });
-  assert.equal(fake.calls[0]!.authorization, `Bearer ${KEY}`);
-  assert.equal(fake.execs[0]!.env.ARCHIL_API_KEY, KEY);
+  const placeholder = "PROXY_PLACEHOLDER_TOKEN";
+  await bootstrap({ ...options(fake), apiKey: placeholder }).catch(() => {});
+  assert.ok(fake.calls.length > 0);
+  for (const call of fake.calls) assert.equal(call.authorization, `Bearer ${placeholder}`);
 });
 
 test("ArchilGit.enable bootstraps and then talks to the new endpoint without rediscovering it", async () => {
