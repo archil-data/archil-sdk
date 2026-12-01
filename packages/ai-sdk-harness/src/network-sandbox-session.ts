@@ -8,7 +8,7 @@ import {
 import { ArchilSandboxSession } from "@archildata/ai-sdk";
 import type { Experimental_SandboxSession as SandboxSession } from "ai";
 import type { CreatedSandboxPortToken, Sandbox, SandboxNetwork } from "disk";
-import { ARCHIL_PROVIDER_ID, toArchilNetwork, validateTransformations } from "./network-policy.js";
+import { ARCHIL_PROVIDER_ID, toArchilNetwork, hostScopedTransformations } from "./network-policy.js";
 
 const PORT_TOKEN_HEADER = "X-Archil-Token";
 
@@ -72,11 +72,11 @@ export class ArchilNetworkSandboxSession
         await this.updateNetwork((current) => ({ ...current, policy }));
       };
       this.setRequestTransformations = async (transformations) => {
-        const replacement = validateTransformations(transformations);
+        const replacement = hostScopedTransformations(transformations);
         await this.updateNetwork((current) => ({ ...current, transformations: replacement }));
       };
       this.addRequestTransformations = async (transformations) => {
-        const added = validateTransformations(transformations);
+        const added = hostScopedTransformations(transformations);
         await this.updateNetwork((current) => ({
           ...current,
           transformations: [...current.transformations, ...added],

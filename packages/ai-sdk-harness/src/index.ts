@@ -36,6 +36,13 @@ type ArchilCreateSettings = ArchilSessionSettings &
      * An existing template sandbox under this name is reused as is.
      */
     templateName?: string;
+    /**
+     * Shell commands run once on a fresh sandbox, in order, before the
+     * harness sets it up. With a `template` they run in the template sandbox,
+     * so they are baked into it. Use them for tools an adapter expects but the
+     * image lacks, such as `corepack enable pnpm`.
+     */
+    setupCommands?: string[];
   };
 
 export type ArchilNetworkSandboxSessionCreateOptions = HarnessV1SandboxSessionCreateOptions<ArchilCreateSettings>;
@@ -56,20 +63,24 @@ export type ArchilNetworkSandboxSessionResumeOptions = HarnessV1SandboxSessionRe
 export async function createArchilNetworkSandboxSession(
   options: ArchilNetworkSandboxSessionCreateOptions = {},
 ): Promise<HarnessV1NetworkSandboxSession> {
-  const { client, ports, template, templateName, sandboxId, abortSignal, ...request } = options;
+  const { client, ports, template, templateName, setupCommands = [], sandboxId, abortSignal, ...request } = options;
   abortSignal?.throwIfAborted();
   if (sandboxId !== undefined && request.name !== undefined && sandboxId !== request.name) {
     throw new Error("createArchilNetworkSandboxSession: sandboxId and name must match when both are provided.");
   }
   const name = sandboxId ?? request.name;
+  // Archil runs commands as root. Coding agents such as Claude Code refuse to
+  // skip permission prompts as root unless told they are in a sandbox.
+  request.env = { IS_SANDBOX: "1", ...request.env };
 
   return withAuthenticationError(async () => {
     const archil = client ?? new Archil();
     const sandbox =
       template === undefined
         ? await archil.sandboxes.create({ ...request, name })
-        : await (await ensureTemplate({ archil, request, template, templateName, abortSignal })).fork({ name });
+        : await (await ensureTemplate({ archil, request, setupCommands, template, templateName, abortSignal })).fork({ name });
     try {
+      if (template === undefined) await runSetupCommands(sandbox, setupCommands, abortSignal);
       abortSignal?.throwIfAborted();
       return await createArchilNetworkSandboxSessionFromNativeSandbox(sandbox, { ports });
     } catch (error) {
@@ -124,19 +135,21 @@ export async function createArchilNetworkSandboxSessionFromNativeSandbox(
 async function ensureTemplate({
   archil,
   request,
+  setupCommands,
   template,
   templateName,
   abortSignal,
 }: {
   archil: Archil;
   request: Omit<CreateSandboxRequest, "ports">;
+  setupCommands: string[];
   template: HarnessV1SandboxTemplate;
   templateName: string | undefined;
   abortSignal: AbortSignal | undefined;
 }): Promise<Sandbox> {
   const { name: _name, ...settings } = request;
   const digest = createHash("sha256")
-    .update(stableStringify([TEMPLATE_VERSION, template.identity, settings]))
+    .update(stableStringify([TEMPLATE_VERSION, template.identity, settings, setupCommands]))
     .digest("hex");
   const name = templateName ?? `ai-sdk-harness-v${TEMPLATE_VERSION}-${digest.slice(0, 24)}`;
   const deadline = Date.now() + TEMPLATE_WAIT_MS;
@@ -153,6 +166,7 @@ async function ensureTemplate({
         throw error;
       }
       try {
+        await runSetupCommands(created, setupCommands, abortSignal);
         await template.prepare({ session: new ArchilSandboxSession(created), abortSignal });
         return await created.stop();
       } catch (error) {
@@ -168,6 +182,20 @@ async function ensureTemplate({
       throw new Error(`Timed out waiting for template sandbox "${name}" to finish preparing.`);
     }
     await sleep(TEMPLATE_POLL_MS, abortSignal);
+  }
+}
+
+async function runSetupCommands(
+  sandbox: Sandbox,
+  commands: string[],
+  abortSignal: AbortSignal | undefined,
+): Promise<void> {
+  const session = new ArchilSandboxSession(sandbox);
+  for (const command of commands) {
+    const result = await session.run({ command, abortSignal });
+    if (result.exitCode !== 0) {
+      throw new Error(`Setup command failed with exit code ${result.exitCode}: ${command}\n${result.stderr.trim()}`);
+    }
   }
 }
 

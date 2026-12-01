@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "vitest";
-import { toArchilNetwork, validateTransformations } from "../src/network-policy.js";
+import { hostScopedTransformations, toArchilNetwork } from "../src/network-policy.js";
 
 const anthropicKey = { match: { host: "api.anthropic.com" }, transform: { headers: { "x-api-key": "secret" } } };
 
@@ -60,13 +60,19 @@ test("the sandbox's own policy applies until one is set, keeping a rule's forwar
   });
 });
 
-test("matchers Archil cannot enforce are rejected; paths apply to the whole host", () => {
-  assert.throws(
-    () => validateTransformations([{ match: { host: "a.com", method: ["POST"] }, transform: { headers: {} } }]),
-    /not supported/,
-  );
+test("credential rules apply to their whole host, whatever else they match", () => {
   assert.deepEqual(
-    validateTransformations([{ match: { host: "a.com", path: { startsWith: "/v1" } }, transform: { headers: { k: "v" } } }]),
-    [{ match: { host: "a.com" }, transform: { headers: { k: "v" } } }],
+    hostScopedTransformations([
+      {
+        match: {
+          host: "ai-gateway.vercel.sh",
+          path: { startsWith: "/v1" },
+          method: ["POST"],
+          headers: [{ key: { exact: "x-api-key" }, value: { exact: "placeholder" } }],
+        },
+        transform: { headers: { "x-api-key": "secret" } },
+      },
+    ]),
+    [{ match: { host: "ai-gateway.vercel.sh" }, transform: { headers: { "x-api-key": "secret" } } }],
   );
 });

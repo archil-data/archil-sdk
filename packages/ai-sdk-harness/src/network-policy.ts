@@ -1,33 +1,23 @@
-import {
-  HarnessCapabilityUnsupportedError,
-  type HarnessV1NetworkPolicy,
-  type HarnessV1RequestTransformation,
-} from "@ai-sdk/harness";
+import type { HarnessV1NetworkPolicy, HarnessV1RequestTransformation } from "@ai-sdk/harness";
 import type { SandboxEgressPolicy, SandboxEgressRule, SandboxNetwork } from "disk";
 
 export const ARCHIL_PROVIDER_ID = "archil";
 
 /**
- * Archil egress rules match requests by host. A `path` matcher is accepted
- * and applied to the whole host, so the headers still reach only that host:
- * the harness emits one whenever a provider base URL has a path (AI Gateway's
- * `/v1`, for example), and rejecting it would make adapters forward real
- * credentials into the sandbox instead. Method, query, and header matchers
- * cannot be enforced, so they are rejected rather than silently widened.
+ * Archil egress rules match requests by host only, so each transformation
+ * applies to every request to its host. That grants the sandbox nothing it
+ * lacked: path, method, query, and header matchers all test request data the
+ * sandbox chooses, including the credential placeholder it was given, so it
+ * could always send a request that matches. The host is the only part of a
+ * rule that limits where a credential goes, and Archil enforces it.
  */
-export function validateTransformations(
+export function hostScopedTransformations(
   transformations: ReadonlyArray<HarnessV1RequestTransformation>,
 ): HarnessV1RequestTransformation[] {
-  return transformations.map(({ match, transform }) => {
-    if (match.method != null || match.queryString != null || match.headers != null) {
-      throw new HarnessCapabilityUnsupportedError({
-        harnessId: ARCHIL_PROVIDER_ID,
-        message:
-          "Archil egress rules match requests by host (a path matcher applies to the whole host); method, queryString, and headers matchers are not supported.",
-      });
-    }
-    return { match: { host: match.host }, transform: { headers: { ...transform.headers } } };
-  });
+  return transformations.map(({ match, transform }) => ({
+    match: { host: match.host },
+    transform: { headers: { ...transform.headers } },
+  }));
 }
 
 /**
