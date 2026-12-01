@@ -90,11 +90,12 @@ jobs:
       - id: version
         name: Version
         run: |
-          pnpm changeset version --snapshot next
-          if [ -z "$(git status --porcelain -- '*package.json')" ]; then
+          # changeset version fails when there are none, as after a release.
+          if ! find .changeset -name '*.md' ! -name README.md | grep -q .; then
             echo "No unreleased changesets; nothing to prerelease."
             exit 0
           fi
+          bash .github/scripts/version-packages.sh --snapshot next
           echo "changed=true" >> "$GITHUB_OUTPUT"
 
       - name: Build

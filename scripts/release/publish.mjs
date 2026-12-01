@@ -8,12 +8,14 @@
  *   node scripts/release/publish.mjs next     # prereleases, after `changeset version --snapshot next`
  *
  * A package takes part by defining a `release` script in its package.json,
- * which publishes that package's version to its registry on RELEASE_CHANNEL
+ * which publishes the version in its manifest to its registry on RELEASE_CHANNEL
  * (latest or next), does nothing if the version is already there, and writes
  * the git tag for a version it published to RELEASE_TAG_FILE. The scripts for
- * each registry are next to this one: npm.sh, pypi.sh. Adding a language means
- * a package.json for it (private, if it is not an npm package) and a script
- * for its registry; nothing here changes.
+ * each registry are next to this one: npm.sh, pypi.sh. A package whose own
+ * manifest also carries the version defines `version:sync` to copy it there
+ * from package.json; .github/scripts/version-packages.sh runs it after every
+ * versioning. Adding a language means a package.json for it (private, if it is
+ * not an npm package) and a script for its registry; nothing here changes.
  *
  * With RELEASE_DRY_RUN set, the registry scripts say what they would publish
  * instead of publishing.
