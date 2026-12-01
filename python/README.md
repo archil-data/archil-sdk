@@ -739,7 +739,7 @@ fork.delete()                  # immediate: the fork disappears and its tokens s
 repo.delete(cascade=True)      # a repo with live forks needs cascade, which deletes them too
 ```
 
-Deleting a fork is immediate for users; its storage is reclaimed when the family's root disk is deleted, since Archil can't delete a single branch yet. Deleting a repo that still has live forks raises `ArchilGitError` with status 409 and code `has_forks`, and `e.forks` lists them (`[{"id", "name"}]`). Pass `cascade=True` to delete the forks first, then the disk. With archil-git v0.1.2 the read API (`refs`, `tree`, `blob`, `log`, `compare`) answers 400 on a fork; clone or fetch the fork with a token instead.
+Deleting a fork is immediate for users; its storage is reclaimed when the family's root disk is deleted, since Archil can't delete a single branch yet. Deleting a repo that still has live forks raises `ArchilGitError` with status 409 and code `has_forks`, and `e.forks` lists them (`[{"id", "name"}]`). Pass `cascade=True` to delete the forks first, then the disk.
 
 ## Agent tools
 

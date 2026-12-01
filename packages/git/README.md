@@ -177,8 +177,6 @@ await repo.delete({ cascade: true }); // a repo with live forks needs cascade, w
 
 Deleting a fork is immediate for users; its storage is reclaimed when the family's root disk is deleted, since Archil can't delete a single branch yet. Deleting a repo that still has live forks throws `ArchilGitError` with status 409 and code `has_forks`, and `err.forks` lists them (`{ id, name }[]`). Pass `{ cascade: true }` to delete the forks first, then the disk.
 
-With archil-git v0.1.2 the read API (`refs`, `tree`, `blob`, `log`, `compare`) answers 400 on a fork; clone or fetch the fork with a token instead.
-
 ## Edge runtimes
 
 `disk` runs in edge runtimes (Workers, Vercel Edge) when you give `archil.git` its endpoint. It then makes no control-plane or sandbox calls, only HTTPS requests to your install:
