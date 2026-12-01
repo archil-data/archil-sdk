@@ -176,3 +176,23 @@ test("a failed write leaves the original file and no temporary file behind", asy
   assert.equal(readFileSync(join(root, "keep.txt"), "utf8"), "original");
   assert.deepEqual(readdirSync(root), ["keep.txt"]);
 });
+
+test("file operations work before the session's working directory exists, and can create it", async () => {
+  const scoped = new ArchilSandboxSession(sandbox, { workingDirectory: `${root}/new-project` });
+
+  assert.equal(await scoped.stat({ path: "." }), null);
+  await scoped.writeTextFile({ path: "README.md", content: "hi" });
+
+  assert.equal(readFileSync(join(root, "new-project/README.md"), "utf8"), "hi");
+});
+
+test("writes go through symlinks and keep the file's mode", async () => {
+  writeFileSync(join(root, "target.sh"), "old", { mode: 0o755 });
+  symlinkSync("target.sh", join(root, "link.sh"));
+
+  await session.writeTextFile({ path: "link.sh", content: "new" });
+
+  assert.equal(lstatSync(join(root, "link.sh")).isSymbolicLink(), true);
+  assert.equal(readFileSync(join(root, "target.sh"), "utf8"), "new");
+  assert.equal(lstatSync(join(root, "target.sh")).mode & 0o777, 0o755);
+});

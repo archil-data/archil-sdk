@@ -114,7 +114,8 @@ fi
 tmp=$${TEMP_ENV}
 mkdir -p -- "$(dirname -- "$p")"
 cat > "$tmp"
-mv -f -- "$tmp" "$p"
+cat -- "$tmp" > "$p"
+rm -f -- "$tmp"
 `;
 
 /**
@@ -387,17 +388,22 @@ export class ArchilSandboxSession implements SandboxSession {
   private async runPathScript(script: string, path: string, abortSignal: AbortSignal | undefined) {
     abortSignal?.throwIfAborted();
     const absolute = await this.resolvePath(path);
-    const result = await this.run({ command: script, env: { [PATH_ENV]: absolute }, abortSignal });
+    // Paths are absolute, so start in / where a missing session directory
+    // cannot keep the script from running.
+    const result = await this.run({ command: script, workingDirectory: "/", env: { [PATH_ENV]: absolute }, abortSignal });
     return { ...result, absolute };
   }
 
   private async writeStream(path: string, content: ReadableStream<Uint8Array>, abortSignal: AbortSignal | undefined) {
     const absolute = await this.resolvePath(path);
-    // Written beside the target and renamed over it, so a failed write leaves
-    // the original intact. The session names the temporary file so it can
+    // The input lands in a temporary file first and is copied onto the target
+    // only once complete, so a failed or aborted stream leaves the original.
+    // Copying rather than renaming writes through symlinks and keeps the
+    // file's mode and owner. The session names the temporary file so it can
     // remove it after a kill, which the script cannot trap.
     const temp = `${absolute.slice(0, absolute.lastIndexOf("/") + 1)}.archil-ai-sdk-write-${crypto.randomUUID()}`;
     const process = await this.start(WRITE_FILE_SCRIPT, {
+      workingDirectory: "/",
       env: { [PATH_ENV]: absolute, [TEMP_ENV]: temp },
       keepStdinOpen: true,
       collectOutput: true,
