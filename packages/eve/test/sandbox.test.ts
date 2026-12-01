@@ -95,6 +95,21 @@ test("start resumes a session's paused sandbox instead of creating another", asy
   assert.equal(archil.byId(state.sandboxId)!.status, "running");
 });
 
+test("start replaces a session's failed sandbox with a fresh one", async () => {
+  const archil = fakeArchil();
+  const provider = archilSandboxImplementation({ client: archil.client });
+  const { state } = await provider.start(SESSION, undefined, { templateName: null });
+  archil.byId(state.sandboxId)!.status = "failed";
+
+  const again = await provider.start(SESSION, undefined, { templateName: null });
+
+  assert.notEqual(again.state.sandboxId, state.sandboxId);
+  assert.equal(again.state.sandboxName, state.sandboxName);
+  assert.equal(archil.byId(state.sandboxId), undefined);
+  assert.equal(archil.byId(again.state.sandboxId)!.status, "running");
+  assert.equal(archil.sandboxes.size, 1);
+});
+
 test("start without a template creates a sandbox from the settings", async () => {
   const archil = fakeArchil();
   const provider = archilSandboxImplementation({ client: archil.client, namespace: "app", vcpuCount: 2 });
@@ -325,7 +340,10 @@ function fakeArchil() {
       async stop() { live().status = "stopped"; return sandbox; },
       async delete() {
         const current = live();
-        if (current.status !== "stopped") throw Object.assign(new Error("stop first"), { status: 409 });
+        // Archil deletes a sandbox once it's stopped, or after it has exited or failed.
+        if (!["stopped", "exited", "failed"].includes(current.status)) {
+          throw Object.assign(new Error("stop first"), { status: 409 });
+        }
         sandboxes.delete(current.id);
       },
       async fork({ name }: { name?: string } = {}) {

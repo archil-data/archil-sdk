@@ -31,6 +31,8 @@ const STATE_PROTOCOL_VERSION = 2;
 const POLL_MS = 2_000;
 const TEMPLATE_WAIT_MS = 30 * 60_000;
 const TRANSITION_WAIT_MS = 5 * 60_000;
+// A sandbox in one of these states can't run again; its session starts over.
+const GONE_STATUSES: ReadonlySet<string> = new Set(["failed", "deleting", "deleted"]);
 
 export interface ArchilSandboxOptions extends Omit<CreateSandboxRequest, "name"> {
   /** Archil client. Created from `ARCHIL_API_KEY` and `ARCHIL_REGION` when omitted. */
@@ -98,6 +100,10 @@ export function archilSandboxImplementation(options: ArchilSandboxOptions) {
     ): Promise<{ connection: SandboxConnection; state: ArchilSandboxState }> {
       const name = sessionName(ctx.session.id);
       let sandbox = await findByName(archil, name);
+      if (sandbox !== undefined && GONE_STATUSES.has(sandbox.status)) {
+        await clearGoneSandbox(archil, sandbox, name);
+        sandbox = undefined;
+      }
       if (sandbox === undefined) {
         try {
           sandbox = await createSessionSandbox(archil, settings, name, artifact.templateName);
@@ -127,7 +133,7 @@ export function archilSandboxImplementation(options: ArchilSandboxOptions) {
         if (statusOf(error) === 404) throw new SandboxSessionGoneError(`Archil sandbox ${state.sandboxId} no longer exists.`);
         throw error;
       }
-      if (sandbox.status === "deleting" || sandbox.status === "deleted" || sandbox.status === "failed") {
+      if (GONE_STATUSES.has(sandbox.status)) {
         throw new SandboxSessionGoneError(`Archil sandbox ${state.sandboxId} is ${sandbox.status}.`);
       }
       await ensureRunning(sandbox);
@@ -260,6 +266,22 @@ async function ensureRunning(sandbox: Sandbox): Promise<void> {
       default:
         throw new Error(`Archil sandbox ${sandbox.id} is ${sandbox.status}${sandbox.exitReason ? `: ${sandbox.exitReason}` : ""}.`);
     }
+  }
+}
+
+/**
+ * Free a session's name held by a sandbox that can't run again: delete a
+ * failed one, then wait until no sandbox has the name, so the session can
+ * create a fresh one.
+ */
+async function clearGoneSandbox(archil: Archil, sandbox: Sandbox, name: string): Promise<void> {
+  if (sandbox.status === "failed") await deleteSandbox(sandbox);
+  const deadline = Date.now() + TRANSITION_WAIT_MS;
+  for (;;) {
+    const current = await findByName(archil, name);
+    if (current === undefined || current.status === "deleted") return;
+    if (current.status === "failed") await deleteSandbox(current);
+    await waitOrTimeout(deadline, `Timed out waiting for Archil sandbox "${name}" to be deleted.`);
   }
 }
 
