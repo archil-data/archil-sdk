@@ -1,48 +1,44 @@
 # @archildata/sqlite
 
-Run SQLite statements against an Archil disk through serverless execution.
+Serverless SQLite databases on [Archil](https://archil.com) disks. Each query runs where
+the database file lives, through Archil's serverless execution.
+
+Full documentation is at [docs.archil.com](https://docs.archil.com/integrations/sqlite).
+
+## Install
+
+```sh
+npm install disk @archildata/sqlite
+```
+
+Queries run through `disk`'s default client, so set `ARCHIL_API_KEY` and `ARCHIL_REGION`,
+or call `configure` from `disk` first.
+
+## Usage
 
 ```ts
+import * as archil from "disk";
 import { createDatabase, getDatabase } from "@archildata/sqlite";
 
+const disk = await archil.getDisk(process.env.ARCHIL_DISK_ID!);
 const db = await createDatabase(disk, "apps/app-1/main.sqlite");
 
-const userName = "archil";
+await db.write`CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY, name TEXT)`.run();
 
+const name = "archil";
 const user = await db.write<{ id: number; name: string }>`
-  INSERT INTO users(name) VALUES (${userName})
-  RETURNING id, name
+  INSERT INTO users(name) VALUES (${name}) RETURNING id, name
 `.get();
+const users = await db.read`SELECT * FROM users`.all();
 
-const users = await db.read`SELECT * FROM users WHERE name = ${userName}`.all();
-
-const update = await db.write`
-  UPDATE users SET last_seen_at = ${new Date().toISOString()} WHERE name = ${userName}
-`.run();
-
-await db.transaction([
-  db.write`INSERT INTO audit_log(user_name, action) VALUES (${userName}, ${"login"})`.run(),
-  db.read`SELECT * FROM users WHERE name = ${userName}`.get(),
-]);
-
+// Open a database that already exists
 const existing = await getDatabase(disk, "apps/app-1/main.sqlite");
 ```
 
-Each database is addressed by its file path on the Archil disk. `createDatabase`
-creates the parent directory and initializes the file with a queued writable
-root mount. `getDatabase` assumes that the
-database file already exists; missing databases surface as query-time errors.
+A database is a file path on the disk. `createDatabase` creates the file and its parent
+directories, and `getDatabase` opens a file that already exists.
 
-`read` and `write` create query objects. Use `get()` for one row, `all()` for all
-rows, and `run()` for SQLite's write result (`changes` and `lastInsertRowid`).
-The `read` or `write` tag controls the remote mount mode, so use `write` for
-mutating statements, including statements with `RETURNING`.
-
-`transaction([...])` runs query executions from `get()`, `all()`, and `run()` in
-a single remote SQLite transaction. If every execution came from `read`, the
-database is opened read-only; otherwise it is opened read-write.
-
-The package always uses `disk`'s top-level multi-disk `exec({ disks, command })`
-for remote execution, mounting the whole disk at `/mnt/archil/disk`. Writable
-query executions request a short mount queue; nested database paths checkout the
-database's parent directory so SQLite can safely create journal/WAL sidecars.
+Use `read` for queries and `write` for statements that change data, including ones with
+`RETURNING`. Each query ends with `get()` for one row, `all()` for every row, or `run()` for
+the write result (`changes` and `lastInsertRowid`). `db.transaction([...])` runs several
+queries in one transaction.

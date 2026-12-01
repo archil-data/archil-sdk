@@ -4,12 +4,13 @@ The `archil` command-line tool for [Archil](https://archil.com) disks and sandbo
 alias for [`disk`](https://www.npmjs.com/package/disk), the TypeScript SDK.
 
 ```bash
-npx archil sandbox create my-desk --desktop
-npx archil sandbox desktop my-desk
+npx archil login
+npx archil sandbox create dev
+npx archil sandbox ssh dev
 npx archil disk list
 ```
 
-See the [`disk` README](https://www.npmjs.com/package/disk#cli) for the full CLI. As a
-library, `archil` re-exports everything from `disk`: `import { Archil } from "archil"`
-behaves exactly like `import { Archil } from "disk"`. New projects should depend on `disk`
-directly. See [docs.archil.com](https://docs.archil.com) for documentation.
+See the [CLI reference](https://docs.archil.com/reference/archil-npm-cli) for every
+command. As a library, `archil` re-exports `disk`: `import { Archil } from "archil"` is the
+same as `import { Archil } from "disk"`. Depend on `disk` in new projects; its
+[documentation](https://docs.archil.com/sdks/typescript) covers both.
