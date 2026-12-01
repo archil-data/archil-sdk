@@ -57,6 +57,12 @@ importers:
 
   packages/archil:
     dependencies:
+      '@archildata/core':
+        specifier: workspace:*
+        version: link:../core
+      '@archildata/git':
+        specifier: workspace:*
+        version: link:../git
       disk:
         specifier: workspace:*
         version: link:../disk
@@ -73,6 +79,21 @@ importers:
       vitest:
         specifier: 'catalog:'
         version: 4.1.9(@types/node@26.1.0)(vite@8.1.3(@types/node@26.1.0)(esbuild@0.28.1)(tsx@4.23.0)(yaml@2.9.0))
+
+  packages/core:
+    devDependencies:
+      '@types/node':
+        specifier: ^20.19.33
+        version: 20.19.43
+      tsdown:
+        specifier: 'catalog:'
+        version: 0.22.3(tsx@4.23.0)(typescript@6.0.3)
+      typescript:
+        specifier: 'catalog:'
+        version: 6.0.3
+      vitest:
+        specifier: 'catalog:'
+        version: 4.1.9(@types/node@20.19.43)(vite@8.1.3(@types/node@20.19.43)(esbuild@0.28.1)(tsx@4.23.0)(yaml@2.9.0))
 
   packages/disk:
     dependencies:
@@ -151,6 +172,28 @@ importers:
       typescript:
         specifier: 'catalog:'
         version: 6.0.3
+
+  packages/git:
+    dependencies:
+      '@archildata/core':
+        specifier: workspace:*
+        version: link:../core
+    devDependencies:
+      '@types/node':
+        specifier: ^20.19.33
+        version: 20.19.43
+      disk:
+        specifier: workspace:*
+        version: link:../disk
+      tsdown:
+        specifier: 'catalog:'
+        version: 0.22.3(tsx@4.23.0)(typescript@6.0.3)
+      typescript:
+        specifier: 'catalog:'
+        version: 6.0.3
+      vitest:
+        specifier: 'catalog:'
+        version: 4.1.9(@types/node@20.19.43)(vite@8.1.3(@types/node@20.19.43)(esbuild@0.28.1)(tsx@4.23.0)(yaml@2.9.0))
 
   packages/just-bash:
     dependencies:

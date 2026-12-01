@@ -1,0 +1,328 @@
+import assert from "node:assert/strict";
+import { afterEach, test, vi } from "vitest";
+import { ArchilError } from "@archildata/core";
+import {
+  ArchilGit,
+  ArchilGitError,
+  Repo,
+  authenticatedRemoteUrl,
+  credentialHelper,
+  gitEnv,
+  repoMount,
+} from "../src/index.js";
+import { CONTROL, FakeArchil } from "./fake-archil.js";
+
+const ENDPOINT = "https://git.example.test";
+const KEY = "key-test";
+
+afterEach(() => vi.unstubAllEnvs());
+
+interface Recorded {
+  method: string;
+  url: URL;
+  headers: Headers;
+  body: unknown;
+}
+
+function mockFetch(respond: (req: Recorded) => Response | Promise<Response>) {
+  const calls: Recorded[] = [];
+  const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
+    const req: Recorded = {
+      method: init?.method ?? "GET",
+      url: new URL(String(input)),
+      headers: new Headers(init?.headers),
+      body: typeof init?.body === "string" ? JSON.parse(init.body) : undefined,
+    };
+    calls.push(req);
+    return respond(req);
+  });
+  return { calls, fetch: fetchImpl as typeof fetch };
+}
+
+const rawRepo = (id = "repo_1", name = "demo") => ({
+  id,
+  name,
+  remote_url: `${ENDPOINT}/org_test/${name}.git`,
+  default_branch: "main",
+  disk_id: "dsk-0000000000000001",
+  created_at: "2026-11-30T12:00:00Z",
+});
+
+function client(respond: (req: Recorded) => Response | Promise<Response>) {
+  const m = mockFetch(respond);
+  return { ...m, git: new ArchilGit({ apiKey: KEY, endpoint: `${ENDPOINT}/`, fetch: m.fetch }) };
+}
+
+const rawCommit = {
+  oid: "c2",
+  parents: null,
+  author: { name: "A", email: "a@example.test", date: "2026-11-30T12:00:00Z" },
+  committer: { name: "A", email: "a@example.test", date: "2026-11-30T12:00:00Z" },
+  subject: "init",
+  body: "",
+};
+
+test("repos.create posts snake_case and returns a Repo handle", async () => {
+  const { git, calls } = client(() => Response.json(rawRepo(), { status: 201 }));
+  const repo = await git.repos.create({ name: "demo", defaultBranch: "trunk" });
+  assert.equal(calls[0]!.method, "POST");
+  assert.equal(calls[0]!.url.toString(), `${ENDPOINT}/v1/repos`);
+  assert.equal(calls[0]!.headers.get("authorization"), `Bearer ${KEY}`);
+  assert.equal(calls[0]!.headers.get("content-type"), "application/json");
+  assert.deepEqual(calls[0]!.body, { name: "demo", default_branch: "trunk" });
+  assert.ok(repo instanceof Repo);
+  assert.deepEqual(repo.toJSON(), {
+    id: "repo_1",
+    name: "demo",
+    remoteUrl: `${ENDPOINT}/org_test/demo.git`,
+    defaultBranch: "main",
+    diskId: "dsk-0000000000000001",
+    createdAt: new Date("2026-11-30T12:00:00Z"),
+  });
+});
+
+test("repos.listPage and repos.list follow cursors", async () => {
+  const { git, calls } = client((req) => {
+    const cursor = req.url.searchParams.get("cursor");
+    if (!cursor) return Response.json({ repos: [rawRepo("r1", "a"), rawRepo("r2", "b")], next_cursor: "r2" });
+    return Response.json({ repos: [rawRepo("r3", "c")] });
+  });
+  const page = await git.repos.listPage({ limit: 2 });
+  assert.deepEqual(page.repos.map((r) => r.id), ["r1", "r2"]);
+  assert.equal(page.nextCursor, "r2");
+  assert.equal(calls[0]!.url.search, "?limit=2");
+
+  const ids: string[] = [];
+  for await (const repo of git.repos.list({ limit: 2 })) ids.push(repo.id);
+  assert.deepEqual(ids, ["r1", "r2", "r3"]);
+  assert.equal(calls[2]!.url.search, "?limit=2&cursor=r2");
+});
+
+test("repos.list tolerates a null list", async () => {
+  const { git } = client(() => Response.json({ repos: null }));
+  const page = await git.repos.listPage();
+  assert.deepEqual(page, { repos: [], nextCursor: null });
+});
+
+test("repos.get and delete, from the client and the handle", async () => {
+  const { git, calls } = client((req) => (req.method === "DELETE" ? new Response(null, { status: 204 }) : Response.json(rawRepo("a/b"))));
+  const repo = await git.repos.get("a/b");
+  assert.equal(calls[0]!.url.pathname, "/v1/repos/a%2Fb");
+  await repo.delete();
+  await git.repos.delete("repo_2");
+  assert.deepEqual(calls.slice(1).map((c) => `${c.method} ${c.url.pathname}`), ["DELETE /v1/repos/a%2Fb", "DELETE /v1/repos/repo_2"]);
+});
+
+test("read API: refs, tree, blob, blobStream, log and compare", async () => {
+  const { git, calls } = client((req) => {
+    const p = req.url.pathname;
+    if (p === "/v1/repos/repo_1") return Response.json(rawRepo());
+    if (p.endsWith("/refs")) return Response.json({ refs: [{ name: "refs/tags/v1", target: "t1", peeled: "c1" }], head: "refs/heads/main" });
+    if (p.includes("/tree/")) {
+      return Response.json({
+        ref: "feature/x",
+        commit: "c1",
+        path: "src",
+        entries: [
+          { name: "a.ts", path: "src/a.ts", type: "blob", mode: "100644", oid: "b1", size: 3 },
+          { name: "lib", path: "src/lib", type: "tree", mode: "040000", oid: "t2" },
+        ],
+      });
+    }
+    if (p.includes("/blob/")) return new Response("hello");
+    if (p.endsWith("/log")) return Response.json({ commits: [rawCommit], next_cursor: "c1" });
+    if (p.endsWith("/compare")) {
+      return Response.json({
+        base: "main",
+        head: "feature/x",
+        merge_base: null,
+        ahead: 1,
+        behind: 0,
+        commits: [rawCommit],
+        files: [{ path: "b.ts", old_path: "a.ts", status: "renamed", additions: 1, deletions: 0, binary: false }],
+        patch: "diff --git",
+        patch_truncated: true,
+      });
+    }
+    return new Response("unexpected", { status: 500 });
+  });
+  const repo = await git.repos.get("repo_1");
+
+  assert.deepEqual(await repo.refs(), { refs: [{ name: "refs/tags/v1", target: "t1", peeled: "c1" }], head: "refs/heads/main" });
+
+  const tree = await repo.tree("feature/x", "/src/");
+  assert.equal(calls.at(-1)!.url.pathname, "/v1/repos/repo_1/tree/feature%2Fx/src");
+  assert.equal(tree.entries[1]!.size, null);
+  assert.equal(tree.entries[0]!.size, 3);
+
+  const blob = await repo.blob("main", "docs/read me.md", { lfs: "resolve" });
+  assert.equal(new TextDecoder().decode(blob), "hello");
+  assert.equal(calls.at(-1)!.url.pathname, "/v1/repos/repo_1/blob/main/docs/read%20me.md");
+  assert.equal(calls.at(-1)!.url.search, "?lfs=resolve");
+
+  const stream = await git.repos.blobStream("repo_1", "main", "README.md");
+  assert.equal(await new Response(stream).text(), "hello");
+  assert.equal(calls.at(-1)!.url.search, "");
+
+  const log = await repo.log({ ref: "main", path: "src", limit: 1 });
+  assert.equal(calls.at(-1)!.url.search, "?ref=main&path=src&limit=1");
+  assert.deepEqual(log.commits[0]!.parents, []);
+  assert.equal(log.nextCursor, "c1");
+
+  const cmp = await repo.compare("main", "feature/x", { patch: true });
+  assert.equal(calls.at(-1)!.url.search, "?base=main&head=feature%2Fx&patch=true");
+  assert.equal(cmp.mergeBase, null);
+  assert.equal(cmp.patchTruncated, true);
+  assert.deepEqual(cmp.files[0], { path: "b.ts", oldPath: "a.ts", status: "renamed", additions: 1, deletions: 0, binary: false });
+});
+
+test("tokens.mint accepts repos or IDs and parses the expiry", async () => {
+  const { git, calls } = client(() => Response.json({ token: "eyJ.tok", expires_at: "2026-12-01T01:00:00Z" }));
+  const repo = new Repo(rawRepo(), git.repos);
+  const minted = await git.tokens.mint({ repos: [repo, "repo_2"], scope: "write", ttlSeconds: 3600 });
+  assert.deepEqual(calls[0]!.body, { repos: ["repo_1", "repo_2"], scope: "write", ttl_seconds: 3600 });
+  assert.deepEqual(minted, { token: "eyJ.tok", expiresAt: new Date("2026-12-01T01:00:00Z") });
+});
+
+test("tokens.credentials returns git-ready credentials for one repo", async () => {
+  const { git, calls } = client(() => Response.json({ token: "eyJ.tok", expires_at: "2026-12-01T01:00:00Z" }));
+  const repo = new Repo(rawRepo(), git.repos);
+  const creds = await git.tokens.credentials(repo, { scope: "read", ttlSeconds: 600 });
+  assert.deepEqual(calls[0]!.body, { repos: ["repo_1"], scope: "read", ttl_seconds: 600 });
+  assert.equal(creds.authenticatedRemoteUrl, `https://t:eyJ.tok@git.example.test/org_test/demo.git`);
+  assert.equal(creds.env.GIT_CONFIG_KEY_0, "http.https://git.example.test/.extraHeader");
+});
+
+test("webhook.set and setShardCount", async () => {
+  const { git, calls } = client((req) =>
+    req.url.pathname === "/v1/webhook" ? Response.json({ secret: "whsec_abc" }) : Response.json({ count: 8 }),
+  );
+  assert.deepEqual(await git.webhook.set({ url: "https://example.test/hook" }), { secret: "whsec_abc" });
+  assert.deepEqual(calls[0]!.body, { url: "https://example.test/hook" });
+  assert.equal(calls[0]!.method, "PUT");
+  assert.deepEqual(await git.setShardCount(8), { count: 8 });
+  assert.deepEqual(calls[1]!.body, { count: 8 });
+});
+
+test("errors carry status, code and request ID across body shapes", async () => {
+  const shapes: [Response, string, string][] = [
+    [Response.json({ error: "repo not found" }, { status: 404, headers: { "x-request-id": "req-1" } }), "not_found", "repo not found"],
+    [Response.json({ error: { code: "name_taken", message: "exists" } }, { status: 409 }), "name_taken", "exists"],
+    [Response.json({ message: "slow down", code: "rate_limited" }, { status: 429 }), "rate_limited", "slow down"],
+    [new Response("bad gateway", { status: 502 }), "server_error", "bad gateway"],
+  ];
+  for (const [res, code, message] of shapes) {
+    const { git } = client(() => res);
+    const err = await git.repos.get("x").catch((e: unknown) => e);
+    assert.ok(err instanceof ArchilGitError);
+    assert.ok(err instanceof ArchilError);
+    assert.equal(err.status, res.status);
+    assert.equal(err.code, code);
+    assert.match(err.message, new RegExp(message));
+  }
+  const { git } = client(() => Response.json({ error: "x" }, { status: 404, headers: { "x-request-id": "req-1" } }));
+  assert.equal(((await git.repos.get("x").catch((e) => e)) as ArchilGitError).requestId, "req-1");
+});
+
+test("network failures become network_error", async () => {
+  const { git } = client(() => {
+    throw new TypeError("fetch failed");
+  });
+  const err = (await git.repos.get("x").catch((e) => e)) as ArchilGitError;
+  assert.equal(err.status, 0);
+  assert.equal(err.code, "network_error");
+});
+
+test("ARCHIL_API_KEY and ARCHIL_GIT_URL are the fallbacks", async () => {
+  vi.stubEnv("ARCHIL_API_KEY", "key-env");
+  vi.stubEnv("ARCHIL_GIT_URL", ENDPOINT);
+  const { fetch, calls } = mockFetch(() => Response.json({ repos: [] }));
+  await new ArchilGit({ fetch }).repos.listPage();
+  assert.equal(calls[0]!.url.origin, ENDPOINT);
+  assert.equal(calls[0]!.headers.get("authorization"), "Bearer key-env");
+});
+
+test("discovery finds the oldest live front, exposes its port once, and caches the URL", async () => {
+  const fake = new FakeArchil();
+  fake.addSandbox({ status: "failed" });
+  const front = fake.addSandbox({ status: "paused" });
+  fake.addSandbox({ status: "running" });
+  fake.addSandbox({ status: "running", labels: { app: "archil-git", role: "dispatcher" } });
+  const gateway: string[] = [];
+  const fetchImpl: typeof fetch = async (input, init) => {
+    const url = new URL(String(input));
+    if (url.pathname.startsWith("/v1/")) {
+      gateway.push(url.origin);
+      return Response.json({ repos: [] });
+    }
+    return fake.fetch(input, init);
+  };
+  const git = new ArchilGit({ apiKey: KEY, region: "aws-us-west-2", controlPlaneUrl: CONTROL, fetch: fetchImpl });
+
+  await Promise.all([git.repos.listPage(), git.repos.listPage()]);
+  await git.repos.listPage();
+
+  const expected = `https://${fake.hostname(front.sandbox_id)}`;
+  assert.equal(await git.endpoint(), expected);
+  assert.deepEqual(gateway, [expected, expected, expected]);
+  const list = fake.callsTo("GET", "/api/sandboxes");
+  assert.equal(list.length, 1);
+  assert.deepEqual(list[0]!.query.getAll("label"), ["app=archil-git", "role=front"]);
+  assert.equal(fake.callsTo("PUT", `/api/sandboxes/${front.sandbox_id}/ports/8080`).length, 1);
+
+  await git.endpoint({ refresh: true });
+  assert.equal(fake.callsTo("GET", "/api/sandboxes").length, 2);
+});
+
+test("discovery without a front says to enable, and retries next time", async () => {
+  const fake = new FakeArchil();
+  const git = new ArchilGit({ apiKey: KEY, region: "aws-us-west-2", controlPlaneUrl: CONTROL, fetch: fake.fetch });
+  const err = (await git.repos.listPage().catch((e) => e)) as ArchilGitError;
+  assert.equal(err.code, "not_enabled");
+  assert.match(err.message, /enable\(\)/);
+  const front = fake.addSandbox({ status: "running" });
+  assert.equal(await git.endpoint(), `https://${fake.hostname(front.sandbox_id)}`);
+});
+
+test("discovery needs a region or an endpoint", async () => {
+  vi.stubEnv("ARCHIL_REGION", "");
+  vi.stubEnv("ARCHIL_GIT_URL", "");
+  const git = new ArchilGit({ apiKey: KEY, fetch: mockFetch(() => new Response()).fetch });
+  await assert.rejects(git.endpoint(), /pass endpoint .* or pass region/);
+});
+
+test("discovery uses the region's control plane", async () => {
+  const { fetch, calls } = mockFetch(() => Response.json({ success: true, data: { sandboxes: [] } }));
+  const git = new ArchilGit({ apiKey: KEY, region: "aws-eu-west-1", fetch });
+  await git.endpoint().catch(() => undefined);
+  assert.equal(calls[0]!.url.origin, "https://control.green.eu-west-1.aws.prod.archil.com");
+});
+
+test("gitEnv scopes the token header to the remote's origin", () => {
+  const env = gitEnv("eyJ.tok", "https://git.example.test/org/demo.git");
+  assert.deepEqual(env, {
+    GIT_CONFIG_COUNT: "1",
+    GIT_CONFIG_KEY_0: "http.https://git.example.test/.extraHeader",
+    GIT_CONFIG_VALUE_0: `Authorization: Basic ${Buffer.from("t:eyJ.tok").toString("base64")}`,
+  });
+  assert.throws(() => gitEnv("key-abc", "https://git.example.test/x.git"), /not an API key/);
+});
+
+test("authenticatedRemoteUrl and credentialHelper", () => {
+  assert.equal(authenticatedRemoteUrl("https://git.example.test/o/d.git", "eyJ.tok"), "https://t:eyJ.tok@git.example.test/o/d.git");
+  assert.throws(() => authenticatedRemoteUrl("https://git.example.test/o/d.git", "key-abc"), /not an API key/);
+  assert.deepEqual(credentialHelper("https://git.example.test/o/d.git"), {
+    "credential.https://git.example.test.helper":
+      '!f() { test "$1" = get && echo username=t && echo "password=$ARCHIL_GIT_TOKEN"; }; f',
+  });
+  assert.throws(() => credentialHelper("https://git.example.test/o/d.git", { tokenEnv: "A;rm" }), /invalid variable/);
+});
+
+test("repoMount mounts the repo's disk read-only", () => {
+  assert.deepEqual(repoMount({ diskId: "dsk-0000000000000001" }, { path: "/repo" }), {
+    disk: "dsk-0000000000000001",
+    readOnly: true,
+    path: "/repo",
+  });
+  assert.throws(() => repoMount({ diskId: "" }), /no diskId/);
+});

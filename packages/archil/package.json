@@ -1,7 +1,7 @@
 {
   "name": "archil",
   "version": "0.1.1",
-  "description": "The archil CLI (archil disk, archil sandbox) and an alias for disk, the Archil client for disks and sandboxes",
+  "description": "The archil CLI (archil disk, archil sandbox) and the Archil client: disk's Archil plus app namespaces such as archil.git",
   "keywords": [
     "archil",
     "disk",
@@ -37,6 +37,8 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@archildata/core": "workspace:*",
+    "@archildata/git": "workspace:*",
     "disk": "workspace:*"
   },
   "devDependencies": {
