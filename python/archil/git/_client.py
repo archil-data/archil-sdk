@@ -177,14 +177,14 @@ async def verify_front(sandbox_id: str, api_key: str, run: ProcessExec) -> None:
     wrong answer fails at once; a proof that can't run yet is retried for a while. Only the challenge is
     sent to the sandbox, never the key."""
 
-    def untrusted(why: str) -> ArchilGitError:
+    def untrusted(why: str, advice: str) -> ArchilGitError:
         return ArchilGitError(
-            f"sandbox {sandbox_id} is labelled as the archil-git front but {why}, so it was sent nothing. "
-            "If you know your install's endpoint, pass it as endpoint (or set ARCHIL_GIT_URL). If you don't "
-            "recognize the sandbox, delete it and enable archil-git again.",
+            f"sandbox {sandbox_id} is labelled as the archil-git front but {why}, so it was sent nothing. {advice}",
             403,
             "untrusted_front",
         )
+
+    use_endpoint = "If you know your install's endpoint, pass it as endpoint (or set ARCHIL_GIT_URL)."
 
     deadline = time.monotonic() + _VERIFY_TIMEOUT_SECONDS
     last = "no answer"
@@ -199,10 +199,16 @@ async def verify_front(sandbox_id: str, api_key: str, run: ProcessExec) -> None:
                 answer = (output.split() or [""])[0]
                 if hmac.compare_digest(answer.encode(), front_proof(sandbox_id, challenge, api_key).encode()):
                     return
-                raise untrusted("was not installed with this API key")
+                raise untrusted(
+                    "was not installed with this API key",
+                    f"{use_endpoint} If you don't recognize the sandbox, delete it and enable archil-git again.",
+                )
             last = f"exit {code}"
         if time.monotonic() > deadline:
-            raise untrusted(f"could not prove it was installed with this API key (last: {last})")
+            raise untrusted(
+                f"could not prove it was installed with this API key (last: {last})",
+                f"It may still be being installed: retry in a minute. {use_endpoint}",
+            )
         await asyncio.sleep(_POLL_SECONDS)
 
 

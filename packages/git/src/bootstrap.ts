@@ -130,7 +130,8 @@ export async function bootstrap(options: BootstrapOptions = {}): Promise<Install
   const endpoint = await exposePort(ctx.cp, front.id, FRONT_PORT);
   const install: Install = { accountId, endpoint, frontSandboxId: front.id, stateDiskId, version, changed: false };
 
-  if (!front.created) {
+  // A front vouched for with trustFront holds another key, so it is reinstalled even on this version.
+  if (!front.created && !front.named) {
     const running = await frontVersion(ctx, endpoint, Math.min(ctx.healthTimeoutMs, SKIP_CHECK_MS), () => true);
     if (running === version) {
       ctx.progress(`archil-git ${version} is already running in ${front.id}`);
@@ -197,9 +198,10 @@ async function diskAccount(ctx: Context, diskId: string): Promise<string> {
   return data.organization;
 }
 
-async function trust(ctx: Context, id: string): Promise<void> {
+/** Returns true when the caller vouched for the front by ID instead of it proving itself. */
+async function trust(ctx: Context, id: string): Promise<boolean> {
   await ensureRunning(ctx.cp, id, ctx.pollMs);
-  if (ctx.options.trustFront === id) return;
+  if (ctx.options.trustFront === id) return true;
   ctx.progress(`Verifying the existing front ${id}`);
   await verifyFront(id, {
     apiKey: ctx.apiKey,
@@ -208,6 +210,7 @@ async function trust(ctx: Context, id: string): Promise<void> {
     pollMs: ctx.pollMs,
     advice: `If you don't recognize it, delete it and call enable() again. If it is your front, installed with a key you have since rotated, pass trustFront: "${id}".`,
   });
+  return false;
 }
 
 /**
@@ -215,11 +218,11 @@ async function trust(ctx: Context, id: string): Promise<void> {
  * the proof. Two concurrent runs may both create one: each lists again once its own runs, and the one
  * that isn't the oldest deletes its own and adopts the oldest, once that proves itself.
  */
-async function ensureFront(ctx: Context): Promise<{ id: string; created: boolean }> {
+async function ensureFront(ctx: Context): Promise<{ id: string; created: boolean; named: boolean }> {
   const [existing] = await listLiveSandboxes(ctx.cp, FRONT_LABELS);
   if (existing) {
-    await trust(ctx, existing.sandbox_id);
-    return { id: existing.sandbox_id, created: false };
+    const named = await trust(ctx, existing.sandbox_id);
+    return { id: existing.sandbox_id, created: false, named };
   }
   ctx.progress("Creating the front sandbox");
   const { data } = await ctx.cp.request<{ sandbox_id?: string }>("POST", "/api/sandboxes", {
@@ -249,14 +252,15 @@ async function ensureFront(ctx: Context): Promise<{ id: string; created: boolean
     await destroyQuietly(ctx, id);
     throw err;
   }
-  if (!oldest || oldest === id) return { id, created: true };
+  if (!oldest || oldest === id) return { id, created: true, named: false };
   ctx.progress(`Another front (${oldest}) was created at the same time; using it`);
+  let named: boolean;
   try {
-    await trust(ctx, oldest);
+    named = await trust(ctx, oldest);
   } finally {
     await destroyQuietly(ctx, id);
   }
-  return { id: oldest, created: false };
+  return { id: oldest, created: false, named };
 }
 
 async function installFront(ctx: Context, sandboxId: string, p: { accountId: string; stateDiskId: string; endpoint: string }) {

@@ -45,8 +45,10 @@ export interface VerifyOptions {
   /** How long to retry while the proof can't run (a concurrent enable() may still be installing the front). */
   timeoutMs: number;
   pollMs: number;
-  /** Appended to the error, telling the caller what to do. */
+  /** Appended to the error when the front answers wrongly, telling the caller what to do. */
   advice: string;
+  /** Appended instead when the proof never ran: the front may still be being installed. */
+  unprovenAdvice?: string;
 }
 
 /**
@@ -55,9 +57,9 @@ export interface VerifyOptions {
  * `untrusted_front`, naming the sandbox. The key never leaves this process: only the challenge is sent.
  */
 export async function verifyFront(id: string, o: VerifyOptions): Promise<void> {
-  const untrusted = (why: string) =>
+  const untrusted = (why: string, advice = o.advice) =>
     new ArchilGitError(
-      `sandbox ${id} is labelled as the archil-git front but ${why}, so it was sent nothing. ${o.advice}`,
+      `sandbox ${id} is labelled as the archil-git front but ${why}, so it was sent nothing. ${advice}`,
       403,
       "untrusted_front",
     );
@@ -82,7 +84,9 @@ export async function verifyFront(id: string, o: VerifyOptions): Promise<void> {
       if (err instanceof ArchilGitError && (err.code === "untrusted_front" || err.code === MISSING_DISK)) throw err;
       last = err instanceof Error ? err.message : String(err);
     }
-    if (Date.now() > deadline) throw untrusted(`could not prove it was installed with this API key (last: ${last})`);
+    if (Date.now() > deadline) {
+      throw untrusted(`could not prove it was installed with this API key (last: ${last})`, o.unprovenAdvice ?? o.advice);
+    }
     await sleep(o.pollMs);
   }
 }
@@ -111,6 +115,8 @@ export async function findTrustedFront(cp: ControlPlane, o: Omit<VerifyOptions, 
     ...o,
     advice:
       "If you know your install's endpoint, pass it as endpoint (or set ARCHIL_GIT_URL). If you don't recognize the sandbox, delete it and call enable().",
+    unprovenAdvice:
+      "It may still be being installed by enable(): retry in a minute. If you know your install's endpoint, pass it as endpoint (or set ARCHIL_GIT_URL).",
   });
   return { endpoint: await exposePort(cp, front.sandbox_id, FRONT_PORT), sandboxId: front.sandbox_id };
 }

@@ -304,6 +304,8 @@ test("discovery refuses a labelled sandbox that can't run the proof", async () =
   const err = (await discovering(fake).endpoint().catch((e) => e)) as ArchilGitError;
   assert.equal(err.code, "untrusted_front");
   assert.match(err.message, /could not prove it/);
+  assert.match(err.message, /may still be being installed by enable\(\): retry in a minute/);
+  assert.doesNotMatch(err.message, /delete it/);
   assert.deepEqual(fake.proxyCallsTo(planted), []);
 });
 

@@ -176,6 +176,17 @@ test("trustFront vouches for a front installed with a rotated key", async () => 
   assert.equal(front.installedKey, KEY);
 });
 
+test("trustFront reinstalls even when the front already runs the version, so the new key lands", async () => {
+  const fake = new FakeArchil();
+  const front = fake.addFront(OTHER_KEY, { version: DEFAULT_VERSION });
+
+  const install = await bootstrap({ ...options(fake), trustFront: front.sandbox_id });
+
+  assert.equal(install.changed, true);
+  assert.deepEqual(fake.execs.map((e) => e.command), [INSTALL_COMMAND]);
+  assert.equal(front.installedKey, KEY);
+});
+
 test("losing a creation race deletes our front and adopts the older one once it proves itself", async () => {
   const fake = new FakeArchil();
   let rival: FakeSandbox | undefined;

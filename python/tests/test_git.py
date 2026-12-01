@@ -342,6 +342,8 @@ def test_discovery_refuses_front_that_cannot_prove(fast_verify):
     with pytest.raises(ArchilGitError, match="could not prove it") as info:
         account.client().endpoint()
     assert info.value.code == "untrusted_front"
+    assert "retry in a minute" in str(info.value)
+    assert "delete it" not in str(info.value)
     assert len(account.execs) > 1
     assert account.proxy_requests() == []
 
