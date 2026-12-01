@@ -1,12 +1,14 @@
 {
   "name": "archil",
   "version": "0.1.1",
-  "description": "The archil CLI (archil disk, archil sandbox) and the Archil client: disk's Archil plus app namespaces such as archil.git",
+  "description": "The archil CLI (archil disk, archil sandbox) and the Archil client: disk's Archil plus archil.git, git hosting in your own account",
   "keywords": [
     "archil",
     "disk",
     "filesystem",
-    "sandbox"
+    "sandbox",
+    "git",
+    "git-hosting"
   ],
   "homepage": "https://archil.com",
   "license": "MIT",
@@ -22,6 +24,11 @@
       "types": "./dist/index.d.mts",
       "import": "./dist/index.mjs",
       "require": "./dist/index.cjs"
+    },
+    "./webhooks": {
+      "types": "./dist/webhooks.d.mts",
+      "import": "./dist/webhooks.mjs",
+      "require": "./dist/webhooks.cjs"
     }
   },
   "files": [

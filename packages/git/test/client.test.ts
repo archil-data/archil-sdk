@@ -353,12 +353,21 @@ test("discovery needs a region or an endpoint", async () => {
   vi.stubEnv("ARCHIL_REGION", "");
   vi.stubEnv("ARCHIL_GIT_URL", "");
   const git = new ArchilGit({ apiKey: KEY, fetch: mockFetch(() => new Response()).fetch });
-  await assert.rejects(git.endpoint(), /pass endpoint .* or pass region/);
+  await assert.rejects(git.endpoint(), /pass git: \{ endpoint \} .* or a region/);
+});
+
+test("discovery without the parent client's exec says to use archil.git, before any call", async () => {
+  const { fetch, calls } = mockFetch(() => Response.json({ success: true, data: { sandboxes: [] } }));
+  const git = new ArchilGit({ apiKey: KEY, region: "aws-us-west-2", fetch });
+  const err = (await git.endpoint().catch((e) => e)) as ArchilGitError;
+  assert.equal(err.code, "missing_dependency");
+  assert.match(err.message, /use archil\.git from the archil package, or pass git: \{ endpoint \}/);
+  assert.equal(calls.length, 0);
 });
 
 test("discovery uses the region's control plane", async () => {
   const { fetch, calls } = mockFetch(() => Response.json({ success: true, data: { sandboxes: [] } }));
-  const git = new ArchilGit({ apiKey: KEY, region: "aws-eu-west-1", fetch });
+  const git = new ArchilGit({ apiKey: KEY, region: "aws-eu-west-1", fetch, exec: async () => ({ exitCode: 1, output: "" }) });
   await git.endpoint().catch(() => undefined);
   assert.equal(calls[0]!.url.origin, "https://control.green.eu-west-1.aws.prod.archil.com");
 });

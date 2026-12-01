@@ -659,7 +659,9 @@ staging_disks = staging.disks.list()
 
 ## Git hosting
 
-`archil.git` is the client for archil-git: git hosting where every repo is a disk in your own Archil account. It is a preview and may change. Install archil-git in the account once with `enable()` from the TypeScript package `@archildata/git` (or `archil-git bootstrap`). After that, pass the endpoint it returned as `ArchilGit(endpoint=...)` (or `ARCHIL_GIT_URL`), or let the client find the account's front through the Archil API. A front it finds by its labels must first prove, over the sandbox process API, that it was installed with the same API key: labels prove nothing, and the client sends the key only to a front that passes. A front that fails raises `ArchilGitError` with code `untrusted_front`, naming the sandbox. `endpoint(refresh=True)` finds and verifies the front again after it was replaced, and `repo.remote_url` on repos you already hold follows the new endpoint.
+`archil.git` on the `Archil` client is git hosting where every repo is a disk in your own Archil account: repos, scoped tokens for `git`, push webhooks and a read API. It shares the client's API key, region and sandboxes. It is a preview and may change.
+
+Install archil-git in the account once with `archil.git.enable()` from the TypeScript client (`npm install archil`), or with `archil-git bootstrap`. After that, `archil.git` finds the account's front by itself. A front found by its labels must first prove, over the client's sandbox process API, that it was installed with the same API key. Labels prove nothing, so the key goes only to a front that passes. A front that fails raises `ArchilGitError` with code `untrusted_front`, naming the sandbox. To skip discovery, pass the endpoint `enable()` returned as `Archil(git_endpoint=...)` (or set `ARCHIL_GIT_URL`). After a front is replaced, `archil.git.endpoint(refresh=True)` finds and verifies it again, and `repo.remote_url` on repos you already hold follows the new endpoint.
 
 ```python
 import os
@@ -668,25 +670,28 @@ import subprocess
 from archil import Archil
 from archil.git import verify_webhook
 
-client = Archil(region="aws-us-west-2")    # key from ARCHIL_API_KEY
-repo = client.git.repos.create(name="my-app")  # or archil.git.ArchilGit(region=...)
+archil = Archil(region="aws-us-west-2")    # key from ARCHIL_API_KEY
+repo = archil.git.repos.create(name="my-app")
 
 # git and LFS take scoped, expiring tokens, never the API key. creds.env hands the
 # token to git through its environment, so it never lands in .git/config.
-creds = client.git.tokens.credentials(repo, scope="write", ttl_seconds=600)
+creds = archil.git.tokens.credentials(repo, scope="write", ttl_seconds=600)
 subprocess.run(["git", "clone", repo.remote_url], env={**os.environ, **creds.env}, check=True)
 
-for r in client.git.repos.list():         # follows pages
+for r in archil.git.repos.list():         # follows pages
     print(r.name, r.disk_id)
 
 readme = repo.blob("main", "README.md")   # bytes, without cloning
 tree = repo.tree("main", "src")
 log = repo.log(ref="main", limit=20)
 
-secret = client.git.webhook.set(url="https://example.com/hooks/git")  # store it
+secret = archil.git.webhook.set(url="https://example.com/hooks/git")  # store it
 
 # In your webhook handler, with the raw body as received:
 event = verify_webhook(raw_body, headers["X-Archil-Signature"], secret)  # raises if invalid
+
+# Async: every method has .aio
+repo = await archil.git.repos.get.aio(repo.id)
 ```
 
 Every method also has `.aio`. `verify_signature()` returns a bool instead of raising, and `git_env`, `authenticated_remote_url`, `credential_helper` and `repo_mount` are the same helpers as in the TypeScript package.

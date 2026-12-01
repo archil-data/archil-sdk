@@ -1,23 +1,24 @@
-// End to end against a real account: enable, create a repo, push with a scoped token, read a file back.
+// archil.git end to end against a real account: enable, create a repo, push with a scoped token, read a
+// file back. In your code, import from "archil".
 //
-//   ARCHIL_API_KEY=key-... ARCHIL_REGION=aws-us-west-2 [ARCHIL_GIT_VERSION=v0.1.0] npx tsx examples/quickstart.ts
+//   ARCHIL_API_KEY=key-... ARCHIL_REGION=aws-us-west-2 [ARCHIL_GIT_VERSION=v0.1.0] npx tsx examples/git/quickstart.ts
 //
-// Needs git on PATH and the `disk` package (for enable()). Creates a repo named quickstart-<time>.
+// Needs git on PATH. Creates a repo named quickstart-<time>.
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ArchilGit } from "../src/index.js";
+import { Archil } from "../../src/index.js";
 
-const git = new ArchilGit(); // ARCHIL_API_KEY, ARCHIL_REGION
+const archil = new Archil(); // ARCHIL_API_KEY, ARCHIL_REGION
 
-const install = await git.enable({ version: process.env.ARCHIL_GIT_VERSION, onProgress: (line) => console.error(line) });
+const install = await archil.git.enable({ version: process.env.ARCHIL_GIT_VERSION, onProgress: (line) => console.error(line) });
 console.log(`archil-git ${install.version} ${install.changed ? "installed" : "already running"} at ${install.endpoint}`);
 
-const repo = await git.repos.create({ name: `quickstart-${Date.now()}` });
+const repo = await archil.git.repos.create({ name: `quickstart-${Date.now()}` });
 console.log(`created ${repo.name} (${repo.id}) on disk ${repo.diskId}`);
 
-const { env } = await git.tokens.credentials(repo, { scope: "write", ttlSeconds: 600 });
+const { env } = await archil.git.tokens.credentials(repo, { scope: "write", ttlSeconds: 600 });
 const dir = mkdtempSync(join(tmpdir(), "archil-git-"));
 const run = (...args: string[]) => execFileSync("git", args, { cwd: dir, env: { ...process.env, ...env }, stdio: "inherit" });
 run("init", "-q", "-b", "main");

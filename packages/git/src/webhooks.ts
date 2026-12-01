@@ -66,7 +66,7 @@ async function check(body: WebhookBody, header: string | null | undefined, secre
   const signed = new Uint8Array(encoder.encode(`${timestamp}.`).length + bytes.length);
   signed.set(encoder.encode(`${timestamp}.`), 0);
   signed.set(bytes, signed.length - bytes.length);
-  const subtle = await subtleCrypto();
+  const subtle = subtleCrypto();
   const key = await subtle.importKey("raw", encoder.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
   const expected = new Uint8Array(await subtle.sign("HMAC", key, signed));
   let matched = false;

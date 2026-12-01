@@ -133,23 +133,6 @@ def front_proof(sandbox_id: str, challenge: str, api_key: str) -> str:
     return hashlib.sha256(f"archil-git-front-proof-v1\n{sandbox_id}\n{challenge}\n{key}\n".encode()).hexdigest()
 
 
-def _sandbox_exec(control_plane_url: str, api_key: str, transport: Any) -> ProcessExec:
-    async def run(sandbox_id: str, command: str, env: dict[str, str]) -> tuple[int, str]:
-        from .._http import _Transport
-        from .._sandboxes import _Sandboxes
-
-        t = _Transport(control_plane_url, api_key, None, transport=transport)
-        try:
-            sandbox = await _Sandboxes(t).get(sandbox_id)
-            result = await sandbox.exec(command, env=env, timeout_seconds=60)
-        finally:
-            await t.aclose()
-        code = result.exit_code if result.status == "completed" and result.exit_code is not None else -1
-        return code, result.stdout + result.stderr
-
-    return run
-
-
 async def _ensure_running(http: _Http, control_plane_url: str, sandbox_id: str) -> None:
     path = f"/api/sandboxes/{quote(sandbox_id, safe='')}"
     deadline = time.monotonic() + _BOOT_TIMEOUT_SECONDS
@@ -232,7 +215,7 @@ async def find_front(http: _Http, control_plane_url: str, api_key: str, run: Pro
     if not live:
         raise ArchilGitError(
             "archil-git is not enabled in this account (no sandbox labelled app=archil-git, role=front): "
-            "enable it with the TypeScript SDK's enable() or `archil-git bootstrap`",
+            "enable it with archil.git.enable() from the TypeScript client (npm install archil) or `archil-git bootstrap`",
             404,
             "not_enabled",
         )
@@ -248,15 +231,15 @@ async def find_front(http: _Http, control_plane_url: str, api_key: str, run: Pro
 
 
 class _ArchilGit:
-    """Client for git hosting on Archil. archil-git runs inside your own Archil
-    account. Pass ``endpoint`` (or set ``ARCHIL_GIT_URL``) to talk to a known
-    install directly; otherwise the client finds the account's front sandbox
-    through the Archil API and verifies that it was installed with this API key
-    before sending it anything.
+    """Git hosting on Archil, as ``archil.git`` on the ``Archil`` client
+    (``Archil(region=...).git``). archil-git runs inside your own Archil account.
+    With an endpoint (``Archil(git_endpoint=...)`` or ``ARCHIL_GIT_URL``) it talks
+    to that install directly; otherwise it finds the account's front sandbox and
+    verifies that it was installed with this API key before sending it anything.
 
     Every method is available both synchronously and asynchronously: call it
     directly to block, or use ``.aio`` for a coroutine
-    (e.g. ``await git.repos.create.aio(name="my-app")``)."""
+    (e.g. ``await archil.git.repos.create.aio(name="my-app")``)."""
 
     def __init__(
         self,
@@ -279,7 +262,6 @@ class _ArchilGit:
         # The front's URL once discovery has verified it.
         self._endpoint: Optional[str] = None
         self._api_key = api_key
-        self._http_transport = _http_transport
         self._process_exec: Optional[ProcessExec] = _process_exec
         self._http = _Http(api_key, timeout, _http_transport)
         self._repos = _Repos(self)
@@ -319,8 +301,14 @@ class _ArchilGit:
                     "to find the account's endpoint"
                 )
             base = resolve_base_url(self._region)
-        run = self._process_exec or _sandbox_exec(base, self._api_key, self._http_transport)
-        self._endpoint, _ = await find_front(self._http, base, self._api_key, run)
+        if self._process_exec is None:
+            raise ArchilGitError(
+                "finding the archil-git front runs a command in a sandbox, which needs the Archil client: "
+                "use Archil().git, or pass the endpoint",
+                0,
+                "missing_dependency",
+            )
+        self._endpoint, _ = await find_front(self._http, base, self._api_key, self._process_exec)
         return self._endpoint
 
     def _current_endpoint(self) -> Optional[str]:

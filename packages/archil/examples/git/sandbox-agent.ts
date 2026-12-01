@@ -1,17 +1,17 @@
 // Give an agent sandbox a repo: clone it with a short-lived write token passed in the environment, so
 // the token never lands in .git/config, then push the agent's work back.
 //
-//   ARCHIL_API_KEY=key-... ARCHIL_REGION=aws-us-west-2 REPO_ID=repo_... npx tsx examples/sandbox-agent.ts
-import { Archil } from "disk";
-import { ArchilGit } from "../src/index.js";
+// In your code, import from "archil".
+//
+//   ARCHIL_API_KEY=key-... ARCHIL_REGION=aws-us-west-2 REPO_ID=repo_... npx tsx examples/git/sandbox-agent.ts
+import { Archil } from "../../src/index.js";
 
 const repoId = process.env.REPO_ID;
 if (!repoId) throw new Error("set REPO_ID");
 
-const git = new ArchilGit();
 const archil = new Archil();
-const repo = await git.repos.get(repoId);
-const { env } = await git.tokens.credentials(repo, { scope: "write", ttlSeconds: 15 * 60 });
+const repo = await archil.git.repos.get(repoId);
+const { env } = await archil.git.tokens.credentials(repo, { scope: "write", ttlSeconds: 15 * 60 });
 
 const sandbox = await archil.sandboxes.create({ baseImage: "alpine/git" });
 try {

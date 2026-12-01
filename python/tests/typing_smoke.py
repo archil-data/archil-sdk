@@ -288,9 +288,7 @@ def git_usage() -> None:
 
 
 async def git_async_usage() -> None:
-    from archil.git import ArchilGit
-
-    git = ArchilGit(api_key="key-x", region="aws-us-east-1")
+    git = Archil(api_key="key-x", region="aws-us-east-1", git_endpoint="https://git.example.com").git
     repo = await git.repos.create.aio(name="demo")
     _sha: str = (await repo.log.aio(ref="main")).commits[0].oid
     async for r in git.repos.list.aio():

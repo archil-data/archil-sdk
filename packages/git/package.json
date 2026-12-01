@@ -1,7 +1,7 @@
 {
   "name": "@archildata/git",
   "version": "0.1.0",
-  "description": "Git hosting on Archil: repos, scoped tokens, webhooks and the read API, running in your own Archil account",
+  "description": "The implementation of archil.git (git hosting on Archil) for the archil package. Install archil, not this.",
   "keywords": [
     "archil",
     "git",
@@ -26,11 +26,6 @@
       "types": "./dist/webhooks.d.mts",
       "import": "./dist/webhooks.mjs",
       "require": "./dist/webhooks.cjs"
-    },
-    "./bootstrap": {
-      "types": "./dist/bootstrap.d.mts",
-      "import": "./dist/bootstrap.mjs",
-      "require": "./dist/bootstrap.cjs"
     }
   },
   "files": [
@@ -47,22 +42,13 @@
   "dependencies": {
     "@archildata/core": "workspace:*"
   },
-  "peerDependencies": {
-    "disk": "workspace:*"
-  },
-  "peerDependenciesMeta": {
-    "disk": {
-      "optional": true
-    }
-  },
   "devDependencies": {
     "@types/node": "^20.19.33",
-    "disk": "workspace:*",
     "tsdown": "catalog:",
     "typescript": "catalog:",
     "vitest": "catalog:"
   },
   "engines": {
-    "node": ">= 18"
+    "node": ">= 20"
   }
 }

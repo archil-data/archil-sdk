@@ -1,6 +1,7 @@
 export { ArchilGit, Tokens, Webhook } from "./client.js";
 export type { ArchilGitOptions, EnableOptions, GitCredentials, MintOptions } from "./client.js";
 export type { BootstrapOptions, Install } from "./bootstrap.js";
+export type { ExecRequest, ExecResult, SandboxExec } from "./exec.js";
 export { Repo, Repos } from "./repos.js";
 export type { ListReposOptions, RepoPage } from "./repos.js";
 export { ArchilGitError, WebhookVerificationError } from "./errors.js";

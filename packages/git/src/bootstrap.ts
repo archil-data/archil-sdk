@@ -13,11 +13,11 @@
  *    environment only. It upgrades the binary in place from the image if needed and restarts the front.
  * 7. Wait until `/healthz` reports the wanted version.
  *
- * The key stays inside the account. This module needs the `disk` package, which runs the command.
+ * The key stays inside the account. Commands run through the parent `Archil` client's sandbox process API.
  */
 import { type CredentialOptions, controlPlaneUrl as regionControlPlaneUrl, resolveRegionalCredentials } from "@archildata/core";
 import { ArchilGitError } from "./errors.js";
-import { type SandboxExec, diskExec } from "./exec.js";
+import { type SandboxExec, requireExec } from "./exec.js";
 import { ControlPlane, resolveFetch } from "./http.js";
 import { FRONT_LABELS, FRONT_PORT, destroySandbox, ensureRunning, exposePort, listLiveSandboxes, sleep } from "./sandboxes.js";
 import { verifyFront } from "./trust.js";
@@ -53,7 +53,7 @@ export interface BootstrapOptions extends CredentialOptions {
   /** Overrides the region's control-plane URL (for tests). */
   controlPlaneUrl?: string;
   fetch?: typeof fetch;
-  /** @internal Runs a command in a sandbox; defaults to the `disk` package. */
+  /** @internal Runs a command in a sandbox: the parent `Archil` client's process API. */
   exec?: SandboxExec;
   /** @internal */
   pollIntervalMs?: number;
@@ -117,7 +117,7 @@ export async function bootstrap(options: BootstrapOptions = {}): Promise<Install
     region,
     image,
     version,
-    exec: options.exec ?? diskExec(apiKey, region, cpUrl),
+    exec: requireExec(options.exec, "enable()"),
     fetch: fetchImpl,
     pollMs: options.pollIntervalMs ?? 1000,
     healthTimeoutMs: options.healthTimeoutMs ?? 3 * 60_000,

@@ -5,7 +5,7 @@
  */
 import { sha256Hex } from "./crypto.js";
 import { ArchilGitError } from "./errors.js";
-import { MISSING_DISK, type SandboxExec } from "./exec.js";
+import { NO_EXEC, type SandboxExec } from "./exec.js";
 import type { ControlPlane } from "./http.js";
 import { FRONT_LABELS, FRONT_PORT, ensureRunning, exposePort, listLiveSandboxes, sleep } from "./sandboxes.js";
 
@@ -81,7 +81,7 @@ export async function verifyFront(id: string, o: VerifyOptions): Promise<void> {
       }
       last = `exit ${res.exitCode}`;
     } catch (err) {
-      if (err instanceof ArchilGitError && (err.code === "untrusted_front" || err.code === MISSING_DISK)) throw err;
+      if (err instanceof ArchilGitError && (err.code === "untrusted_front" || err.code === NO_EXEC)) throw err;
       last = err instanceof Error ? err.message : String(err);
     }
     if (Date.now() > deadline) {

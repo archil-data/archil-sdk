@@ -1,25 +1,28 @@
 import { type CredentialOptions, controlPlaneUrl, envVar, resolveCredentials } from "@archildata/core";
 import type { BootstrapOptions, Install } from "./bootstrap.js";
-import { type SandboxExec, diskExec } from "./exec.js";
-import { ControlPlane, type Gateway, type RequestOptions, resolveFetch, send } from "./http.js";
+import { type SandboxExec, requireExec } from "./exec.js";
+import { ControlPlane, type Gateway, type RequestOptions, send } from "./http.js";
 import { authenticatedRemoteUrl, gitEnv } from "./remotes.js";
 import { Repo, Repos } from "./repos.js";
 import { findTrustedFront } from "./trust.js";
 import type { MintedToken, Scope } from "./types.js";
 
+/**
+ * How the `Archil` client from the `archil` package builds `archil.git`. Users don't construct
+ * {@link ArchilGit} themselves.
+ */
 export interface ArchilGitOptions extends CredentialOptions {
   /**
-   * Your account's archil-git endpoint, e.g. the `endpoint` that `enable()` returned. Falls back to
-   * ARCHIL_GIT_URL. With either, the client talks to it directly and never looks the front up. Without
-   * them, the client finds the account's front sandbox through the Archil API and verifies it before
-   * sending it the key, which needs `region` and the `disk` package.
+   * The account's archil-git endpoint, e.g. the `endpoint` that `enable()` returned. Falls back to
+   * ARCHIL_GIT_URL. With either, `archil.git` talks to it directly and never looks the front up.
+   * Without them, it finds the account's front sandbox and verifies it before sending it the key.
    */
   endpoint?: string;
-  /** Overrides the region's control-plane URL (for tests). */
+  /** The parent client's control-plane URL; defaults to the region's. */
   controlPlaneUrl?: string;
-  /** Defaults to the global fetch. */
+  /** Defaults to the global fetch, looked up on each call. */
   fetch?: typeof fetch;
-  /** @internal Runs a command in a sandbox (the front's proof); defaults to the `disk` package. */
+  /** @internal The parent client's sandbox process API, for the front's proof and `enable()`. */
   exec?: SandboxExec;
   /** @internal */
   pollIntervalMs?: number;
@@ -42,13 +45,15 @@ export interface GitCredentials {
 }
 
 /**
- * Client for git hosting on Archil. archil-git runs inside your own Archil account: `enable()` installs
- * it once, and the client then finds it by itself.
+ * Git hosting on Archil, as `archil.git` on the `Archil` client from the `archil` package. archil-git
+ * runs inside your own Archil account: `enable()` installs it once, and `archil.git` then finds it.
  *
  * ```ts
- * const git = new ArchilGit({ apiKey, region: "aws-us-west-2" });
- * await git.enable();
- * const repo = await git.repos.create({ name: "my-app" });
+ * import { Archil } from "archil";
+ *
+ * const archil = new Archil({ region: "aws-us-west-2" });
+ * await archil.git.enable();
+ * const repo = await archil.git.repos.create({ name: "my-app" });
  * ```
  */
 export class ArchilGit implements Gateway {
@@ -71,7 +76,7 @@ export class ArchilGit implements Gateway {
     const { apiKey, region } = resolveCredentials(options);
     this.#apiKey = apiKey;
     this.region = region;
-    this.#fetch = resolveFetch(options.fetch, "ArchilGit");
+    this.#fetch = options.fetch ?? ((input, init) => globalThis.fetch(input, init));
     this.#controlPlaneUrl = options.controlPlaneUrl;
     const endpoint = options.endpoint ?? envVar("ARCHIL_GIT_URL");
     this.#explicitEndpoint = endpoint ? endpoint.replace(/\/+$/, "") : undefined;
@@ -114,8 +119,7 @@ export class ArchilGit implements Gateway {
    * Installs archil-git in this account, or upgrades it to `version`: finds or creates the state disk
    * and the front sandbox, runs `archil-git install front` there and waits until it reports the version.
    * A front this call didn't create must first prove it was installed with this client's key. Calling it
-   * again with the version already running changes nothing. Needs Node and the `disk` package. See
-   * `@archildata/git/bootstrap` for the options.
+   * again with the version already running changes nothing.
    */
   async enable(options: EnableOptions = {}): Promise<Install> {
     const { bootstrap } = await import("./bootstrap.js");
@@ -158,14 +162,14 @@ export class ArchilGit implements Gateway {
     if (!base) {
       if (!this.region) {
         throw new Error(
-          "ArchilGit: pass endpoint (or set ARCHIL_GIT_URL), or pass region (or set ARCHIL_REGION) to find the account's endpoint",
+          "archil.git: pass git: { endpoint } (or set ARCHIL_GIT_URL), or a region (or ARCHIL_REGION) to find the account's endpoint",
         );
       }
       base = controlPlaneUrl(this.region);
     }
     const front = await findTrustedFront(new ControlPlane(base, this.#apiKey, this.#fetch), {
       apiKey: this.#apiKey,
-      exec: this.#exec ?? diskExec(this.#apiKey, this.region, base),
+      exec: requireExec(this.#exec, "finding the archil-git front"),
       timeoutMs: this.#verifyTimeoutMs,
       pollMs: this.#pollMs,
     });

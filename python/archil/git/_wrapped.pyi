@@ -289,15 +289,15 @@ class Webhook:
 
 
 class ArchilGit:
-    """Client for git hosting on Archil. archil-git runs inside your own Archil
-    account. Pass ``endpoint`` (or set ``ARCHIL_GIT_URL``) to talk to a known
-    install directly; otherwise the client finds the account's front sandbox
-    through the Archil API and verifies that it was installed with this API key
-    before sending it anything.
+    """Git hosting on Archil, as ``archil.git`` on the ``Archil`` client
+    (``Archil(region=...).git``). archil-git runs inside your own Archil account.
+    With an endpoint (``Archil(git_endpoint=...)`` or ``ARCHIL_GIT_URL``) it talks
+    to that install directly; otherwise it finds the account's front sandbox and
+    verifies that it was installed with this API key before sending it anything.
 
     Every method is available both synchronously and asynchronously: call it
     directly to block, or use ``.aio`` for a coroutine
-    (e.g. ``await git.repos.create.aio(name="my-app")``).
+    (e.g. ``await archil.git.repos.create.aio(name="my-app")``).
     """
     def __init__(self, *, api_key: str | None = None, region: str | None = None, endpoint: str | None = None, control_plane_url: str | None = None, timeout: float | None = 30.0, _http_transport=None, _process_exec=None) -> None:
         ...

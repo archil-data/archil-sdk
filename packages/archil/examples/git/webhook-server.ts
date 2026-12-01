@@ -1,10 +1,11 @@
 // A minimal push-webhook receiver on node:http. Register its public URL once:
 //
-//   const { secret } = await git.webhook.set({ url: "https://your-host.example.com/hooks/git" });
+//   const { secret } = await archil.git.webhook.set({ url: "https://your-host.example.com/hooks/git" });
 //
-// then run it with that secret: ARCHIL_GIT_WEBHOOK_SECRET=whsec_... npx tsx examples/webhook-server.ts
+// then run it with that secret: ARCHIL_GIT_WEBHOOK_SECRET=whsec_... npx tsx examples/git/webhook-server.ts
+// In your code, import these from "archil/webhooks".
 import { createServer } from "node:http";
-import { EVENT_ID_HEADER, SIGNATURE_HEADER, WebhookVerificationError, verifyWebhook } from "../src/webhooks.js";
+import { EVENT_ID_HEADER, SIGNATURE_HEADER, WebhookVerificationError, verifyWebhook } from "../../src/webhooks.js";
 
 const secret = process.env.ARCHIL_GIT_WEBHOOK_SECRET;
 if (!secret) throw new Error("set ARCHIL_GIT_WEBHOOK_SECRET");
