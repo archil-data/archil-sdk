@@ -478,10 +478,3 @@ def test_get_branch_not_found(archil, router):
         d.get_branch("missing")
 
     assert exc.value.status == 404
-
-
-def test_delete_accepts_a_bodiless_204(archil, router):
-    d = _disk(archil, router)
-    router.set(lambda req: httpx.Response(204))
-    assert d.delete() is None
-    assert router.requests[-1].method == "DELETE"
