@@ -2,8 +2,9 @@ name: Release
 
 # Every package in the workspace, in any language, is versioned by Changesets
 # and released by scripts/release/publish.mjs, which runs each package's own
-# `release` script. npm and PyPI trust this workflow, in the pypi environment,
-# to publish.
+# `release` script. npm and PyPI trust this workflow, in the release
+# environment, to publish; that environment is limited to main, so a branch
+# can't publish by changing this file.
 on:
   push:
     branches:
@@ -21,7 +22,7 @@ jobs:
     # that merges, publishes the new versions as releases and tags them.
     name: Version packages, or release them
     runs-on: ubuntu-latest
-    environment: pypi
+    environment: release
     permissions:
       contents: write
       pull-requests: write
@@ -60,7 +61,7 @@ jobs:
     # on the next channel: npm's `next` tag and PyPI dev releases.
     name: Prerelease unreleased changes
     runs-on: ubuntu-latest
-    environment: pypi
+    environment: release
     permissions:
       contents: read
       id-token: write
