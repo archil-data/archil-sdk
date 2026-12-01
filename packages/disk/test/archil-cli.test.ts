@@ -22,6 +22,7 @@ let directory: string;
 beforeEach(async () => {
   directory = await mkdtemp(join(tmpdir(), "archil-cli-test-"));
   vi.stubEnv("ARCHIL_DISK_CONFIG_DIR", join(directory, "config"));
+  vi.stubEnv("ARCHIL_API_KEY", "key-test");
 });
 
 afterEach(async () => {
@@ -38,7 +39,7 @@ async function executable(path: string, contents: string): Promise<string> {
 
 test("commands this CLI doesn't own go to the native client", () => {
   assert.equal(firstCommand(["--profile", "prod", "sandbox", "list"]), "sandbox");
-  assert.equal(firstCommand(["-r", "aws-us-east-1", "--api-key=k", "disk", "list"]), "disk");
+  assert.equal(firstCommand(["-r", "aws-us-east-1", "--base-url=https://control.test", "disk", "list"]), "disk");
   assert.equal(firstCommand(["--help"]), undefined);
   assert.equal(isNativeCommand(["sandbox", "list"]), false);
   assert.equal(isNativeCommand(["--profile", "mount", "profile", "list"]), false);
@@ -87,7 +88,7 @@ test("archil nests the sandbox commands and reads global options given before th
   const createClient = vi.fn((_options: { apiKey?: string; region?: string }) => ({ sandboxes: { list: async () => [sandbox], get: async () => sandbox, create: async () => sandbox } }));
   const stdout = { values: [] as string[], write(data: string) { this.values.push(data); return true; } };
   const program = createArchilProgram({ version: "test", createClient, stdout, stderr: { write: () => true } });
-  await program.parseAsync(["node", "archil", "--api-key", "key-test", "--region", "aws-us-east-1", "sandbox", "list", "-o", "json"]);
+  await program.parseAsync(["node", "archil", "--region", "aws-us-east-1", "sandbox", "list", "-o", "json"]);
   assert.equal(createClient.mock.calls.length, 1);
   assert.equal(createClient.mock.calls[0]![0].apiKey, "key-test");
   assert.equal(createClient.mock.calls[0]![0].region, "aws-us-east-1");
@@ -123,18 +124,18 @@ test("the standalone sandbox executable keeps tables when piped; archil switches
 
   const legacyOut = piped();
   const legacy = createSandboxProgram({ version: "test", createClient: () => ({ sandboxes: service }), stdout: legacyOut, stderr: { write: () => true } });
-  await legacy.parseAsync(["node", "sandbox", "--api-key", "key-test", "--region", "r", "list"]);
+  await legacy.parseAsync(["node", "sandbox", "--region", "r", "list"]);
   assert.match(legacyOut.values.join(""), /│ id\s+│ name/, "unchanged: a table, even when piped");
 
   vi.stubEnv("FORCE_COLOR", "1");
   const forced = piped();
   const legacyForced = createSandboxProgram({ version: "test", createClient: () => ({ sandboxes: service }), stdout: forced, stderr: { write: () => true } });
-  await legacyForced.parseAsync(["node", "sandbox", "--api-key", "key-test", "--region", "r", "list"]);
+  await legacyForced.parseAsync(["node", "sandbox", "--region", "r", "list"]);
   assert.ok(!forced.values.join("").includes("\x1b["), "never colored, even with FORCE_COLOR");
 
   const archilOut = piped();
   const archil = createArchilProgram({ version: "test", createClient: () => ({ sandboxes: service }), stdout: archilOut, stderr: { write: () => true } });
-  await archil.parseAsync(["node", "archil", "--api-key", "key-test", "--region", "r", "sandbox", "list"]);
+  await archil.parseAsync(["node", "archil", "--region", "r", "sandbox", "list"]);
   assert.equal(JSON.parse(archilOut.values.join(""))[0].name, "one");
 });
 
@@ -142,10 +143,10 @@ test("legacy error output is byte-for-byte the original format", () => {
   const lines: string[] = [];
   const stream = { isTTY: true, write(data: string) { lines.push(data); return true; } };
   printError(new ArchilApiError("No disk found with name 'x'", 404), stream, "disk", { legacy: true });
-  printError(new Error("Missing API key: pass --api-key, set ARCHIL_API_KEY, or run 'profile create'"), stream, "sandbox", { legacy: true });
+  printError(new Error("Missing API key: set ARCHIL_API_KEY or run 'profile create'"), stream, "sandbox", { legacy: true });
   assert.deepEqual(lines, [
     "Error (404): No disk found with name 'x'\n",
-    "Missing API key: pass --api-key, set ARCHIL_API_KEY, or run 'profile create'\n",
+    "Missing API key: set ARCHIL_API_KEY or run 'profile create'\n",
   ]);
 });
 

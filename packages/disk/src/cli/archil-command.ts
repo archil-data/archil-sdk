@@ -23,7 +23,7 @@ import { addDiskCommands } from "./disk-command.js";
 import { addSandboxCommands, openInBrowser, type SandboxCliDependencies } from "./sandbox-command.js";
 
 const OWN_COMMANDS = new Set(["disk", "sandbox", "profile", "login", "logout", "whoami", "completion", "help", "__complete"]);
-const GLOBAL_OPTIONS_WITH_VALUES = new Set(["-k", "--api-key", "-r", "--region", "--base-url", "--profile"]);
+const GLOBAL_OPTIONS_WITH_VALUES = new Set(["-r", "--region", "--base-url", "--profile"]);
 const SKIP_ENV = "ARCHIL_CLI_FORWARD_SKIP";
 export const NATIVE_CLIENT_INSTALL = "curl https://archil.com/install | sh";
 
@@ -65,6 +65,10 @@ export function firstCommandIndex(args: string[]): number {
       continue;
     }
     if (!token.startsWith("-")) return index;
+    if (GLOBAL_OPTIONS_WITH_VALUES.has(token.split("=")[0]!) || (token.startsWith("-r") && !token.startsWith("--"))) continue;
+    // Let the parser diagnose unknown flags, rather than treating their values
+    // as native commands (which could print a credential in an error).
+    return -1;
   }
   return -1;
 }
@@ -283,7 +287,7 @@ console and run 'archil profile create', or set ARCHIL_API_KEY and ARCHIL_REGION
       const config = await loadProfiles();
       const credentials = await resolveCliCredentials(global, config);
       const profile = credentials.profile ? config.profiles[credentials.profile] : undefined;
-      const fromEnvironment = Boolean(global.apiKey ?? process.env.ARCHIL_API_KEY);
+      const fromEnvironment = Boolean(process.env.ARCHIL_API_KEY);
       await ui.step("Checking credentials", () => validate(credentials), "Credentials work");
       ui.blank();
       ui.details([

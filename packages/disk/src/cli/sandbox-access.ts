@@ -303,7 +303,7 @@ function addSshCommands(context: AccessContext): void {
    * The CLI arguments a persisted ProxyCommand needs to reach the same
    * account later, from an editor that has none of this shell's environment.
    * A key saved in a profile is referenced by --profile. A key that only exists
-   * in ARCHIL_API_KEY or --api-key is never written to disk; `persistsKey` says
+   * in ARCHIL_API_KEY is never written to disk; `persistsKey` says
    * whether the config works without it. Region and base URL aren't secret, so
    * they're written whenever the profile doesn't already supply them.
    */
@@ -374,7 +374,7 @@ the host <sandbox-name>${SSH_HOST_SUFFIX}.
       const { args, persistsKey } = await persistentProxyArgs();
       const block = sshConfigBlock(args);
       if (!persistsKey) {
-        ui.warn("Your API key comes from ARCHIL_API_KEY or --api-key, which this config can't store. ssh needs that variable set wherever it runs, and editors usually don't have it. Run 'archil login' to save a profile instead.");
+        ui.warn("Your API key comes from ARCHIL_API_KEY, which this config can't store. ssh needs that variable set wherever it runs, and editors usually don't have it. Run 'archil login' to save a profile instead.");
       }
       if (context.selfCommand.some((part) => part.includes(`${"/"}_npx${"/"}`))) {
         ui.warn("This config points at a temporary npx copy of the CLI. Install it first so the path stays valid: npm install -g archil");

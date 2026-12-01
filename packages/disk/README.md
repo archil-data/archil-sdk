@@ -959,7 +959,7 @@ await client.close();
 
 Archil has two credential types, and the examples above use both:
 
-- **API key** — account-level credential for the control plane. You use one whenever you call `disk` (CLI or library). Create and manage them at [console.archil.com](https://console.archil.com) or with `disk api-keys create`. Goes in the `ARCHIL_API_KEY` env var or the `--api-key` flag.
+- **API key** — account-level credential for the control plane. You use one whenever you call `disk` (CLI or library). Create and manage them at [console.archil.com](https://console.archil.com) or with `disk api-keys create`. For the CLI, use `ARCHIL_API_KEY` or a saved profile (`archil login` or `profile create`). API keys cannot be passed as command-line flags.
 - **Disk token** — per-disk credential that lets a client mount a specific disk. Created automatically when you `disk create <name>` (the value is shown once; save it). You don't need one to run `disk` itself — only when something is actually mounting a disk.
 
 ## Support
