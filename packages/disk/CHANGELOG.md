@@ -1,5 +1,15 @@
 # disk
 
+## 1.17.0
+
+### Minor Changes
+
+- 056d841: Remove the `--api-key` / `-k` flags from the disk, sandbox, and archil CLIs so API keys are no longer accepted in process arguments. Use `ARCHIL_API_KEY`, `archil login`, or a saved profile instead. Existing profile creation and login behavior is unchanged.
+
+### Patch Changes
+
+- 1a202b9: Each package's README is now a short guide to install, credentials, and a working example, with links to the full documentation at docs.archil.com. The `createArchilNetworkSandboxSession` example in `@archildata/ai-sdk-harness` passes the session to `agent.createSession({ sandboxSession })`.
+
 ## 1.16.0
 
 ### Minor Changes
