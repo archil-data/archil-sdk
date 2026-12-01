@@ -490,3 +490,19 @@ async def test_commit_fork_delete_aio(git, router):
     router.set(lambda req: httpx.Response(204))
     await fork.delete.aio(cascade=True)
     assert router.requests[-1].raw_path == "/v1/repos/repo_2?cascade=true"
+
+
+async def test_archil_close_closes_git_connections(router):
+    from archil._synchronizer import translate_in
+
+    router.set(lambda req: httpx.Response(200, json={"repos": []}))
+    client = archil.Archil(
+        api_key=KEY, region="aws-us-west-2", git_endpoint=ENDPOINT, _http_transport=httpx.MockTransport(router.handle)
+    )
+    await client.git.repos.list_page.aio()
+    git_http = translate_in(client)._git._http
+    opened = list(git_http._clients.values())
+    assert opened and not any(c.is_closed for c in opened)
+    await client.close.aio()
+    assert all(c.is_closed for c in opened)
+    assert len(git_http._clients) == 0

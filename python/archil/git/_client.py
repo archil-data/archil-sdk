@@ -91,6 +91,17 @@ class _Http:
             self._clients[loop] = client
         return client
 
+    async def aclose(self) -> None:
+        """Closes every client. Each is closed on its own loop when that loop is
+        still running elsewhere; clients of closed loops have nothing left to close."""
+        clients, self._clients = list(self._clients.items()), weakref.WeakKeyDictionary()
+        current = asyncio.get_running_loop()
+        for loop, client in clients:
+            if loop is current:
+                await client.aclose()
+            elif loop.is_running():
+                await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(client.aclose(), loop))
+
     def _request_args(self, base: str, method: str, path: str, params: Optional[Params], json: Any) -> dict:
         args: dict = {
             "method": method,
@@ -172,6 +183,9 @@ class _ArchilGit:
     @property
     def webhook(self) -> "_Webhook":
         return self._webhook
+
+    async def _aclose(self) -> None:
+        await self._http.aclose()
 
     def _require_endpoint(self) -> str:
         if not self._endpoint:

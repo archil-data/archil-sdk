@@ -412,6 +412,15 @@ class ArchilGit:
     def webhook(self) -> Webhook:
         ...
 
+    class ___aclose_spec(typing_extensions.Protocol):
+        def __call__(self, /) -> None:
+            ...
+
+        async def aio(self, /) -> None:
+            ...
+
+    _aclose: ___aclose_spec
+
     def _require_endpoint(self) -> str:
         ...
 

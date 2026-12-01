@@ -396,6 +396,7 @@ class _Archil:
         execs' connections, which stops any still running."""
         self._close_exec_connection()
         await self._transport.aclose()
+        await self._git._aclose()
 
     async def __aenter__(self) -> "_Archil":
         return self
@@ -403,6 +404,7 @@ class _Archil:
     async def __aexit__(self, exc_type, exc, tb) -> None:
         self._close_exec_connection()
         await self._transport.aclose()
+        await self._git._aclose()
 
     def _close_exec_connection(self) -> None:
         if self._exec_connection is not None:
