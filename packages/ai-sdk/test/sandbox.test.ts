@@ -1,16 +1,19 @@
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync, symlinkSync, writeFileSync, existsSync, lstatSync } from "node:fs";
+import { mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync, existsSync, lstatSync } from "node:fs";
 import { join } from "node:path";
 import { beforeEach, test } from "vitest";
 import { ArchilSandboxSession } from "../src/index.js";
 import { localSandbox } from "./local-sandbox.js";
+import type { Sandbox } from "disk";
 
 let root: string;
+let sandbox: Sandbox;
 let session: ArchilSandboxSession;
 
 beforeEach(() => {
   const local = localSandbox();
   root = local.root;
+  sandbox = local.sandbox;
   session = new ArchilSandboxSession(local.sandbox);
 });
 
@@ -136,4 +139,40 @@ test("aborting a spawned process kills it and rejects wait with the reason", asy
   controller.abort(reason);
 
   await assert.rejects(Promise.resolve(process.wait()), (error: unknown) => error === reason);
+});
+
+test("a session's working directory is where commands start, not only where paths resolve", async () => {
+  mkdirSync(join(root, "work"));
+  const scoped = new ArchilSandboxSession(sandbox, { workingDirectory: `${root}/work` });
+
+  await scoped.writeTextFile({ path: "note.txt", content: "here" });
+  const result = await scoped.run({ command: "pwd; cat note.txt" });
+
+  assert.equal(result.stdout, `${root}/work\nhere`);
+});
+
+test("aborting run rejects with the reason and leaves nothing unhandled", async () => {
+  const controller = new AbortController();
+  const reason = new Error("stop");
+  setTimeout(() => controller.abort(reason), 100);
+
+  await assert.rejects(session.run({ command: "sleep 30", abortSignal: controller.signal }), (error: unknown) => error === reason);
+  // Let a stray rejection from the output drain surface before the test ends.
+  await new Promise((resolve) => setTimeout(resolve, 50));
+});
+
+test("a failed write leaves the original file and no temporary file behind", async () => {
+  writeFileSync(join(root, "keep.txt"), "original");
+  const controller = new AbortController();
+  const never = new ReadableStream<Uint8Array>({
+    start(c) {
+      c.enqueue(new TextEncoder().encode("partial"));
+    },
+  });
+  setTimeout(() => controller.abort(new Error("stop")), 200);
+
+  await assert.rejects(session.writeFile({ path: "keep.txt", content: never, abortSignal: controller.signal }), /stop/);
+
+  assert.equal(readFileSync(join(root, "keep.txt"), "utf8"), "original");
+  assert.deepEqual(readdirSync(root), ["keep.txt"]);
 });

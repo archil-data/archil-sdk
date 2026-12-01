@@ -46,6 +46,7 @@ export function createArchilSandboxSession(
 const NOT_FOUND_EXIT_CODE = 3;
 const WRONG_TYPE_EXIT_CODE = 4;
 const PATH_ENV = "ARCHIL_AI_SDK_PATH";
+const TEMP_ENV = "ARCHIL_AI_SDK_TEMP";
 
 // Commands run under /bin/sh, so these scripts are POSIX sh. The path arrives
 // in an environment variable so it is never parsed as shell syntax.
@@ -110,8 +111,10 @@ if [ -d "$p" ]; then
   echo "Is a directory" >&2
   exit ${WRONG_TYPE_EXIT_CODE}
 fi
+tmp=$${TEMP_ENV}
 mkdir -p -- "$(dirname -- "$p")"
-cat > "$p"
+cat > "$tmp"
+mv -f -- "$tmp" "$p"
 `;
 
 /**
@@ -156,6 +159,9 @@ export class ArchilSandboxSession implements SandboxSession {
     const stderr = new TextCapture(maxOutputLength);
     const process = await this.start(command, { workingDirectory, env });
     const drained = drainOutput(process, (stream, data) => (stream === "stdout" ? stdout : stderr).append(data));
+    // Awaited on success; an abort disconnects the process and fails the
+    // drain, which must not surface as an unhandled rejection.
+    drained.catch(() => {});
     try {
       const result = await waitForExit(process, abortSignal);
       await drained;
@@ -360,9 +366,13 @@ export class ArchilSandboxSession implements SandboxSession {
       collectOutput?: boolean;
     },
   ): Promise<NativeProcess> {
-    // Without a working directory the process starts in the sandbox default,
-    // which is the base directory by definition, so skip resolving it.
-    const cwd = options.workingDirectory === undefined ? undefined : await this.resolvePath(options.workingDirectory);
+    // Without a working directory the process starts in the session's base
+    // directory. When that is not yet known it is the sandbox default, so
+    // starting there needs no lookup.
+    const cwd =
+      options.workingDirectory === undefined
+        ? this.knownWorkingDirectory
+        : await this.resolvePath(options.workingDirectory);
     const process = await this.sandbox.run(command, {
       cwd,
       env: options.env,
@@ -383,8 +393,12 @@ export class ArchilSandboxSession implements SandboxSession {
 
   private async writeStream(path: string, content: ReadableStream<Uint8Array>, abortSignal: AbortSignal | undefined) {
     const absolute = await this.resolvePath(path);
+    // Written beside the target and renamed over it, so a failed write leaves
+    // the original intact. The session names the temporary file so it can
+    // remove it after a kill, which the script cannot trap.
+    const temp = `${absolute.slice(0, absolute.lastIndexOf("/") + 1)}.archil-ai-sdk-write-${crypto.randomUUID()}`;
     const process = await this.start(WRITE_FILE_SCRIPT, {
-      env: { [PATH_ENV]: absolute },
+      env: { [PATH_ENV]: absolute, [TEMP_ENV]: temp },
       keepStdinOpen: true,
       collectOutput: true,
     });
@@ -393,8 +407,8 @@ export class ArchilSandboxSession implements SandboxSession {
       const reader = content.getReader();
       try {
         for (;;) {
-          abortSignal?.throwIfAborted();
-          const { done, value } = await reader.read();
+          // A stalled input stream must not outlast an abort.
+          const { done, value } = await raceAbort(reader.read(), abortSignal);
           if (done) break;
           await process.sendInput(value);
         }
@@ -409,6 +423,7 @@ export class ArchilSandboxSession implements SandboxSession {
       }
     } catch (error) {
       await process.kill().catch(() => {});
+      await this.sandbox.exec(`rm -f -- "$${TEMP_ENV}"`, { env: { [TEMP_ENV]: temp } }).catch(() => {});
       throw error;
     } finally {
       removeAbortListener();

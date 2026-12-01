@@ -45,6 +45,7 @@ class LocalProcess {
   private ended = false;
   private wake: (() => void) | undefined;
   private iterated = false;
+  private failure: Error | undefined;
 
   readonly output: AsyncIterable<SandboxProcessOutput> = {
     [Symbol.asyncIterator]: () => {
@@ -95,7 +96,12 @@ class LocalProcess {
     this.child.kill("SIGKILL");
   }
 
-  async disconnect(): Promise<void> {}
+  // Like the real SDK, disconnecting a running process fails its output.
+  async disconnect(): Promise<void> {
+    if (this.ended) return;
+    this.failure = new Error("Process is disconnected");
+    this.wake?.();
+  }
 
   async wait(): Promise<SandboxProcessResult> {
     if (!this.iterated) for await (const _ of this.output) { /* drain */ }
@@ -106,6 +112,7 @@ class LocalProcess {
     for (;;) {
       const next = this.chunks.shift();
       if (next) yield next;
+      else if (this.failure) throw this.failure;
       else if (this.ended) return;
       else await new Promise<void>((resolve) => (this.wake = resolve));
     }

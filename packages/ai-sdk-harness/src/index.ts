@@ -162,8 +162,10 @@ async function ensureTemplate({
       try {
         created = await archil.sandboxes.create({ ...settings, name });
       } catch (error) {
-        if ((error as { status?: unknown }).status === 409) continue;
-        throw error;
+        if ((error as { status?: unknown }).status !== 409) throw error;
+        // Another process holds the name but the sandbox is not listed yet.
+        await waitForTemplate(name, deadline, abortSignal);
+        continue;
       }
       try {
         await runSetupCommands(created, setupCommands, abortSignal);
@@ -178,11 +180,15 @@ async function ensureTemplate({
     if (!["pending", "running", "stopping"].includes(existing.status)) {
       throw new Error(`Template sandbox "${name}" is ${existing.status}; delete it to rebuild the template.`);
     }
-    if (Date.now() > deadline) {
-      throw new Error(`Timed out waiting for template sandbox "${name}" to finish preparing.`);
-    }
-    await sleep(TEMPLATE_POLL_MS, abortSignal);
+    await waitForTemplate(name, deadline, abortSignal);
   }
+}
+
+async function waitForTemplate(name: string, deadline: number, abortSignal: AbortSignal | undefined): Promise<void> {
+  if (Date.now() > deadline) {
+    throw new Error(`Timed out waiting for template sandbox "${name}" to finish preparing.`);
+  }
+  await sleep(TEMPLATE_POLL_MS, abortSignal);
 }
 
 async function runSetupCommands(
