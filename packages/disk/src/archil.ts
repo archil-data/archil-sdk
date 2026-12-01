@@ -24,6 +24,8 @@ import { Sandboxes } from "./sandboxes.js";
 import { Tokens } from "./tokens.js";
 import { Workspace } from "./workspace.js";
 import { deriveS3BaseUrl, resolveBaseUrl } from "./regions.js";
+import { ArchilApiError } from "./errors.js";
+import { isHandshakeRejection } from "./http-core.js";
 import * as ops from "./generated/operations.js";
 import { completedExec, type ExecVmOptions, execVmBody, restExecBody } from "./exec-options.js";
 import type { ExecDiskResult } from "./types.js";
@@ -285,7 +287,7 @@ export class Archil {
           : { key, diskId: diskIdFromMount(mount) }),
     });
     this._execConnection ??= new ProcessConnection(
-      () => openProcessSocket(this._execSocket),
+      () => openProcessSocket(this._execSocket, () => this._execStreamRejection()),
       { maxChannels: EXEC_MAX_CHANNELS, server: messages.execEndpoint },
     );
     const connection = this._execConnection;
@@ -317,6 +319,28 @@ export class Archil {
     return handle;
   }
 
+
+  /**
+   * Why the exec endpoint refused a WebSocket, if it did. A refused handshake
+   * reaches the WebSocket as a bare error, so ask with a plain request, which
+   * the endpoint refuses the same way, or answers 426 when nothing refuses it.
+   */
+  private async _execStreamRejection(): Promise<Error | undefined> {
+    const get = this._client.GET as unknown as (path: string) => Promise<{ error?: unknown; response: Response }>;
+    let result: { error?: unknown; response: Response };
+    try {
+      result = await get(EXEC_STREAM_PATH);
+    } catch {
+      return undefined;
+    }
+    if (!isHandshakeRejection(result.response.status)) return undefined;
+    const body = result.error as { error?: string; code?: string } | undefined;
+    return new ArchilApiError(
+      body?.error ?? `API request failed with status ${result.response.status}`,
+      result.response.status,
+      body?.code,
+    );
+  }
 
   /**
    * Build an agent filesystem toolset spanning several disks at once. `mounts`

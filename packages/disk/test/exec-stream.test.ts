@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { afterEach, test, vi } from "vitest";
+import { json, startOrigin } from "./helpers/origin.js";
 import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
 import {
   ClientFrameSchema,
@@ -18,6 +19,8 @@ const { ExecEndpoint } = vi.hoisted(() => {
     static instances: ExecEndpoint[] = [];
     /** Answers every exec with this error instead of starting it. */
     static refuse?: { code: string; message: string };
+    /** Fails this many handshakes, as undici reports any refused one: a bare error, then a close. */
+    static failOpen = 0;
     readyState = 0;
     binaryType = "arraybuffer";
     bufferedAmount = 0;
@@ -31,6 +34,13 @@ const { ExecEndpoint } = vi.hoisted(() => {
       this.protocol = init.protocols[0] ?? "";
       ExecEndpoint.instances.push(this);
       queueMicrotask(() => {
+        if (ExecEndpoint.failOpen > 0) {
+          ExecEndpoint.failOpen--;
+          this.readyState = 3;
+          this.dispatchEvent(new Event("error"));
+          this.dispatchEvent(new Event("close"));
+          return;
+        }
         this.readyState = 1;
         this.dispatchEvent(new Event("open"));
       });
@@ -86,6 +96,7 @@ vi.mock("undici", async (importOriginal) => ({
 }));
 
 const { Archil } = await import("../src/archil.js");
+const { ArchilApiError } = await import("../src/errors.js");
 
 function archil() {
   // The channel code reads WebSocket's state constants from the global.
@@ -97,6 +108,7 @@ afterEach(() => {
   for (const socket of ExecEndpoint.instances) socket.close();
   ExecEndpoint.instances = [];
   ExecEndpoint.refuse = undefined;
+  ExecEndpoint.failOpen = 0;
   vi.unstubAllGlobals();
 });
 
@@ -201,4 +213,36 @@ test("an exec's terminal cannot be resized, and conflicting images are refused b
   const connections = ExecEndpoint.instances.length;
   await assert.rejects(client.exec({ stream: true, command: "true", baseImage: "a", imageId: "b" }), /mutually exclusive/);
   assert.equal(ExecEndpoint.instances.length, connections);
+});
+
+test("an exec handshake the endpoint refuses rejects with its error without retrying", async () => {
+  const control = await startOrigin(() => json({ success: false, error: "Invalid API key", code: "unauthorized" }, 401));
+  try {
+    vi.stubGlobal("WebSocket", ExecEndpoint);
+    ExecEndpoint.failOpen = Infinity;
+    const client = new Archil({ apiKey: "key-secret", region: "aws-us-east-1", baseUrl: control.url });
+    await assert.rejects(
+      client.exec({ stream: true, command: "true" }),
+      (error) => error instanceof ArchilApiError && error.status === 401 && error.code === "unauthorized" &&
+        error.message === "Invalid API key",
+    );
+    assert.equal(ExecEndpoint.instances.length, 1);
+    assert.deepEqual(control.requests.map((r) => `${r.method} ${r.url.pathname}`), ["GET /api/exec/stream"]);
+  } finally {
+    await control.close();
+  }
+});
+
+test("an exec handshake that fails while the endpoint accepts requests is retried", async () => {
+  const control = await startOrigin(() => ({ status: 426, body: "Upgrade Required" }));
+  try {
+    vi.stubGlobal("WebSocket", ExecEndpoint);
+    ExecEndpoint.failOpen = 1;
+    const client = new Archil({ apiKey: "key-secret", region: "aws-us-east-1", baseUrl: control.url });
+    const process = await client.exec({ stream: true, command: "true" });
+    assert.equal(ExecEndpoint.instances.length, 2);
+    await process.disconnect();
+  } finally {
+    await control.close();
+  }
 });

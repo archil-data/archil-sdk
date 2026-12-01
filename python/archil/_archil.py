@@ -1,15 +1,18 @@
 from __future__ import annotations
 
+import json
 import os
 from dataclasses import dataclass
 from typing import Any, Literal, Optional, Union, overload
 from urllib.parse import urljoin, urlsplit, urlunsplit
 
 from websockets.asyncio.client import ClientConnection, connect as _websocket_connect
+from websockets.exceptions import InvalidStatus
 
 from . import _operations as ops
 from ._disks import _Disks
 from ._http import DEFAULT_MAX_THROTTLE_WAIT, _Transport
+from ._http_core import is_handshake_rejection
 from ._images import _Images
 from ._models import ExecResult, SandboxNetwork, SandboxTerminal, completed_exec, exec_vm_body
 from ._process_connection import ProcessConnection, open_process_socket
@@ -31,11 +34,27 @@ from ._tokens import _Tokens
 # generator can resolve workspace()'s return type. _workspace imports _archil
 # only lazily (inside methods), so this does not create an import cycle.
 from ._workspace import _Workspace
+from .errors import ArchilApiError
 
 
 async def _open_exec_socket(url: str, subprotocols: list[str], headers: dict[str, str]) -> ClientConnection:
     """Opens the exec endpoint's WebSocket; tests replace it."""
     return await _websocket_connect(url, subprotocols=subprotocols, additional_headers=headers)  # type: ignore[arg-type]
+
+
+async def _exec_stream_rejection(error: BaseException) -> Optional[Exception]:
+    """Why the exec endpoint refused a WebSocket, if it did: the refused
+    handshake's status and error."""
+    if not isinstance(error, InvalidStatus) or not is_handshake_rejection(error.response.status_code):
+        return None
+    status = error.response.status_code
+    try:
+        body = json.loads(error.response.body or b"")
+    except ValueError:
+        body = None
+    if not isinstance(body, dict):
+        body = {}
+    return ArchilApiError(body.get("error") or f"API request failed with status {status}", status, body.get("code"))
 
 
 @dataclass
@@ -309,7 +328,9 @@ class _Archil:
                 return lambda: _open_exec_socket(url, [PROTOCOL], headers)
 
             self._exec_connection = ProcessConnection(
-                lambda: open_process_socket(prepare), max_channels=EXEC_MAX_CHANNELS, server=messages.exec_endpoint
+                lambda: open_process_socket(prepare, _exec_stream_rejection),
+                max_channels=EXEC_MAX_CHANNELS,
+                server=messages.exec_endpoint,
             )
         connection = self._exec_connection
 

@@ -12,7 +12,7 @@ import pytest
 from websockets.protocol import State
 
 import archil._archil as archil_module
-from archil import Archil, ExecMountSpec, SandboxEgressPolicy, SandboxEgressRule, SandboxEgressTransform, SandboxNetwork
+from archil import Archil, ArchilApiError, ExecMountSpec, SandboxEgressPolicy, SandboxEgressRule, SandboxEgressTransform, SandboxNetwork
 from archil_api_types import process_pb2 as pb
 from conftest import CP_BASE, S3_BASE, ok_envelope
 
@@ -200,3 +200,47 @@ async def test_closing_the_client_closes_streamed_exec_connections(client):
     await asyncio.sleep(0.05)
     assert ExecEndpoint.instances[0].closed
     assert not process.connected
+
+
+def _refused_handshake(status: int, body: dict[str, Any]):
+    from websockets.datastructures import Headers
+    from websockets.exceptions import InvalidStatus
+    from websockets.http11 import Response
+
+    return InvalidStatus(Response(status, "", Headers(), json.dumps(body).encode()))
+
+
+@pytest.mark.asyncio
+async def test_an_exec_handshake_the_endpoint_refuses_raises_its_error_without_retrying(client, monkeypatch):
+    attempts = 0
+
+    async def open_socket(url: str, subprotocols: list[str], headers: dict[str, str]) -> ExecEndpoint:
+        nonlocal attempts
+        attempts += 1
+        raise _refused_handshake(401, {"success": False, "error": "Invalid API key", "code": "unauthorized"})
+
+    monkeypatch.setattr(archil_module, "_open_exec_socket", open_socket)
+    with pytest.raises(ArchilApiError) as error:
+        await client.exec.aio(stream=True, command="true")
+    assert (error.value.status, error.value.code, str(error.value)) == (401, "unauthorized", "Invalid API key")
+    assert attempts == 1
+
+
+@pytest.mark.asyncio
+async def test_an_exec_handshake_refused_as_unavailable_is_retried(client, monkeypatch):
+    import archil._process_connection as connection_module
+
+    monkeypatch.setattr(connection_module, "_retry_delay", lambda _attempt: 0)
+    attempts = 0
+
+    async def open_socket(url: str, subprotocols: list[str], headers: dict[str, str]) -> ExecEndpoint:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise _refused_handshake(503, {"success": False, "code": "membership_check_unavailable"})
+        return ExecEndpoint(url, subprotocols, headers)
+
+    monkeypatch.setattr(archil_module, "_open_exec_socket", open_socket)
+    process = await client.exec.aio(stream=True, command="true")
+    assert attempts == 2
+    await process.disconnect.aio()

@@ -35,16 +35,23 @@ def open_sandbox_socket(
 
 async def open_process_socket(
     prepare: Callable[[], Awaitable[Callable[[], Awaitable[ClientConnection]]]],
+    rejection: Optional[Callable[[BaseException], Awaitable[Optional[Exception]]]] = None,
 ) -> ClientConnection:
     """Open a process connection, retrying a socket that fails to open. ``prepare``
     runs before each attempt and returns how to open the socket; its own
-    failures, such as an API error fetching the endpoint, are not retried."""
+    failures, such as an API error fetching the endpoint, are not retried.
+    ``rejection`` says whether a socket that failed to open was refused by the
+    server; that error is raised at once, since opening again cannot help.
+    packages/disk/src/process-connection.ts's openProcessSocket is the counterpart."""
     attempt = 0
     while True:
         open_socket = await prepare()
         try:
             return await open_socket()
         except (OSError, WebSocketException, asyncio.TimeoutError) as exc:
+            refused = await rejection(exc) if rejection is not None else None
+            if refused is not None:
+                raise refused from exc
             if attempt >= _MAX_RETRIES:
                 raise connection_error(messages.connection_failed_after(attempt + 1)) from exc
         await asyncio.sleep(_retry_delay(attempt))

@@ -62,9 +62,13 @@ export function openSandboxSocket(
  * Opens a process connection, retrying a socket that fails to open. `prepare`
  * runs before each attempt and returns how to create the socket; its own
  * failures, such as an API error fetching the endpoint, are not retried.
+ * `rejection` says whether a socket that failed to open was refused by the
+ * server; that error is thrown at once, since opening again cannot help.
+ * python/archil/_process_connection.py's open_process_socket is the counterpart.
  */
 export async function openProcessSocket(
   prepare: () => Promise<() => WebSocket>,
+  rejection?: (error: unknown) => Promise<Error | undefined>,
 ): Promise<WebSocket> {
   for (let attempt = 0; ; attempt++) {
     const createSocket = await prepare();
@@ -78,6 +82,8 @@ export async function openProcessSocket(
       try {
         socket?.close();
       } catch {}
+      const refused = await rejection?.(error);
+      if (refused) throw refused;
       if (attempt >= MAX_RETRIES) {
         throw Object.assign(connectionError(messages.connectionFailedAfter(attempt + 1)), { cause: error });
       }
