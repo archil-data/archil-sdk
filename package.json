@@ -5,8 +5,7 @@
     "typecheck": "pnpm -r --parallel run typecheck",
     "test": "pnpm -r --parallel run test",
     "build": "pnpm -r run build",
-    "generate:spec": "node scripts/generate-spec.mjs",
-    "release": "pnpm build && changeset publish"
+    "generate:spec": "node scripts/generate-spec.mjs"
   },
   "devDependencies": {
     "@changesets/cli": "^3.0.0-next.5"

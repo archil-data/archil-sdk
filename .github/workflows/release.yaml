@@ -1,0 +1,108 @@
+name: Release
+
+# Every package in the workspace, in any language, is versioned by Changesets
+# and released by scripts/release/publish.mjs, which runs each package's own
+# `release` script. npm and PyPI trust this workflow, in the release
+# environment, to publish; that environment is limited to main, so a branch
+# can't publish by changing this file.
+on:
+  push:
+    branches:
+      - main
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  release:
+    # With changesets pending, opens or updates the Version Packages PR. Once
+    # that merges, publishes the new versions as releases and tags them.
+    name: Version packages, or release them
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: write
+      pull-requests: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 26
+
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 11
+
+      - uses: astral-sh/setup-uv@v8.1.0
+        with:
+          python-version: '3.12'
+          enable-cache: false
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build
+        run: pnpm build
+
+      - uses: changesets/action@v2.1.2
+        with:
+          version-script: bash .github/scripts/version-packages.sh
+          publish-script: node scripts/release/publish.mjs latest
+
+  prerelease:
+    # With changesets pending, publishes the packages they touch as prereleases
+    # on the next channel: npm's `next` tag and PyPI dev releases.
+    name: Prerelease unreleased changes
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 26
+
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 11
+
+      - uses: astral-sh/setup-uv@v8.1.0
+        with:
+          python-version: '3.12'
+          enable-cache: false
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      # Each package with unreleased changesets gets the next release's version
+      # plus a timestamp, like 1.16.0-next.20261201194134. Nothing is committed.
+      - id: version
+        name: Version
+        run: |
+          # changeset version fails when there are none, as after a release.
+          if ! find .changeset -name '*.md' ! -name README.md | grep -q .; then
+            echo "No unreleased changesets; nothing to prerelease."
+            exit 0
+          fi
+          bash .github/scripts/version-packages.sh --snapshot next
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+
+      - name: Build
+        if: steps.version.outputs.changed == 'true'
+        run: pnpm build
+
+      - name: Prerelease
+        if: steps.version.outputs.changed == 'true'
+        run: node scripts/release/publish.mjs next
