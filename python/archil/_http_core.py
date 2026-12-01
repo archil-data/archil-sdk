@@ -83,6 +83,13 @@ def is_throttled(status: int, code: Optional[str]) -> bool:
     return status == 429 or (status == 503 and code is not None and code in THROTTLED_CODES)
 
 
+def is_handshake_rejection(status: int) -> bool:
+    """Whether a refused WebSocket handshake's status means opening again cannot
+    help. 426 is what an upgrade-only endpoint answers a plain request when
+    nothing else refuses it."""
+    return status >= 400 and status != 426 and not is_transient_status(status)
+
+
 def retry_delay_ms(attempt: int, random: float) -> float:
     """Full jitter: a uniform delay up to an exponentially growing ceiling."""
     return random * min(RETRY_CAP_MS, RETRY_BASE_MS * 2**attempt)

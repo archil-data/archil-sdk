@@ -59,6 +59,35 @@ d.remove_user("token", user.identifier)
 d.delete()
 ```
 
+### Streaming an exec
+
+With `stream=True`, `archil.exec()` streams the command's input and output
+while it runs, instead of returning them when it exits. It takes the same
+options as a waiting exec, plus the process options `sandbox.run()` takes, and
+returns once the command has started with the same handle `sandbox.run()`
+returns:
+
+```python
+proc = archil.exec(
+    stream=True,
+    command="python3 train.py",
+    disks={"data": d},  # mounted at /mnt/archil/data, as for a waiting exec
+    base_image="python:3.12-slim",
+    vcpu_count=4,
+    mem_size_mib=8192,
+    timeout_seconds=3600,
+)
+for chunk in proc.output():
+    sys.stdout.buffer.write(chunk.data)
+exit_code = proc.wait().exit_code
+```
+
+Send input with `send_input()` and end it with `close_stdin()`. Streamed execs
+share connections: up to 32 run at once on one, and later ones reuse it, so an
+exec after the first skips connection setup. `kill()` and `disconnect()` both
+stop the command and its VM. `disks` may be omitted for a command that needs
+no disk, which takes the `workspace:exec` permission.
+
 ### Sandboxes
 
 Use `Archil.sandboxes` or the module-level helpers to manage persistent microVMs:

@@ -14,24 +14,44 @@ from websockets.protocol import State
 
 from ._http import _MAX_RETRIES, _retry_delay
 from ._process_core import ChannelCore, ConnectionCore, connection_error
-from ._process_spec import IDLE_MS, MAX_BUFFERED_WRITE, PROTOCOL, TOKEN_SUBPROTOCOL_PREFIX, messages
+from ._process_spec import IDLE_MS, MAX_BUFFERED_WRITE, MAX_CHANNELS, PROTOCOL, TOKEN_SUBPROTOCOL_PREFIX, messages
 
 # Opens a WebSocket to a URL offering the given subprotocols; tests replace it.
 SocketOpener = Callable[[str, list[str]], Awaitable[ClientConnection]]
 
 
-async def open_process_socket(
+def open_sandbox_socket(
     connection_endpoint: Callable[[], Awaitable[dict[str, str]]],
     open_socket: SocketOpener,
+) -> Awaitable[ClientConnection]:
+    """A sandbox's process connection, whose token travels as a subprotocol."""
+
+    async def prepare() -> Callable[[], Awaitable[ClientConnection]]:
+        endpoint = await connection_endpoint()
+        return lambda: open_socket(endpoint["url"], [PROTOCOL, f"{TOKEN_SUBPROTOCOL_PREFIX}{endpoint['token']}"])
+
+    return open_process_socket(prepare)
+
+
+async def open_process_socket(
+    prepare: Callable[[], Awaitable[Callable[[], Awaitable[ClientConnection]]]],
+    rejection: Optional[Callable[[BaseException], Awaitable[Optional[Exception]]]] = None,
 ) -> ClientConnection:
-    """Open a process connection, retrying a socket that fails to open. An error
-    fetching the endpoint, such as an API error, is not retried."""
+    """Open a process connection, retrying a socket that fails to open. ``prepare``
+    runs before each attempt and returns how to open the socket; its own
+    failures, such as an API error fetching the endpoint, are not retried.
+    ``rejection`` says whether a socket that failed to open was refused by the
+    server; that error is raised at once, since opening again cannot help.
+    packages/disk/src/process-connection.ts's openProcessSocket is the counterpart."""
     attempt = 0
     while True:
-        endpoint = await connection_endpoint()
+        open_socket = await prepare()
         try:
-            return await open_socket(endpoint["url"], [PROTOCOL, f"{TOKEN_SUBPROTOCOL_PREFIX}{endpoint['token']}"])
+            return await open_socket()
         except (OSError, WebSocketException, asyncio.TimeoutError) as exc:
+            refused = await rejection(exc) if rejection is not None else None
+            if refused is not None:
+                raise refused from exc
             if attempt >= _MAX_RETRIES:
                 raise connection_error(messages.connection_failed_after(attempt + 1)) from exc
         await asyncio.sleep(_retry_delay(attempt))
@@ -43,11 +63,14 @@ class ProcessConnection:
 
     def __init__(
         self,
-        connection_endpoint: Callable[[], Awaitable[dict[str, str]]],
-        open_socket: SocketOpener,
+        open_socket: Callable[[], Awaitable[ClientConnection]],
+        *,
+        max_channels: int = MAX_CHANNELS,
+        server: str = messages.sandbox_runtime,
     ) -> None:
-        self._endpoint = connection_endpoint
         self._open_socket = open_socket
+        self._max_channels = max_channels
+        self._server = server
         self._opening: Optional[asyncio.Future[_BinaryConnection]] = None
         self._binary: Optional[_BinaryConnection] = None
         # Every open connection, including ones a drain or full channel table left behind.
@@ -77,14 +100,14 @@ class ProcessConnection:
 
     async def _connect(self) -> _BinaryConnection:
         generation = self._generation
-        socket = await open_process_socket(self._endpoint, self._open_socket)
+        socket = await self._open_socket()
         if generation != self._generation:
             await socket.close()
             raise connection_error(messages.opening_cancelled)
         if socket.subprotocol != PROTOCOL:
             await socket.close()
-            raise connection_error(messages.unsupported_protocol(messages.sandbox_runtime, PROTOCOL))
-        binary = _BinaryConnection(socket, lambda: self._live.discard(binary))
+            raise connection_error(messages.unsupported_protocol(self._server, PROTOCOL))
+        binary = _BinaryConnection(socket, self._max_channels, lambda: self._live.discard(binary))
         self._live.add(binary)
         self._binary = binary
         return binary
@@ -106,7 +129,7 @@ class ProcessConnection:
 class _BinaryConnection:
     """Runs a connection core over a WebSocket."""
 
-    def __init__(self, socket: ClientConnection, on_closed: Callable[[], None]) -> None:
+    def __init__(self, socket: ClientConnection, max_channels: int, on_closed: Callable[[], None]) -> None:
         self._socket = socket
         self._on_closed = on_closed
         self._loop = asyncio.get_running_loop()
@@ -115,7 +138,7 @@ class _BinaryConnection:
         self._buffered = 0
         self._writer: Optional[asyncio.Task[None]] = None
         self._closing: Optional[asyncio.Task[None]] = None
-        self.core = ConnectionCore(self)
+        self.core = ConnectionCore(self, max_channels)
         self._reader = self._loop.create_task(self._read())
 
     async def _read(self) -> None:

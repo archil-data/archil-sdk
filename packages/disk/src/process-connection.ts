@@ -10,6 +10,7 @@ import { ChannelCore, ConnectionCore, connectionError, type ConnectionHost } fro
 import {
   IDLE_MS,
   MAX_BUFFERED_WRITE,
+  MAX_CHANNELS,
   PROTOCOL,
   TOKEN_SUBPROTOCOL_PREFIX,
   messages,
@@ -47,17 +48,33 @@ export interface ProcessEndpoint {
   token: string;
 }
 
-async function openProcessSocket(
+/** A sandbox's process connection, whose token travels as a subprotocol. */
+export function openSandboxSocket(
   connectionEndpoint: () => Promise<ProcessEndpoint>,
 ): Promise<WebSocket> {
-  for (let attempt = 0; ; attempt++) {
+  return openProcessSocket(async () => {
     const endpoint = await connectionEndpoint();
+    return () => new WebSocket(endpoint.url, [PROTOCOL, `${TOKEN_SUBPROTOCOL_PREFIX}${endpoint.token}`]);
+  });
+}
+
+/**
+ * Opens a process connection, retrying a socket that fails to open. `prepare`
+ * runs before each attempt and returns how to create the socket; its own
+ * failures, such as an API error fetching the endpoint, are not retried.
+ * `rejection` says whether a socket that failed to open was refused by the
+ * server; that error is thrown at once, since opening again cannot help.
+ * python/archil/_process_connection.py's open_process_socket is the counterpart.
+ */
+export async function openProcessSocket(
+  prepare: () => Promise<() => WebSocket>,
+  rejection?: (error: unknown) => Promise<Error | undefined>,
+): Promise<WebSocket> {
+  for (let attempt = 0; ; attempt++) {
+    const createSocket = await prepare();
     let socket: WebSocket | undefined;
     try {
-      socket = new WebSocket(
-        endpoint.url,
-        [PROTOCOL, `${TOKEN_SUBPROTOCOL_PREFIX}${endpoint.token}`],
-      );
+      socket = createSocket();
       socket.binaryType = "arraybuffer";
       await waitForSocketOpen(socket);
       return socket;
@@ -65,12 +82,21 @@ async function openProcessSocket(
       try {
         socket?.close();
       } catch {}
+      const refused = await rejection?.(error);
+      if (refused) throw refused;
       if (attempt >= MAX_RETRIES) {
         throw Object.assign(connectionError(messages.connectionFailedAfter(attempt + 1)), { cause: error });
       }
     }
     await retrySleep(attempt);
   }
+}
+
+export interface ProcessConnectionOptions {
+  /** Channels one connection carries at once; another connection opens past it. */
+  maxChannels?: number;
+  /** Names the server in the error for one that does not speak the protocol. */
+  server?: string;
 }
 
 /** Owns only the client connection. A disconnected transport never retries START. */
@@ -80,7 +106,15 @@ export class ProcessConnection {
   /** Every open connection, including ones a drain or full channel table left behind. */
   private readonly live = new Set<BinaryConnection>();
   private generation = 0;
-  constructor(private readonly endpoint: () => Promise<ProcessEndpoint>) {}
+  private readonly maxChannels: number;
+  private readonly server: string;
+  constructor(
+    private readonly openSocket: () => Promise<WebSocket>,
+    options: ProcessConnectionOptions = {},
+  ) {
+    this.maxChannels = options.maxChannels ?? MAX_CHANNELS;
+    this.server = options.server ?? messages.sandboxRuntime;
+  }
 
   async open(): Promise<ChannelCore> {
     for (;;) {
@@ -100,16 +134,16 @@ export class ProcessConnection {
 
   private async connect(): Promise<BinaryConnection> {
     const generation = this.generation;
-    const socket = await openProcessSocket(this.endpoint);
+    const socket = await this.openSocket();
     if (generation !== this.generation) {
       socket.close();
       throw connectionError(messages.openingCancelled);
     }
     if (socket.protocol !== PROTOCOL) {
       socket.close();
-      throw connectionError(messages.unsupportedProtocol(messages.sandboxRuntime, PROTOCOL));
+      throw connectionError(messages.unsupportedProtocol(this.server, PROTOCOL));
     }
-    const binary = new BinaryConnection(socket, () => this.live.delete(binary));
+    const binary = new BinaryConnection(socket, this.maxChannels, () => this.live.delete(binary));
     this.live.add(binary);
     this.binary = binary;
     return binary;
@@ -137,9 +171,10 @@ class BinaryConnection implements ConnectionHost {
 
   constructor(
     private readonly socket: WebSocket,
+    maxChannels: number,
     private readonly onClosed: () => void,
   ) {
-    this.core = new ConnectionCore(this);
+    this.core = new ConnectionCore(this, maxChannels);
     socket.addEventListener("message", (message) => {
       this.core.receive(new Uint8Array(message.data as ArrayBuffer));
       this.pollWritable();

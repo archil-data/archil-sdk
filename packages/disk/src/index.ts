@@ -1,14 +1,15 @@
-import { Archil, type ArchilOptions, type ExecMount, type ExecOptions } from "./archil.js";
+import { Archil, type ArchilOptions, type ExecMount, type ExecOptions, type ExecStreamOptions } from "./archil.js";
 import type { CreateDiskRequest, ApiTokenResponse, CreateApiTokenRequest, ExecDiskResult } from "./types.js";
 import type { CreateDiskResult, ListDisksOptions } from "./disks.js";
 import type { Disk } from "./disk.js";
 import type { CreateSandboxRequest, ListSandboxesOptions } from "./sandboxes.js";
 import type { Sandbox, SandboxWaitOptions } from "./sandbox.js";
+import type { SandboxProcess } from "./sandbox-process.js";
 import type { ListTokensOptions } from "./tokens.js";
 import { Workspace } from "./workspace.js";
 
 export { Archil } from "./archil.js";
-export type { ArchilOptions, ExecMount, ExecMountSpec, ExecOptions } from "./archil.js";
+export type { ArchilOptions, ExecMount, ExecMountSpec, ExecOptions, ExecStreamOptions } from "./archil.js";
 export type { ExecNetwork, ExecVmOptions } from "./exec-options.js";
 export type { ArchilTlsOptions } from "./client.js";
 
@@ -220,12 +221,14 @@ export function deleteApiKey(id: string): Promise<void> {
 }
 
 /**
- * Run a command in a container with multiple disks mounted simultaneously,
- * each at its own relative path under `/mnt/archil`. Blocks until the
- * command completes and returns its stdout, stderr, exit code, and timing.
+ * Run a command with disks mounted, using the module-level client. See
+ * {@link Archil.exec}: it blocks until the command completes, or with
+ * `stream: true` resolves once the command has started.
  */
-export function exec(opts: ExecOptions): Promise<ExecDiskResult> {
-  return archil().exec(opts);
+export function exec(opts: ExecOptions): Promise<ExecDiskResult>;
+export function exec(opts: ExecStreamOptions): Promise<SandboxProcess>;
+export function exec(opts: ExecOptions | ExecStreamOptions): Promise<ExecDiskResult | SandboxProcess> {
+  return opts.stream ? archil().exec(opts) : archil().exec(opts);
 }
 
 /**

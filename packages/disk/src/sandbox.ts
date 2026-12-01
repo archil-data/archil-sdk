@@ -1,6 +1,7 @@
 import { SandboxDesktop } from "./sandbox-desktop.js";
 import { ControlCore, isSessionRejected } from "./process-core.js";
-import { ProcessConnection, type ProcessEndpoint } from "./process-connection.js";
+import { DEFAULT_TERMINAL_COLS, DEFAULT_TERMINAL_ROWS } from "./generated/process-spec.js";
+import { ProcessConnection, openSandboxSocket, type ProcessEndpoint } from "./process-connection.js";
 import type { components } from "@archildata/api-types";
 import type { ApiClient } from "./client.js";
 import * as ops from "./generated/operations.js";
@@ -242,7 +243,7 @@ export class Sandbox {
   constructor(data: SandboxWire, client: ApiClient) {
     this._client = client;
     this._apply(data);
-    this._processConnection = new ProcessConnection(() => this._connectionEndpoint());
+    this._processConnection = new ProcessConnection(() => openSandboxSocket(() => this._connectionEndpoint()));
     this.processes = new SandboxProcesses(this, () => this._processConnection.disconnect());
     this.files = new SandboxFiles(this);
     this.desktop = new SandboxDesktop(this);
@@ -308,8 +309,8 @@ export class Sandbox {
     const terminal =
       typeof options.terminal === "object"
         ? {
-            cols: options.terminal.cols ?? 80,
-            rows: options.terminal.rows ?? 24,
+            cols: options.terminal.cols ?? DEFAULT_TERMINAL_COLS,
+            rows: options.terminal.rows ?? DEFAULT_TERMINAL_ROWS,
           }
         : options.terminal;
     const process = await this._connectProcess("", 0, options, {

@@ -183,10 +183,11 @@ function createClient(
     baseUrl: "http://control.test",
     s3BaseUrl: "http://s3.test",
   });
-  client.exec = async (opts) => {
+  // Eve only runs blocking execs, so the fake implements just that overload.
+  client.exec = (async (opts: ExecOptions) => {
     calls.push(opts);
     return exec(opts);
-  };
+  }) as Archil["exec"];
   return client;
 }
 
@@ -213,7 +214,7 @@ function isControlParentSetupCommand(command: string): boolean {
 }
 
 function mountSpec(opts: ExecOptions, mountName: string): ExecMountSpec {
-  const mount = opts.disks[mountName];
+  const mount = opts.disks?.[mountName];
   assert.ok(isExecMountSpec(mount));
   return mount;
 }

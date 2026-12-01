@@ -13,12 +13,15 @@ import {
   ClientFrameSchema,
   Exit_Status,
   Limits,
+  SandboxEgressPolicy_Action,
+  SandboxSchema,
   ServerFrameSchema,
   type ClientFrame,
 } from "@archildata/api-types/process";
 import {
   DEFAULT_TERMINAL_COLS,
   DEFAULT_TERMINAL_ROWS,
+  EXEC_MOUNT_ROOT,
   MAX_CHANNELS,
   MAX_SAFE_OFFSET,
   codes,
@@ -77,9 +80,95 @@ export interface StartRequest {
   timeout_seconds?: number;
 }
 
+/** The VM an exec runs in, as the exec endpoint takes it. */
+export type ExecSandbox = MessageInitShape<typeof SandboxSchema>;
+
 export type ProcessRequest =
   | StartRequest
+  | { type: "exec"; start: Omit<StartRequest, "type">; sandbox: ExecSandbox }
   | { type: "attach"; process_id: string; offset: number; shared?: true };
+
+/** One disk an exec mounts, at its key under /mnt/archil. Only `key` and `diskId` are required. */
+export interface ExecMountInput {
+  key: string;
+  diskId: string;
+  subdirectory?: string;
+  readOnly?: boolean;
+  conditional?: boolean;
+  queueMs?: number;
+  checkoutPaths?: string[];
+}
+
+/** An egress policy as the SDKs' network options spell it. */
+export interface ExecEgressInput {
+  default: "allow" | "deny";
+  allow?: (string | { target: string; transform?: { headers?: Record<string, string> }; forward_url?: string })[];
+  deny?: string[];
+  drain_on_pause?: string[];
+}
+
+export interface ExecSandboxInput {
+  baseImage?: string;
+  imageId?: string;
+  vcpuCount?: number;
+  memSizeMib?: number;
+  egress?: ExecEgressInput;
+  mounts: ExecMountInput[];
+}
+
+/** The exec endpoint's VM for an exec's options. Throws before anything is sent if they conflict. */
+export function execSandbox(opts: ExecSandboxInput): ExecSandbox {
+  if (opts.baseImage !== undefined && opts.imageId !== undefined) throw stateError(messages.execImagesExclusive);
+  const sandbox: ExecSandbox = {
+    vcpus: opts.vcpuCount,
+    memoryMib: opts.memSizeMib,
+    // Where a waiting exec mounts each disk: under /mnt/archil at its key.
+    mounts: opts.mounts.map((mount) => ({
+      diskId: mount.diskId,
+      path: mount.key === "" ? EXEC_MOUNT_ROOT : `${EXEC_MOUNT_ROOT}/${mount.key}`,
+      subdirectory: mount.subdirectory,
+      readOnly: mount.readOnly ?? false,
+      conditional: mount.conditional ?? false,
+      queueMs: mount.queueMs === undefined ? undefined : BigInt(mount.queueMs),
+      checkoutPaths: mount.checkoutPaths ?? [],
+    })),
+  };
+  if (opts.egress) {
+    const egress = opts.egress;
+    sandbox.network = {
+      egress: {
+        defaultAction: egress.default === "allow" ? SandboxEgressPolicy_Action.ALLOW : SandboxEgressPolicy_Action.DENY,
+        allow: (egress.allow ?? []).map((rule) =>
+          typeof rule === "string"
+            ? { target: rule }
+            : {
+                target: rule.target,
+                transform: rule.transform ? { headers: rule.transform.headers ?? {} } : undefined,
+                forwardUrl: rule.forward_url,
+              }),
+        deny: egress.deny ?? [],
+        drainOnPause: egress.drain_on_pause ?? [],
+      },
+    };
+  }
+  if (opts.baseImage !== undefined) sandbox.image = { case: "baseImage", value: opts.baseImage };
+  else if (opts.imageId !== undefined) sandbox.image = { case: "imageId", value: opts.imageId };
+  return sandbox;
+}
+
+function startValue(request: Omit<StartRequest, "type">) {
+  const terminal =
+    request.terminal === true
+      ? { rows: DEFAULT_TERMINAL_ROWS, cols: DEFAULT_TERMINAL_COLS }
+      : request.terminal || undefined;
+  return {
+    command: request.command,
+    cwd: request.cwd,
+    terminal,
+    env: request.env,
+    timeoutSeconds: request.timeout_seconds === undefined ? undefined : BigInt(request.timeout_seconds),
+  };
+}
 
 export type ControlRequest =
   | { type: "kill"; process_id: string }
@@ -245,23 +334,12 @@ export class ChannelCore {
 
   request(request: ChannelRequest): void {
     switch (request.type) {
-      case "start": {
-        const terminal =
-          request.terminal === true
-            ? { rows: DEFAULT_TERMINAL_ROWS, cols: DEFAULT_TERMINAL_COLS }
-            : request.terminal || undefined;
-        this.connection.send(this.id, {
-          case: "start",
-          value: {
-            command: request.command,
-            cwd: request.cwd,
-            terminal,
-            env: request.env,
-            timeoutSeconds: request.timeout_seconds === undefined ? undefined : BigInt(request.timeout_seconds),
-          },
-        });
+      case "start":
+        this.connection.send(this.id, { case: "start", value: startValue(request) });
         break;
-      }
+      case "exec":
+        this.connection.send(this.id, { case: "exec", value: { start: startValue(request.start), sandbox: request.sandbox } });
+        break;
       case "attach":
         this.connection.send(this.id, {
           case: "attach",
@@ -516,7 +594,7 @@ export class ProcessCore implements ChannelListener {
     }
     this.channel = channel;
     channel.listener = this;
-    this.expected = request.type === "start" ? "started" : "attached";
+    this.expected = request.type === "attach" ? "attached" : "started";
     try {
       channel.request(request);
     } catch (error) {

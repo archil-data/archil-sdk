@@ -1,0 +1,97 @@
+[
+  {
+    "name": "an exec sends its command and its VM in one request",
+    "steps": [
+      {
+        "exec": "p",
+        "request": { "command": "cat", "cwd": "/work", "env": { "A": "1" }, "timeout_seconds": 60, "terminal": true },
+        "options": {
+          "baseImage": "python:3.12",
+          "vcpuCount": 4,
+          "memSizeMib": 8192,
+          "egress": {
+            "default": "deny",
+            "allow": ["pypi.org", { "target": "api.example.com", "transform": { "headers": { "x-key": "v" } }, "forward_url": "https://proxy.example.com" }],
+            "deny": ["10.0.0.0/8"],
+            "drain_on_pause": ["db.example.com"]
+          },
+          "mounts": [
+            { "key": "data", "diskId": "dsk-0123456789abcdef", "subdirectory": "sub", "readOnly": true, "conditional": true, "queueMs": 500, "checkoutPaths": ["a/b"] },
+            { "key": "", "diskId": "dsk-fedcba9876543210" }
+          ]
+        },
+        "expect": {
+          "sent": [
+            {
+              "channelId": 1,
+              "exec": {
+                "start": { "command": "cat", "cwd": "/work", "terminal": { "rows": 24, "cols": 80 }, "env": { "A": "1" }, "timeoutSeconds": "60" },
+                "sandbox": {
+                  "baseImage": "python:3.12",
+                  "vcpus": 4,
+                  "memoryMib": 8192,
+                  "network": {
+                    "egress": {
+                      "defaultAction": "DENY",
+                      "allow": [
+                        { "target": "pypi.org" },
+                        { "target": "api.example.com", "transform": { "headers": { "x-key": "v" } }, "forwardUrl": "https://proxy.example.com" }
+                      ],
+                      "deny": ["10.0.0.0/8"],
+                      "drainOnPause": ["db.example.com"]
+                    }
+                  },
+                  "mounts": [
+                    {
+                      "diskId": "dsk-0123456789abcdef",
+                      "path": "/mnt/archil/data",
+                      "subdirectory": "sub",
+                      "readOnly": true,
+                      "conditional": true,
+                      "queueMs": "500",
+                      "checkoutPaths": ["a/b"]
+                    },
+                    { "diskId": "dsk-fedcba9876543210", "path": "/mnt/archil" }
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      },
+      { "receive": { "channelId": 1, "started": { "processId": "exec_1" } }, "expect": { "process": { "p": { "ready": "ready", "id": "exec_1" } } } }
+    ]
+  },
+  {
+    "name": "an exec without options runs in the endpoint's defaults, from a built image if named",
+    "steps": [
+      {
+        "exec": "p",
+        "request": { "command": "true" },
+        "options": { "imageId": "img-1", "mounts": [] },
+        "expect": { "sent": [{ "channelId": 1, "exec": { "start": { "command": "true" }, "sandbox": { "imageId": "img-1" } } }] }
+      }
+    ]
+  },
+  {
+    "name": "an exec cannot name both a base image and a built image",
+    "steps": [
+      {
+        "exec": "p",
+        "request": { "command": "true" },
+        "options": { "baseImage": "a", "imageId": "b", "mounts": [] },
+        "expect": { "throws": "execImagesExclusive", "sent": [], "connection": { "channels": 0 } }
+      }
+    ]
+  },
+  {
+    "name": "an exec the endpoint refuses fails with its code",
+    "steps": [
+      { "exec": "p", "request": { "command": "true" }, "options": { "imageId": "img-1", "mounts": [] } },
+      {
+        "receive": { "channelId": 1, "error": { "code": "image_not_ready", "message": "Image has no finished build yet" } },
+        "expect": { "process": { "p": { "ready": { "text": "image_not_ready: Image has no finished build yet" } } } }
+      }
+    ]
+  }
+]

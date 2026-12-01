@@ -23,6 +23,7 @@ from ._process_spec import (
     CODE_UNSUPPORTED_EXIT_STATUS,
     DEFAULT_TERMINAL_COLS,
     DEFAULT_TERMINAL_ROWS,
+    EXEC_MOUNT_ROOT,
     MAX_CHANNELS,
     MAX_SAFE_OFFSET,
     messages,
@@ -67,6 +68,93 @@ _EXIT_STATUSES = {
     pb.Exit.CANCELLED: "cancelled",
     pb.Exit.TIMED_OUT: "timed_out",
 }
+
+
+def exec_sandbox(
+    *,
+    base_image: Optional[str] = None,
+    image_id: Optional[str] = None,
+    vcpu_count: Optional[int] = None,
+    mem_size_mib: Optional[int] = None,
+    egress: Optional[dict[str, Any]] = None,
+    mounts: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """The exec endpoint's VM for an exec's options. Raises before anything is sent if they conflict.
+
+    ``mounts`` are dicts of ``key`` (under /mnt/archil) and ``disk_id``, and
+    optionally ``subdirectory``, ``read_only``, ``conditional``, ``queue_ms`` and
+    ``checkout_paths``. ``egress`` is an egress policy as ``SandboxEgressPolicy.to_json()`` spells it.
+    """
+    if base_image is not None and image_id is not None:
+        raise state_error(messages.exec_images_exclusive)
+    sandbox: dict[str, Any] = {
+        # Where a waiting exec mounts each disk: under /mnt/archil at its key.
+        "mounts": [
+            {
+                "disk_id": mount["disk_id"],
+                "path": EXEC_MOUNT_ROOT if mount["key"] == "" else f"{EXEC_MOUNT_ROOT}/{mount['key']}",
+                "subdirectory": mount.get("subdirectory"),
+                "read_only": mount.get("read_only") or False,
+                "conditional": mount.get("conditional") or False,
+                "queue_ms": mount.get("queue_ms"),
+                "checkout_paths": mount.get("checkout_paths") or [],
+            }
+            for mount in mounts
+        ],
+    }
+    if vcpu_count is not None:
+        sandbox["vcpus"] = vcpu_count
+    if mem_size_mib is not None:
+        sandbox["memory_mib"] = mem_size_mib
+    if egress:
+        sandbox["network"] = {
+            "egress": {
+                "default_action": pb.SandboxEgressPolicy.ALLOW
+                if egress["default"] == "allow"
+                else pb.SandboxEgressPolicy.DENY,
+                "allow": [
+                    {"target": rule}
+                    if isinstance(rule, str)
+                    else {
+                        "target": rule["target"],
+                        "transform": {"headers": (rule.get("transform") or {}).get("headers") or {}}
+                        if rule.get("transform") is not None
+                        else None,
+                        "forward_url": rule.get("forward_url"),
+                    }
+                    for rule in egress.get("allow") or []
+                ],
+                "deny": egress.get("deny") or [],
+                "drain_on_pause": egress.get("drain_on_pause") or [],
+            }
+        }
+    if base_image is not None:
+        sandbox["base_image"] = base_image
+    elif image_id is not None:
+        sandbox["image_id"] = image_id
+    return sandbox
+
+
+def _start_value(request: dict[str, Any]) -> dict[str, Any]:
+    terminal = request.get("terminal")
+    if terminal is True:
+        terminal = {"rows": DEFAULT_TERMINAL_ROWS, "cols": DEFAULT_TERMINAL_COLS}
+    return {
+        "command": request["command"],
+        "cwd": request.get("cwd"),
+        "terminal": {"rows": terminal["rows"], "cols": terminal["cols"]} if terminal else None,
+        "env": request.get("env") or {},
+        "timeout_seconds": request.get("timeout_seconds"),
+    }
+
+
+def _message_init(value: Any) -> Any:
+    """Drops unset fields, which protobuf constructors refuse as None."""
+    if isinstance(value, dict):
+        return {key: _message_init(item) for key, item in value.items() if item is not None}
+    if isinstance(value, list):
+        return [_message_init(item) for item in value]
+    return value
 
 
 class ConnectionHost(Protocol):
@@ -174,7 +262,7 @@ class ConnectionCore:
             self.close()
 
     def send(self, channel_id: int, case: str, value: Any) -> None:
-        self.host.send(pb.ClientFrame(channel_id=channel_id, **{case: value}))
+        self.host.send(pb.ClientFrame(channel_id=channel_id, **{case: _message_init(value)}))
 
     def writable(self) -> None:
         """The socket can take writes again; send stdin that was waiting for it."""
@@ -243,17 +331,11 @@ class ChannelCore:
     def request(self, request: dict[str, Any]) -> None:
         kind = request["type"]
         if kind == "start":
-            terminal = request.get("terminal")
-            if terminal is True:
-                terminal = {"rows": DEFAULT_TERMINAL_ROWS, "cols": DEFAULT_TERMINAL_COLS}
-            start: dict[str, Any] = {"command": request["command"], "env": request.get("env") or {}}
-            if request.get("cwd") is not None:
-                start["cwd"] = request["cwd"]
-            if terminal:
-                start["terminal"] = {"rows": terminal["rows"], "cols": terminal["cols"]}
-            if request.get("timeout_seconds") is not None:
-                start["timeout_seconds"] = request["timeout_seconds"]
-            self._connection.send(self.id, "start", start)
+            self._connection.send(self.id, "start", _start_value(request))
+        elif kind == "exec":
+            self._connection.send(
+                self.id, "exec", {"start": _start_value(request["start"]), "sandbox": request["sandbox"]}
+            )
         elif kind == "attach":
             self._connection.send(
                 self.id,
@@ -492,7 +574,7 @@ class ProcessCore:
             raise state_error(messages.disconnected)
         self.channel = channel
         channel.listener = self
-        self._expected = "started" if request["type"] == "start" else "attached"
+        self._expected = "attached" if request["type"] == "attach" else "started"
         try:
             channel.request(request)
         except Exception as error:

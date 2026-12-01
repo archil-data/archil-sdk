@@ -49,6 +49,15 @@ export function isThrottled(status: number, code: string | undefined): boolean {
   return status === 429 || (status === 503 && code !== undefined && (THROTTLED_CODES as readonly string[]).includes(code));
 }
 
+/**
+ * Whether a refused WebSocket handshake's status means opening again cannot
+ * help. 426 is what an upgrade-only endpoint answers a plain request when
+ * nothing else refuses it.
+ */
+export function isHandshakeRejection(status: number): boolean {
+  return status >= 400 && status !== 426 && !isTransientStatus(status);
+}
+
 /** Full jitter: a uniform delay up to an exponentially growing ceiling. */
 export function retryDelayMs(attempt: number, random: number): number {
   return random * Math.min(RETRY_CAP_MS, RETRY_BASE_MS * 2 ** attempt);
