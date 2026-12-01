@@ -1,4 +1,3 @@
-import type { components } from "@archildata/api-types";
 import {
   type ApiClient,
   type ArchilTlsOptions,
@@ -27,7 +26,7 @@ import { deriveS3BaseUrl, resolveBaseUrl } from "./regions.js";
 import { ArchilApiError } from "./errors.js";
 import { isHandshakeRejection } from "./http-core.js";
 import * as ops from "./generated/operations.js";
-import { completedExec, type ExecVmOptions, execVmBody, restExecBody } from "./exec-options.js";
+import { completedExec, type ExecVmOptions, execVmBody } from "./exec-options.js";
 import type { ExecDiskResult } from "./types.js";
 
 export interface ArchilOptions {
@@ -256,11 +255,11 @@ export class Archil {
     }
     return completedExec<ExecDiskResult>(
       await ops.exec(this._client, {
-        body: restExecBody<components["schemas"]["ExecRequest"]>({
+        body: {
           ...execVmBody(opts),
           disks: opts.disks === undefined ? undefined : disks,
           command: opts.command,
-        }),
+        },
       }),
     );
   }

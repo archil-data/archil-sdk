@@ -32,15 +32,6 @@ export function execVmBody(options: ExecVmOptions | undefined): {
 }
 
 /**
- * @internal A REST exec request body. The generated types require its
- * server-defaulted `timeoutSeconds` and `async`; the SDK leaves both to the
- * server, so they are not sent.
- */
-export function restExecBody<T>(body: Omit<T, "timeoutSeconds" | "async">): T {
-  return body as T;
-}
-
-/**
  * @internal A REST exec's result as the SDK returns it: the completed one. The
  * API's `202` hand-off for a command still running after the request's wait is
  * not handled yet. python/archil/_models.py's completed_exec is the counterpart.

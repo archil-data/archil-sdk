@@ -1,7 +1,6 @@
-import type { components } from "@archildata/api-types";
 import type { ApiClient } from "./client.js";
 import { buildQuery } from "./api-fetch.js";
-import { completedExec, type ExecVmOptions, execVmBody, restExecBody } from "./exec-options.js";
+import { completedExec, type ExecVmOptions, execVmBody } from "./exec-options.js";
 import * as ops from "./generated/operations.js";
 import { ArchilS3Error, parseS3Error } from "./errors.js";
 import { parseXml } from "./s3xml.js";
@@ -640,7 +639,7 @@ export class Disk implements FileSystem {
     return completedExec<ExecResult>(
       await ops.execDisk(this._client, {
         params: { path: { id: this.id } },
-        body: restExecBody<components["schemas"]["ExecDiskRequest"]>({ ...execVmBody(options), command }),
+        body: { ...execVmBody(options), command },
       }),
     );
   }
