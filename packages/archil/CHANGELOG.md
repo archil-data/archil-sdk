@@ -1,5 +1,16 @@
 # archil
 
+## 0.1.2
+
+### Patch Changes
+
+- Updated dependencies [276acbf]
+- Updated dependencies [83a5af3]
+- Updated dependencies [83a5af3]
+- Updated dependencies [dc0c275]
+- Updated dependencies [b707a80]
+  - disk@1.16.0
+
 ## 0.1.1
 
 ### Patch Changes
