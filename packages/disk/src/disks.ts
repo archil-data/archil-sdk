@@ -1,6 +1,5 @@
-import type { components } from "@archildata/api-types";
 import type { ApiClient } from "./client.js";
-import { completedExec, type ExecVmOptions, execVmBody, restExecBody } from "./exec-options.js";
+import { completedExec, type ExecVmOptions, execVmBody } from "./exec-options.js";
 import * as ops from "./generated/operations.js";
 import { Disk, type ExecResult } from "./disk.js";
 import type { AuthorizedUser, CreateDiskRequest, DiskResponse } from "./types.js";
@@ -137,7 +136,7 @@ export class Disks {
     return completedExec<ExecResult>(
       await ops.execDisk(this._client, {
         params: { path: { id } },
-        body: restExecBody<components["schemas"]["ExecDiskRequest"]>({ ...execVmBody(options), command }),
+        body: { ...execVmBody(options), command },
       }),
     );
   }

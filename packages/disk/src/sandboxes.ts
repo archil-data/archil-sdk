@@ -14,11 +14,7 @@ import {
   waitForSandboxStart,
 } from "./sandbox.js";
 
-/** `on_timeout` and `labels` are newer than the minimum @archildata/api-types version. */
-type CreateSandboxWire = components["schemas"]["CreateSandboxRequest"] & {
-  on_timeout?: SandboxTimeoutAction;
-  labels?: Record<string, string>;
-};
+type CreateSandboxWire = components["schemas"]["CreateSandboxRequest"];
 
 export interface CreateSandboxRequest {
   /** Name for the sandbox. The server generates one when omitted. */
@@ -173,11 +169,10 @@ export class Sandboxes {
       ports: request.ports,
       ...(request.mounts !== undefined && { mounts: request.mounts.map(sandboxMountWire) }),
       labels: request.labels,
-    } satisfies Partial<CreateSandboxWire>;
+    } satisfies CreateSandboxWire;
     const { data } = await ops.createSandbox(this._client, {
       params: { query: { wait: options.wait ?? true } },
-      // Generated types require defaulted fields; omission lets the server choose them.
-      body: body as CreateSandboxWire,
+      body,
     });
     const sandbox = new Sandbox(data, this._client);
     return options.wait === false ? sandbox : waitForSandboxStart(sandbox);

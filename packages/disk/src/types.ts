@@ -28,13 +28,10 @@ export type S3User = components["schemas"]["S3User"];
 export type CreateApiTokenRequest = components["schemas"]["CreateApiTokenRequest"];
 export type ApiTokenResponse = components["schemas"]["ApiTokenResponse"];
 
-/** The API spec marks fields the server defaults as required; requests may omit them. */
-type ServerDefaulted<T, K extends keyof T> = Omit<T, K> & Partial<Pick<T, K>>;
-
-export type ExecDiskRequest = ServerDefaulted<components["schemas"]["ExecDiskRequest"], "timeoutSeconds" | "async">;
+export type ExecDiskRequest = components["schemas"]["ExecDiskRequest"];
 export type ExecDiskResult = components["schemas"]["ExecDiskResult"];
 export type ExecTiming = components["schemas"]["ExecTiming"];
-export type ExecRequest = ServerDefaulted<components["schemas"]["ExecRequest"], "timeoutSeconds" | "async">;
+export type ExecRequest = components["schemas"]["ExecRequest"];
 
 export type GrepDiskRequest = components["schemas"]["GrepDiskRequest"];
 export type GrepDiskResult = components["schemas"]["GrepDiskResult"];

@@ -4,7 +4,6 @@ import { ArchilError, ImageBuildError } from "./errors.js";
 import * as ops from "./generated/operations.js";
 
 type ImageWire = components["schemas"]["Image"];
-type CreateImageWire = components["schemas"]["CreateImageRequest"];
 
 export type ImageStatus = components["schemas"]["ImageState"];
 
@@ -138,13 +137,12 @@ export class Images {
 
   private async _request(request: BuildImageRequest): Promise<Image> {
     const { data } = await ops.createImage(this._client, {
-      // Generated types require defaulted fields; omission lets the server choose them.
       body: {
         source: request.source,
         registry_auth: request.registryAuth,
         vcpu_count: request.vcpuCount,
         mem_size_mib: request.memSizeMiB,
-      } as CreateImageWire,
+      },
     });
     return imageFromWire(data);
   }
