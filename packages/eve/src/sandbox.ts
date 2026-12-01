@@ -99,20 +99,9 @@ export function archilSandboxImplementation(options: ArchilSandboxOptions) {
       artifact: Readonly<ArchilSandboxArtifact>,
     ): Promise<{ connection: SandboxConnection; state: ArchilSandboxState }> {
       const name = sessionName(ctx.session.id);
-      let sandbox = await findByName(archil, name);
-      if (sandbox !== undefined && GONE_STATUSES.has(sandbox.status)) {
-        await clearGoneSandbox(archil, sandbox, name);
-        sandbox = undefined;
-      }
-      if (sandbox === undefined) {
-        try {
-          sandbox = await createSessionSandbox(archil, settings, name, artifact.templateName);
-        } catch (error) {
-          if (statusOf(error) !== 409) throw error;
-          sandbox = await findByName(archil, name);
-          if (sandbox === undefined) throw error;
-        }
-      }
+      const sandbox = await sessionSandbox(archil, name, () =>
+        createSessionSandbox(archil, settings, name, artifact.templateName),
+      );
       await ensureRunning(sandbox);
       await ensureWorkspace(sandbox);
       return { connection: connectSandbox(sandbox), state: { sandboxId: sandbox.id, sandboxName: name } };
@@ -270,18 +259,32 @@ async function ensureRunning(sandbox: Sandbox): Promise<void> {
 }
 
 /**
- * Free a session's name held by a sandbox that can't run again: delete a
- * failed one, then wait until no sandbox has the name, so the session can
- * create a fresh one.
+ * The sandbox holding a session's name, creating it when there is none.
+ * Concurrent starts converge on one sandbox: each pass re-reads the name, so
+ * a sandbox another start created is reused, and a create that loses the
+ * name to another start (409) reads it again. A sandbox that can't run again
+ * is deleted (failed) or waited out (deleting) before the name is reused.
  */
-async function clearGoneSandbox(archil: Archil, sandbox: Sandbox, name: string): Promise<void> {
-  if (sandbox.status === "failed") await deleteSandbox(sandbox);
+async function sessionSandbox(
+  archil: Archil,
+  name: string,
+  create: () => Promise<Sandbox>,
+): Promise<Sandbox> {
   const deadline = Date.now() + TRANSITION_WAIT_MS;
   for (;;) {
-    const current = await findByName(archil, name);
-    if (current === undefined || current.status === "deleted") return;
-    if (current.status === "failed") await deleteSandbox(current);
-    await waitOrTimeout(deadline, `Timed out waiting for Archil sandbox "${name}" to be deleted.`);
+    const existing = await findByName(archil, name);
+    if (existing !== undefined && existing.status !== "deleted") {
+      if (!GONE_STATUSES.has(existing.status)) return existing;
+      if (existing.status === "failed") await deleteSandbox(existing);
+      await waitOrTimeout(deadline, `Timed out waiting for Archil sandbox "${name}" to be deleted.`);
+      continue;
+    }
+    try {
+      return await create();
+    } catch (error) {
+      if (statusOf(error) !== 409) throw error;
+      await waitOrTimeout(deadline, `Timed out waiting for Archil sandbox "${name}" to be created.`);
+    }
   }
 }
 

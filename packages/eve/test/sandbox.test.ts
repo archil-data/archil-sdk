@@ -110,6 +110,22 @@ test("start replaces a session's failed sandbox with a fresh one", async () => {
   assert.equal(archil.sandboxes.size, 1);
 });
 
+test("concurrent starts after a failure converge on one fresh sandbox", async () => {
+  const archil = fakeArchil();
+  const provider = archilSandboxImplementation({ client: archil.client });
+  const { state } = await provider.start(SESSION, undefined, { templateName: null });
+  archil.byId(state.sandboxId)!.status = "failed";
+
+  const [a, b] = await Promise.all([
+    provider.start(SESSION, undefined, { templateName: null }),
+    provider.start(SESSION, undefined, { templateName: null }),
+  ]);
+
+  assert.equal(a.state.sandboxId, b.state.sandboxId);
+  assert.notEqual(a.state.sandboxId, state.sandboxId);
+  assert.equal(archil.sandboxes.size, 1);
+});
+
 test("start without a template creates a sandbox from the settings", async () => {
   const archil = fakeArchil();
   const provider = archilSandboxImplementation({ client: archil.client, namespace: "app", vcpuCount: 2 });
