@@ -196,3 +196,17 @@ test("writes go through symlinks and keep the file's mode", async () => {
   assert.equal(readFileSync(join(root, "target.sh"), "utf8"), "new");
   assert.equal(lstatSync(join(root, "target.sh")).mode & 0o777, 0o755);
 });
+
+test("a write through a symlink into another directory replaces the real file and leaves no temporary file", async () => {
+  mkdirSync(join(root, "real"));
+  writeFileSync(join(root, "real/config.json"), "{}", { mode: 0o600 });
+  symlinkSync("real/config.json", join(root, "config.json"));
+
+  await session.writeTextFile({ path: "config.json", content: '{"a":1}' });
+
+  assert.equal(lstatSync(join(root, "config.json")).isSymbolicLink(), true);
+  assert.equal(readFileSync(join(root, "real/config.json"), "utf8"), '{"a":1}');
+  assert.equal(lstatSync(join(root, "real/config.json")).mode & 0o777, 0o600);
+  assert.deepEqual(readdirSync(join(root, "real")), ["config.json"]);
+  assert.deepEqual(readdirSync(root).sort(), ["config.json", "real"]);
+});

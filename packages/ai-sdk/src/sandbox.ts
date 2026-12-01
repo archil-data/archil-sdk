@@ -105,16 +105,36 @@ fi
 rm -f -- "$p"
 `;
 
+// The file a write replaces: a symlink's final target, or the path itself
+// when it does not resolve (a new file, possibly in a new directory). The
+// temporary file goes beside it, so the rename that finishes the write stays
+// on one filesystem and is atomic. Sets $real and $tmp.
+const WRITE_TARGET = `
+real=$(readlink -f -- "$${PATH_ENV}" 2>/dev/null) || real=$${PATH_ENV}
+[ -n "$real" ] || real=$${PATH_ENV}
+tmp="$(dirname -- "$real")/$${TEMP_ENV}"
+`;
+
+// The input streams into the temporary file, which takes the replaced file's
+// mode and owner and is then renamed over it. Readers see the old file or the
+// new one, never part of either, and a failed or aborted stream leaves the
+// original untouched.
 const WRITE_FILE_SCRIPT = `set -eu
-p=$${PATH_ENV}
-if [ -d "$p" ]; then
+${WRITE_TARGET}
+if [ -d "$real" ]; then
   echo "Is a directory" >&2
   exit ${WRONG_TYPE_EXIT_CODE}
 fi
-tmp=$${TEMP_ENV}
-mkdir -p -- "$(dirname -- "$p")"
+mkdir -p -- "$(dirname -- "$real")"
 cat > "$tmp"
-cat -- "$tmp" > "$p"
+if [ -e "$real" ]; then
+  mode=$(stat -c %a -- "$real" 2>/dev/null || stat -f %Lp -- "$real") && chmod "$mode" "$tmp" || :
+  owner=$(stat -c %u:%g -- "$real" 2>/dev/null || stat -f %u:%g -- "$real") && chown "$owner" "$tmp" 2>/dev/null || :
+fi
+mv -f -- "$tmp" "$real"
+`;
+
+const REMOVE_WRITE_TEMP_SCRIPT = `${WRITE_TARGET}
 rm -f -- "$tmp"
 `;
 
@@ -396,12 +416,9 @@ export class ArchilSandboxSession implements SandboxSession {
 
   private async writeStream(path: string, content: ReadableStream<Uint8Array>, abortSignal: AbortSignal | undefined) {
     const absolute = await this.resolvePath(path);
-    // The input lands in a temporary file first and is copied onto the target
-    // only once complete, so a failed or aborted stream leaves the original.
-    // Copying rather than renaming writes through symlinks and keeps the
-    // file's mode and owner. The session names the temporary file so it can
-    // remove it after a kill, which the script cannot trap.
-    const temp = `${absolute.slice(0, absolute.lastIndexOf("/") + 1)}.archil-ai-sdk-write-${crypto.randomUUID()}`;
+    // The session names the temporary file so it can remove it after a kill,
+    // which the script cannot trap.
+    const temp = `.archil-ai-sdk-write-${crypto.randomUUID()}`;
     const process = await this.start(WRITE_FILE_SCRIPT, {
       workingDirectory: "/",
       env: { [PATH_ENV]: absolute, [TEMP_ENV]: temp },
@@ -429,7 +446,9 @@ export class ArchilSandboxSession implements SandboxSession {
       }
     } catch (error) {
       await process.kill().catch(() => {});
-      await this.sandbox.exec(`rm -f -- "$${TEMP_ENV}"`, { env: { [TEMP_ENV]: temp } }).catch(() => {});
+      await this.sandbox
+        .exec(REMOVE_WRITE_TEMP_SCRIPT, { cwd: "/", env: { [PATH_ENV]: absolute, [TEMP_ENV]: temp } })
+        .catch(() => {});
       throw error;
     } finally {
       removeAbortListener();
