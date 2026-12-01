@@ -39,5 +39,5 @@ turn with the AI SDK, so a local Ollama run often reports **inconclusive** (the
 script handles this gracefully). For a clean end-to-end run, point it at a free
 hosted OpenAI-compatible endpoint that fully supports tool calling — e.g. set
 `OLLAMA_BASE_URL` to that endpoint and supply its key. The reliable keyless,
-local real-LLM check is the **Python** example (`python-libs/disk/examples`),
+local real-LLM check is the **Python** example (`python/examples`),
 which goes through the OpenAI client and works against Ollama directly.

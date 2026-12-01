@@ -1,48 +1,50 @@
 # @archildata/ai-sdk
 
-Archil integration for [AI SDK](https://ai-sdk.dev/).
+[Archil](https://archil.com) for the [AI SDK](https://ai-sdk.dev/): filesystem tools over
+Archil disks, and Archil sandboxes as the sandbox your tools run in.
+
+Full documentation is at [docs.archil.com](https://docs.archil.com/integrations/ai-sdk).
 
 ## Install
 
 ```sh
-npm install disk @archildata/ai-sdk
+npm install ai disk @archildata/ai-sdk
 ```
 
-`disk` is a peer dependency. The Archil client reads standard Archil environment
-configuration, including `ARCHIL_API_KEY` and `ARCHIL_REGION`, unless you pass an existing `Archil`
-client.
+Set `ARCHIL_API_KEY` and `ARCHIL_REGION` so `disk` can reach your Archil account.
 
-## Disk Tools
+## Disk tools
 
-Use `createDiskTools` when the agent should have direct tools for an Archil disk or multi-disk workspace:
+`createDiskTools` gives an agent tools to read, write, list, search, and run commands
+against a disk:
 
 ```ts
+import { generateText } from "ai";
 import * as archil from "disk";
 import { createDiskTools } from "@archildata/ai-sdk";
 
 const disk = await archil.getDisk(process.env.ARCHIL_DISK_ID!);
-// or mount multiple disks as a workspace...
-const disk = archil.workspace({
-  source: { disk: await archil.getDisk(process.env.SOURCE_DISK_ID!), readOnly: true },
-  reports: await archil.getDisk(process.env.REPORTS_DISK_ID!),
-});
- 
+
 const { text } = await generateText({
   model: "anthropic/claude-sonnet-5",
   tools: createDiskTools(disk),
-  prompt: "Analyze source/sales/**/*.csv, find regional revenue trends, and write a concise report to reports/q2-revenue.md.",
+  prompt: "Summarize the CSV files under sales/ and write the summary to reports/sales.md.",
 });
 ```
 
-## Sandbox Session
+Pass a workspace from `archil.workspace({ ... })` instead of a disk to give the agent
+several disks at once.
 
-Use `createArchilSandboxSession` to give tools an Archil sandbox through the AI SDK's `experimental_sandbox`:
+## Sandbox session
+
+`createArchilSandboxSession` gives tools an Archil sandbox through `experimental_sandbox`:
 
 ```ts
-import { Archil } from "disk";
+import { generateText } from "ai";
+import * as archil from "disk";
 import { createArchilSandboxSession } from "@archildata/ai-sdk";
 
-const sandbox = await new Archil().sandboxes.create();
+const sandbox = await archil.createSandbox();
 
 const { text } = await generateText({
   model: "anthropic/claude-sonnet-5",
@@ -52,4 +54,6 @@ const { text } = await generateText({
 });
 ```
 
-Commands run with `/bin/sh`. Relative paths resolve against the sandbox's working directory. The session never starts, stops, or deletes the sandbox. For `HarnessAgent`, use [`@archildata/ai-sdk-harness`](../ai-sdk-harness).
+Commands run with `/bin/sh`, and relative paths resolve against the sandbox's working
+directory. To run coding agents such as Claude Code in a sandbox, use
+[`@archildata/ai-sdk-harness`](https://docs.archil.com/integrations/ai-sdk-harness).

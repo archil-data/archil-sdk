@@ -17,7 +17,7 @@ brew install ollama          # or see https://ollama.com/download
 ollama serve &               # start the local model server
 ollama pull qwen2.5:3b       # a small, tool-capable model (~1.9 GB)
 
-# from python-libs/disk, in your venv:
+# from python/, in your venv:
 pip install -e ".[openai-agents]"
 ```
 
