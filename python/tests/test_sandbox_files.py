@@ -28,10 +28,10 @@ def sandbox_json() -> dict:
 
 
 class FakeProcess:
-    def __init__(self, command, env, on_output, collect_output, content, gap) -> None:
+    def __init__(self, command, env, collect_output, content, gap) -> None:
         self.command = command
         self.env = env
-        self.on_output = on_output
+        self.outputs: asyncio.Queue[SandboxProcessOutput] = asyncio.Queue()
         self.collect_output = collect_output
         self.content = content
         self.gap = gap
@@ -49,14 +49,12 @@ class FakeProcess:
         count = int(data)
         chunk = self.content[self.position : self.position + count]
         size = f"{len(chunk)}\n".encode()
-        self.on_output(
-            SandboxProcessOutput("stdout", self.cursor + (1 if self.gap else 0), size)
-        )
+        self.outputs.put_nowait(SandboxProcessOutput("stdout", self.cursor + (1 if self.gap else 0), size))
         self.cursor += len(size)
         midpoint = max(1, len(chunk) // 2)
         for part in (chunk[:midpoint], chunk[midpoint:]):
             if part:
-                self.on_output(SandboxProcessOutput("stdout", self.cursor, part))
+                self.outputs.put_nowait(SandboxProcessOutput("stdout", self.cursor, part))
                 self.cursor += len(part)
         self.position += len(chunk)
         if len(chunk) < count and not self.result.done():
@@ -68,6 +66,15 @@ class FakeProcess:
                     stderr="",
                 )
             )
+
+    async def output(self):
+        while not (self.result.done() and self.outputs.empty()):
+            getting = asyncio.ensure_future(self.outputs.get())
+            await asyncio.wait((getting, self.result), return_when=asyncio.FIRST_COMPLETED)
+            if getting.done():
+                yield getting.result()
+            else:
+                getting.cancel()
 
     async def close_stdin(self) -> None:
         if not self.result.done():
@@ -106,11 +113,10 @@ class FakeSandbox:
         self.gap = gap
         self.started: list[FakeProcess] = []
 
-    async def run(self, command, *, env, on_output=None, collect_output=True):
+    async def run(self, command, *, env, collect_output=True):
         process = FakeProcess(
             command,
             env,
-            on_output,
             collect_output,
             self.content,
             self.gap,

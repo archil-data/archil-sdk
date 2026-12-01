@@ -135,6 +135,8 @@ def sync_usage() -> None:
     process.disconnect()
     resumed = sandbox.attach(process.id, offset=cursor)
     resumed.kill()
+    for output in sandbox.run("cat").output():
+        _output_data: bytes = output.data
     legacy_processes: SandboxProcesses = sandbox.processes
     legacy_process: SandboxProcess = legacy_processes.start("cat", collect_output=False)
     legacy_process.disconnect()
@@ -210,6 +212,8 @@ async def async_usage() -> None:
         await (await sandbox.stop.aio()).delete.aio()
         process = await sandbox.run.aio("cat", cwd="/workspace")
         await process.close_stdin.aio()
+        async for output in process.output.aio():
+            _output_stream: archil.SandboxProcessStream = output.stream
         _process_result = await process.wait.aio()
         legacy_process: SandboxProcess = await sandbox.processes.start.aio("cat", collect_output=False)
         await legacy_process.disconnect.aio()

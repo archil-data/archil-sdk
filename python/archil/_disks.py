@@ -1,7 +1,8 @@
 from __future__ import annotations
 
-from typing import AsyncIterator, Optional, Sequence
+from typing import Any, AsyncIterator, Optional, Sequence
 
+from . import _operations as ops
 from ._disk import _Disk
 from ._http import _Transport
 from ._models import (
@@ -32,9 +33,8 @@ class _Disks:
     async def _page(
         self, *, limit: Optional[int], cursor: Optional[str], name: Optional[str] = None
     ) -> tuple[list["_Disk"], Optional[str]]:
-        data, next_cursor = await self._transport.request_json_page(
-            "GET", "/api/disks", params={"limit": limit, "cursor": cursor, "name": name}
-        )
+        page = await ops.list_disks(self._transport, params={"limit": limit, "cursor": cursor, "name": name})
+        data, next_cursor = page["data"], page.get("nextCursor")
         # `data or []`: the list endpoint can come back as JSON `null` (Go nil
         # slice) for an empty account, which would otherwise raise TypeError.
         disks = [_Disk(self._transport, self._region, DiskData.from_json(d)) for d in (data or [])]
@@ -92,7 +92,7 @@ class _Disks:
             cursor = next_cursor
 
     async def get(self, id: str) -> "_Disk":
-        data = await self._transport.request_json("GET", f"/api/disks/{id}")
+        data = (await ops.get_disk(self._transport, id=id))["data"]
         return _Disk(self._transport, self._region, DiskData.from_json(data))
 
     async def create(
@@ -112,7 +112,7 @@ class _Disks:
         directory (e.g. ``RootAttrs(uid=1000, gid=1000, mode=0o755)`` so an
         unprivileged process can create entries under the mount root without
         a post-mount ``chown``). Creation-time only."""
-        body: dict = {"name": name}
+        body: Any = {"name": name}
         if mounts is not None:
             body["mounts"] = [m.to_json() for m in mounts]
         if allowed_ips is not None:
@@ -120,7 +120,7 @@ class _Disks:
         if root_attrs is not None:
             body["rootAttrs"] = root_attrs.to_json()
 
-        created = await self._transport.request_json("POST", "/api/disks", json=body)
+        created = (await ops.create_disk(self._transport, body=body))["data"]
         disk_id = created.get("diskId")
         if not disk_id:
             raise RuntimeError("API returned success but no diskId")

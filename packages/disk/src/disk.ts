@@ -1,13 +1,13 @@
+import type { components } from "@archildata/api-types";
 import type { ApiClient } from "./client.js";
 import { buildQuery } from "./api-fetch.js";
-import { type ExecVmOptions, execVmBody } from "./exec-options.js";
-import { unwrap, unwrapEmpty } from "./client.js";
+import { completedExec, type ExecVmOptions, execVmBody, restExecBody } from "./exec-options.js";
+import * as ops from "./generated/operations.js";
 import { ArchilS3Error, parseS3Error } from "./errors.js";
 import { parseXml } from "./s3xml.js";
 import {
   isTransientStatus,
   MAX_RETRIES,
-  retryApiRequest,
   retrySleep,
 } from "./retry.js";
 import type { FileSystem } from "./filesystem.js";
@@ -417,6 +417,12 @@ export class Disk implements FileSystem {
   readonly region: string;
   readonly createdAt: string;
   readonly fsHandlerStatus?: string;
+  /**
+   * Latest recorded time a client mounted the disk or refreshed its mount; a
+   * mounted client refreshes every few minutes. Reads and writes do not change it.
+   */
+  readonly lastMountedAt?: string;
+  /** @deprecated The API no longer returns it; use {@link lastMountedAt}. */
   readonly lastAccessed?: string;
   readonly activeDataBytes?: number;
   readonly totalDataBytes?: number;
@@ -450,7 +456,9 @@ export class Disk implements FileSystem {
     this.region = data.region;
     this.createdAt = data.createdAt;
     this.fsHandlerStatus = data.fsHandlerStatus;
-    this.lastAccessed = data.lastAccessed;
+    this.lastMountedAt = data.lastMountedAt ?? undefined;
+    // Only control planes from before lastMountedAt still send it.
+    this.lastAccessed = (data as { lastAccessed?: string }).lastAccessed;
     this.activeDataBytes = data.activeDataBytes;
     this.totalDataBytes = data.totalDataBytes;
     this.dataSize = data.activeDataBytes;
@@ -476,7 +484,7 @@ export class Disk implements FileSystem {
       region: this.region,
       createdAt: this.createdAt,
       fsHandlerStatus: this.fsHandlerStatus,
-      lastAccessed: this.lastAccessed,
+      lastMountedAt: this.lastMountedAt,
       activeDataBytes: this.activeDataBytes,
       totalDataBytes: this.totalDataBytes,
       monthlyUsage: this.monthlyUsage,
@@ -490,44 +498,16 @@ export class Disk implements FileSystem {
   }
 
   async addUser(user: DiskUser): Promise<AuthorizedUser> {
-    return unwrap(
-      retryApiRequest(
-        () =>
-          this._client.POST("/api/disks/{id}/users", {
-            params: { path: { id: this.id } },
-            body: user,
-          }),
-        "connect",
-      ),
-    );
+    const { data } = await ops.addDiskUser(this._client, { params: { path: { id: this.id } }, body: user });
+    return data;
   }
 
   async removeUser(userType: "token" | "awssts" | "s3", identifier: string): Promise<void> {
-    await unwrapEmpty(
-      retryApiRequest(
-        () =>
-          this._client.DELETE("/api/disks/{id}/users/{userType}", {
-            params: {
-              path: { id: this.id, userType },
-              query: { identifier },
-            },
-          }),
-        "connect",
-      ),
-    );
+    await ops.removeDiskUser(this._client, { params: { path: { id: this.id, userType }, query: { identifier } } });
   }
 
   async createToken(nickname: string): Promise<AuthorizedUser & { token: string; identifier: string }> {
-    const user = (await unwrap(
-      retryApiRequest(
-        () =>
-          this._client.POST("/api/disks/{id}/users", {
-            params: { path: { id: this.id } },
-            body: { type: "token", nickname },
-          }),
-        "connect",
-      ),
-    )) as AuthorizedUser;
+    const user = await this.addUser({ type: "token", nickname });
     if (!user.token || !user.identifier) {
       throw new Error("Server did not return a generated token");
     }
@@ -568,15 +548,7 @@ export class Disk implements FileSystem {
    * absent.
    */
   async listDelegations(): Promise<Delegation[]> {
-    const data = await unwrap(
-      retryApiRequest(
-        () =>
-          this._client.GET("/api/disks/{id}/delegations", {
-            params: { path: { id: this.id } },
-          }),
-        "transient",
-      ),
-    );
+    const { data } = await ops.listDelegations(this._client, { params: { path: { id: this.id } } });
     return data.delegations;
   }
 
@@ -595,16 +567,7 @@ export class Disk implements FileSystem {
    */
   async revokeDelegation(delegation: Pick<Delegation, "clientId" | "inodeId">): Promise<void> {
     const { clientId, inodeId } = delegation;
-    await unwrap(
-      retryApiRequest(
-        () =>
-          this._client.POST("/api/disks/{id}/revoke-delegation", {
-            params: { path: { id: this.id } },
-            body: { clientId, inodeId },
-          }),
-        "connect",
-      ),
-    );
+    await ops.revokeDelegation(this._client, { params: { path: { id: this.id } }, body: { clientId, inodeId } });
   }
 
   /**
@@ -619,75 +582,39 @@ export class Disk implements FileSystem {
     // One key for every attempt, so a retry after a timeout returns the branch
     // the first attempt created instead of a 409.
     const idempotencyKey = options.idempotencyKey ?? globalThis.crypto.randomUUID();
-    return unwrap(
-      retryApiRequest(
-        () =>
-          this._client.POST("/api/disks/{id}/branches", {
-            params: {
-              path: { id: this.id },
-              header: { "Idempotency-Key": idempotencyKey },
-            },
-            body: {
-              branch_name: options.name,
-              from_checkpoint_name: options.fromCheckpoint,
-              from_branch: options.fromBranch,
-            },
-          }),
-        "transient",
-      ),
-    );
+    const { data } = await ops.createBranch(this._client, {
+      params: {
+        path: { id: this.id },
+        header: { "Idempotency-Key": idempotencyKey },
+      },
+      body: {
+        branch_name: options.name,
+        from_checkpoint_name: options.fromCheckpoint,
+        from_branch: options.fromBranch,
+      },
+    });
+    return data;
   }
 
   /** List every branch of this disk, including branches of branches, in no particular order. */
   async listBranches(): Promise<Branch[]> {
-    return unwrap(
-      retryApiRequest(
-        () =>
-          this._client.GET("/api/disks/{id}/branches", {
-            params: { path: { id: this.id } },
-          }),
-        "transient",
-      ),
-    );
+    const { data } = await ops.listBranches(this._client, { params: { path: { id: this.id } } });
+    return data;
   }
 
   async getBranch(name: string): Promise<Branch> {
-    return unwrap(
-      retryApiRequest(
-        () =>
-          this._client.GET("/api/disks/{id}/branches/{name}", {
-            params: { path: { id: this.id, name } },
-          }),
-        "transient",
-      ),
-    );
+    const { data } = await ops.getBranch(this._client, { params: { path: { id: this.id, name } } });
+    return data;
   }
 
   async getAllowedIPs(): Promise<string[]> {
-    const data = await unwrap(
-      retryApiRequest(
-        () =>
-          this._client.GET("/api/disks/{id}/allowed-ips", {
-            params: { path: { id: this.id } },
-          }),
-        "transient",
-      ),
-    );
-    return (data as { allowedIps: string[] }).allowedIps;
+    const { data } = await ops.getAllowedIPs(this._client, { params: { path: { id: this.id } } });
+    return data.allowedIps;
   }
 
   async setAllowedIPs(allowedIps: string[]): Promise<string[]> {
-    const data = await unwrap(
-      retryApiRequest(
-        () =>
-          this._client.PUT("/api/disks/{id}/allowed-ips", {
-            params: { path: { id: this.id } },
-            body: { allowedIps },
-          }),
-        "transient",
-      ),
-    );
-    return (data as { allowedIps: string[] }).allowedIps;
+    const { data } = await ops.setAllowedIPs(this._client, { params: { path: { id: this.id } }, body: { allowedIps } });
+    return data.allowedIps;
   }
 
   async addAllowedIP(ip: string): Promise<string[]> {
@@ -702,15 +629,7 @@ export class Disk implements FileSystem {
   }
 
   async delete(): Promise<void> {
-    await unwrapEmpty(
-      retryApiRequest(
-        () =>
-          this._client.DELETE("/api/disks/{id}", {
-            params: { path: { id: this.id } },
-          }),
-        "connect",
-      ),
-    );
+    await ops.deleteDisk(this._client, { params: { path: { id: this.id } } });
   }
 
   /**
@@ -718,15 +637,11 @@ export class Disk implements FileSystem {
    * Blocks until the command completes and returns stdout, stderr, and exit code.
    */
   async exec(command: string, options?: ExecVmOptions): Promise<ExecResult> {
-    return unwrap<ExecResult>(
-      retryApiRequest(
-        () =>
-          this._client.POST("/api/disks/{id}/exec", {
-            params: { path: { id: this.id } },
-            body: { ...execVmBody(options), command },
-          }),
-        "connect",
-      ),
+    return completedExec<ExecResult>(
+      await ops.execDisk(this._client, {
+        params: { path: { id: this.id } },
+        body: restExecBody<components["schemas"]["ExecDiskRequest"]>({ ...execVmBody(options), command }),
+      }),
     );
   }
 
@@ -741,30 +656,25 @@ export class Disk implements FileSystem {
    * reported first), not the lexicographically first N.
    */
   async grep(opts: GrepOptions): Promise<GrepResult> {
-    return unwrap<GrepResult>(
-      retryApiRequest(
-        () =>
-          this._client.POST("/api/disks/{id}/grep", {
-            params: { path: { id: this.id } },
-            body: {
-              directory: opts.directory,
-              pattern: opts.pattern,
-              recursive: opts.recursive ?? false,
-              maxDurationSeconds: opts.maxDurationSeconds ?? 30,
-              concurrency: opts.concurrency ?? 50,
-              maxResults: opts.maxResults ?? 1000,
-              ignoreCase: opts.ignoreCase,
-              multiline: opts.multiline,
-              globs: opts.globs,
-              types: opts.types,
-              typesNot: opts.typesNot,
-              contextBefore: opts.contextBefore ?? 0,
-              contextAfter: opts.contextAfter ?? 0,
-            },
-          }),
-        "transient",
-      ),
-    );
+    const { data } = await ops.grepDisk(this._client, {
+      params: { path: { id: this.id } },
+      body: {
+        directory: opts.directory,
+        pattern: opts.pattern,
+        recursive: opts.recursive ?? false,
+        maxDurationSeconds: opts.maxDurationSeconds ?? 30,
+        concurrency: opts.concurrency ?? 50,
+        maxResults: opts.maxResults ?? 1000,
+        ignoreCase: opts.ignoreCase,
+        multiline: opts.multiline,
+        globs: opts.globs,
+        types: opts.types,
+        typesNot: opts.typesNot,
+        contextBefore: opts.contextBefore ?? 0,
+        contextAfter: opts.contextAfter ?? 0,
+      },
+    });
+    return data;
   }
 
   /**
@@ -779,24 +689,12 @@ export class Disk implements FileSystem {
    */
   async share(key: string, opts: ShareUrlOptions = {}): Promise<ShareUrlResult> {
     // The key and expiry go in the JSON body, so no path/query encoding is
-    // needed for keys containing "/" or other reserved characters. The share
-    // route isn't part of the typed control-plane API, so the call is untyped
-    // (the response is still validated and unwrapped below).
-    const body: { key: string; expiresIn?: number } = { key };
-    if (opts.expiresIn !== undefined) body.expiresIn = opts.expiresIn;
-
-    const call = this._client.POST as unknown as (
-      url: string,
-      init: Record<string, unknown>,
-    ) => Promise<{
-      data?: { success: boolean; data?: ShareUrlResult; error?: string };
-      error?: unknown;
-      response: Response;
-    }>;
-
-    return unwrap<ShareUrlResult>(
-      retryApiRequest(() => call(`/api/disks/${this.id}/share`, { body }), "connect"),
-    );
+    // needed for keys containing "/" or other reserved characters.
+    const { data } = await ops.createShareUrl(this._client, {
+      params: { path: { id: this.id } },
+      body: { key, expiresIn: opts.expiresIn },
+    });
+    return data;
   }
 
   /**

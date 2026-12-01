@@ -4,7 +4,7 @@ import asyncio
 import os
 from os import PathLike
 from pathlib import Path, PurePosixPath
-from typing import Any, Optional, Union
+from typing import Any, AsyncIterator, Optional, Union
 from uuid import uuid4
 
 from ._models import SandboxProcessOutput, SandboxProcessResult
@@ -37,30 +37,19 @@ done"""
 
 
 class _ProcessOutputReader:
+    """Reads a transfer process's stdout through its output iterator.
+    packages/disk/src/sandbox-files.ts's ProcessOutputReader is the JS counterpart."""
+
     def __init__(self) -> None:
-        self._exit_task: Optional[asyncio.Task[SandboxProcessResult]] = None
-        self._chunks: asyncio.Queue[Union[bytes, BaseException]] = asyncio.Queue()
         self._buffer = bytearray()
         self._stderr = bytearray()
         self._cursor = 0
-
-    def feed(self, output: SandboxProcessOutput) -> None:
-        if output.offset != self._cursor:
-            self._chunks.put_nowait(
-                RuntimeError(
-                    f"Sandbox process output gap: expected offset {self._cursor}, "
-                    f"received {output.offset}"
-                )
-            )
-            return
-        self._cursor += len(output.data)
-        if output.stream == "stdout":
-            self._chunks.put_nowait(output.data)
-        else:
-            self._stderr.extend(output.data)
+        self._process: Optional[_SandboxProcess] = None
+        self._output: Optional[AsyncIterator[SandboxProcessOutput]] = None
 
     def attach(self, process: _SandboxProcess) -> None:
-        self._exit_task = asyncio.create_task(process.wait())
+        self._process = process
+        self._output = process.output()
 
     async def read_line(self) -> bytes:
         while True:
@@ -79,38 +68,31 @@ class _ProcessOutputReader:
         return data
 
     async def wait(self) -> None:
-        if self._exit_task is None:
-            raise RuntimeError("File transfer process has not started")
-        _raise_for_result(await self._exit_task, self._stderr.decode(errors="replace"))
+        assert self._process is not None and self._output is not None
+        async for _output in self._output:
+            pass  # Drain trailing diagnostics.
+        _raise_for_result(await self._process.wait(), self._stderr.decode(errors="replace"))
 
     async def close(self) -> None:
-        if self._exit_task is not None:
-            await asyncio.gather(self._exit_task, return_exceptions=True)
+        if self._output is not None:
+            await self._output.aclose()  # type: ignore[attr-defined]
 
     async def _next_chunk(self) -> bytes:
-        if not self._chunks.empty():
-            return self._unwrap(self._chunks.get_nowait())
-        if self._exit_task is None:
-            raise RuntimeError("File transfer process has not started")
-
-        chunk_task = asyncio.create_task(self._chunks.get())
-        done, _ = await asyncio.wait(
-            (chunk_task, self._exit_task),
-            return_when=asyncio.FIRST_COMPLETED,
-        )
-        if chunk_task in done:
-            return self._unwrap(chunk_task.result())
-
-        chunk_task.cancel()
-        await asyncio.gather(chunk_task, return_exceptions=True)
-        _raise_for_result(self._exit_task.result(), self._stderr.decode(errors="replace"))
-        raise RuntimeError("Sandbox process exited before file transfer completed")
-
-    @staticmethod
-    def _unwrap(item: Union[bytes, BaseException]) -> bytes:
-        if isinstance(item, BaseException):
-            raise item
-        return item
+        assert self._process is not None and self._output is not None
+        while True:
+            try:
+                output = await self._output.__anext__()
+            except StopAsyncIteration:
+                _raise_for_result(await self._process.wait(), self._stderr.decode(errors="replace"))
+                raise RuntimeError("Sandbox process exited before file transfer completed") from None
+            if output.offset != self._cursor:
+                raise RuntimeError(
+                    f"Sandbox process output gap: expected offset {self._cursor}, received {output.offset}"
+                )
+            self._cursor += len(output.data)
+            if output.stream == "stdout":
+                return output.data
+            self._stderr.extend(output.data)
 
 
 class _SandboxFiles:
@@ -178,7 +160,6 @@ class _SandboxFiles:
                     "ARCHIL_FILE_PATH": str(remote),
                     "ARCHIL_FILE_TEMP": f"/tmp/.archil-download-{uuid4().hex}",
                 },
-                on_output=reader.feed,
                 collect_output=False,
             )
             process = transfer

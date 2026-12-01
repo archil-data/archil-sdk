@@ -2,14 +2,13 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import json
-from typing import AsyncIterator, Optional, Union
+from typing import Any, AsyncIterator, Optional, Union
 
 import httpx
 from websockets.asyncio.client import ClientConnection, connect as _websocket_connect
-from websockets.exceptions import WebSocketException
 
-from ._http import _MAX_RETRIES, _Transport, _retry_delay
+from . import _operations as ops
+from ._http import _Transport
 from ._models import (
     SandboxData,
     SandboxEndpoint,
@@ -26,16 +25,18 @@ from ._models import (
     SandboxTerminal,
     SandboxTimeoutAction,
 )
+from ._process_connection import ProcessConnection
+from ._process_core import ControlCore, is_session_rejected
 from ._sandbox_process import _SandboxProcess
 from .errors import SandboxStartError, SandboxPauseError
 from ._sandbox_files import _SandboxFiles
 
 
 _POLL_INTERVAL_SECONDS = 0.5
-# The subprotocol the runtime selects for a process connection, and the
-# prefix of the one that carries the connection token.
-_CONNECT_SUBPROTOCOL = "archil.connect.v1"
-_TOKEN_SUBPROTOCOL_PREFIX = "archil.token."
+
+
+async def _open_socket(url: str, subprotocols: list[str]) -> ClientConnection:
+    return await _websocket_connect(url, subprotocols=subprotocols)  # type: ignore[arg-type]
 
 
 class _Sandbox:
@@ -44,6 +45,7 @@ class _Sandbox:
         self._data = data
         self._processes = _SandboxProcesses(self)
         self._files = _SandboxFiles(self)
+        self._process_connection = ProcessConnection(self._connection_endpoint, lambda url, protocols: _open_socket(url, protocols))
 
     def __repr__(self) -> str:
         return f"Sandbox(id={self.id!r}, name={self.name!r}, status={self.status!r})"
@@ -154,24 +156,24 @@ class _Sandbox:
         on_output: Optional[SandboxProcessOutputHandler] = None,
         collect_output: bool = True,
     ) -> "_SandboxProcess":
-        """Start a process and return its handle without waiting for exit."""
-        process = _SandboxProcess("", 0, on_output, collect_output, self._new_process_connection, self._control_process)
-        terminal_request: Union[bool, dict[str, int]]
+        """Start a process and return its handle without waiting for exit.
+
+        ``on_output`` is deprecated: iterate ``process.output()`` instead. It
+        receives each chunk in order; one that returns an awaitable holds back
+        the process's output until it completes.
+        """
+        request: dict[str, object] = {"type": "start", "command": command, "env": env or {}}
         if isinstance(terminal, SandboxTerminal):
-            terminal_request = {"cols": terminal.cols, "rows": terminal.rows}
-        else:
-            terminal_request = terminal
-        request: dict[str, object] = {
-            "type": "start",
-            "command": command,
-            "terminal": terminal_request,
-            "env": env or {},
-        }
+            request["terminal"] = {"cols": terminal.cols, "rows": terminal.rows}
+        elif terminal:
+            request["terminal"] = True
         if cwd is not None:
             request["cwd"] = cwd
         if timeout_seconds is not None:
             request["timeout_seconds"] = timeout_seconds
-        await process._connect(request, "started")
+        process = await self._connect_process("", 0, collect_output, request)
+        if on_output is not None:
+            process._deliver_to(on_output)
         return process
 
     async def attach(
@@ -185,64 +187,60 @@ class _Sandbox:
     ) -> "_SandboxProcess":
         """Reattach to a process, optionally resuming output from a cursor.
 
-        Attaching takes the process over: the runtime closes the connection
-        that held it. With ``shared``, watch alongside that connection instead;
-        a shared connection is closed when the owner's closes.
+        Attaching takes the process over: the handle that held it fails with a
+        ``superseded`` error. With ``shared``, watch alongside that handle
+        instead; a shared handle fails with ``owner_disconnected`` when the
+        owner's goes away. ``on_output`` is deprecated, as for :meth:`run`.
         """
-        process = _SandboxProcess(
-            process_id,
-            offset,
-            on_output,
-            collect_output,
-            self._new_process_connection,
-            self._control_process,
-        )
         request: dict[str, object] = {"type": "attach", "process_id": process_id, "offset": offset}
         if shared:
             request["shared"] = True
-        await process._connect(request, "attached")
+        process = await self._connect_process(process_id, offset, collect_output, request)
+        if on_output is not None:
+            process._deliver_to(on_output)
         return process
 
-    async def _new_process_connection(self) -> ClientConnection:
-        attempt = 0
+    async def _connect_process(
+        self, process_id: str, offset: int, collect_output: bool, request: dict[str, object]
+    ) -> _SandboxProcess:
+        retried = False
         while True:
+            process = _SandboxProcess(process_id, offset, collect_output, self._process_connection.open, self._control)
             try:
-                data = await self._transport.request_json(
-                    "POST",
-                    f"/api/sandboxes/{self.id}/connections",
-                    retry="transient",
-                )
-                # Prefer the token in a subprotocol, which keeps it out of
-                # request-line logs; older control planes only return `url`.
-                if data.get("endpoint") and data.get("token"):
-                    return await _websocket_connect(
-                        data["endpoint"],
-                        subprotocols=[_CONNECT_SUBPROTOCOL, f"{_TOKEN_SUBPROTOCOL_PREFIX}{data['token']}"],
-                    )
-                return await _websocket_connect(data["url"])
-            except httpx.TransportError as exc:
-                raise ConnectionError("Process connection failed") from exc
-            except (OSError, WebSocketException) as exc:
-                if attempt >= _MAX_RETRIES:
-                    raise ConnectionError(f"Process connection failed after {attempt + 1} attempts") from exc
-            await asyncio.sleep(_retry_delay(attempt))
-            attempt += 1
+                await process._connect(request)
+                return process
+            except Exception as error:
+                # A connection stays bound to the host its container was on; once the sandbox
+                # restarts elsewhere, that runtime rejects every new process before it runs.
+                if retried or not is_session_rejected(error):
+                    raise
+                self._process_connection.retire()
+                retried = True
 
-    async def _control_process(self, request: dict[str, object]) -> None:
-        socket = await self._new_process_connection()
+    def _moved(self) -> None:
+        """The sandbox may now run on another host, so later processes open a fresh connection."""
+        self._process_connection.disconnect()
+
+    async def _connection_endpoint(self) -> dict[str, str]:
         try:
-            await socket.send(json.dumps(request, separators=(",", ":")))
-            response = await socket.recv()
-            if not isinstance(response, str):
-                raise RuntimeError(f"Invalid process {request['type']} response")
-            event = json.loads(response)
-            if event.get("type") == "error":
-                raise RuntimeError(f"{event['error']}: {event['message']}")
-            expected = "killed" if request["type"] == "kill" else "resized"
-            if event != {"type": expected}:
-                raise RuntimeError(f"Invalid process {request['type']} response")
-        finally:
-            await socket.close()
+            data = (await ops.create_sandbox_connection(self._transport, sid=self.id))["data"]
+        except httpx.TransportError as exc:
+            raise ConnectionError("Process connection failed") from exc
+        return {"url": data["endpoint"], "token": data["token"]}
+
+    async def _control(self, request: dict[str, object]) -> None:
+        channel = await self._process_connection.open()
+        done = asyncio.get_running_loop().create_future()
+
+        def changed() -> None:
+            if control.outcome is not None and not done.done():
+                done.set_result(control.outcome)
+
+        control = ControlCore(channel, dict(request), changed)
+        control.start()
+        outcome = await done
+        if outcome != "done":
+            raise outcome
 
     async def exec(
         self,
@@ -267,7 +265,7 @@ class _Sandbox:
         return await process.wait()
 
     async def refresh(self) -> "_Sandbox":
-        data = await self._transport.request_json("GET", f"/api/sandboxes/{self.id}", retry="transient")
+        data = (await ops.get_sandbox(self._transport, sid=self.id))["data"]
         return _Sandbox(self._transport, SandboxData.from_json(data))
 
     async def _wait_for_start(self) -> "_Sandbox":
@@ -288,25 +286,29 @@ class _Sandbox:
         return sandbox
 
     async def start(self, *, mounts: Optional[list[SandboxMountSpec]] = None, wait: bool = True) -> "_Sandbox":
-        data = await self._transport.request_json(
-            "POST",
-            f"/api/sandboxes/{self.id}/start",
-            params={"wait": wait},
-            json=None if mounts is None else {"mounts": [mount.to_json() for mount in mounts]},
-            # Replaying a mount update after a lost success conflicts with the now-active sandbox.
-            retry="transient" if mounts is None else "connect",
-            retry_throttled=True,
-        )
+        # A start with mounts retries only when the request never left: replaying a
+        # mount update after a lost success conflicts with the now-active sandbox.
+        data = (
+            await ops.start_sandbox(
+                self._transport,
+                sid=self.id,
+                params={"wait": wait},
+                body=None if mounts is None else {"mounts": [mount.to_json() for mount in mounts]},
+            )
+        )["data"]
+        self._moved()
         sandbox = _Sandbox(self._transport, SandboxData.from_json(data))
         return await sandbox._wait_for_start() if wait else sandbox
 
     async def stop(self, *, wait: bool = True) -> "_Sandbox":
-        data = await self._transport.request_json("POST", f"/api/sandboxes/{self.id}/stop", retry="transient")
+        data = (await ops.stop_sandbox(self._transport, sid=self.id))["data"]
+        self._moved()
         sandbox = _Sandbox(self._transport, SandboxData.from_json(data))
         return await sandbox._wait_while("stopping") if wait else sandbox
 
     async def pause(self, *, wait: bool = True) -> "_Sandbox":
-        data = await self._transport.request_json("POST", f"/api/sandboxes/{self.id}/pause", retry="transient")
+        data = (await ops.pause_sandbox(self._transport, sid=self.id))["data"]
+        self._moved()
         sandbox = _Sandbox(self._transport, SandboxData.from_json(data))
         if not wait:
             return sandbox
@@ -316,13 +318,8 @@ class _Sandbox:
         return sandbox
 
     async def resume(self, *, wait: bool = True) -> "_Sandbox":
-        data = await self._transport.request_json(
-            "POST",
-            f"/api/sandboxes/{self.id}/resume",
-            params={"wait": wait},
-            retry="transient",
-            retry_throttled=True,
-        )
+        data = (await ops.resume_sandbox(self._transport, sid=self.id, params={"wait": wait}))["data"]
+        self._moved()
         sandbox = _Sandbox(self._transport, SandboxData.from_json(data))
         return await sandbox._wait_for_start() if wait else sandbox
 
@@ -342,23 +339,24 @@ class _Sandbox:
         source = await self.pause(wait=False)
         resume_after_fork = source.status == "pausing"
         checkpoint = source.checkpoint
-        body = {
+        body: Any = {
             key: value
             for key, value in {"name": name, "checkpoint": checkpoint, "labels": labels}.items()
             if value is not None
         }
         try:
             source = await source._wait_while("pausing")
-            data = await self._transport.request_json(
-                "POST",
-                f"/api/sandboxes/{self.id}/fork",
-                # A source we paused resumes as soon as the fork is accepted, not after the child boots.
-                params={"wait": wait and not resume_after_fork},
-                json=body or None,
-                retry="connect",
-                # Waiting out a capacity shortage would keep a source we paused paused.
-                retry_throttled=not resume_after_fork,
-            )
+            data = (
+                await ops.fork_sandbox(
+                    self._transport,
+                    sid=self.id,
+                    # A source we paused resumes as soon as the fork is accepted, not after the child boots.
+                    params={"wait": wait and not resume_after_fork},
+                    body=body,
+                    # Waiting out a capacity shortage would keep a source we paused paused.
+                    wait_for_capacity=not resume_after_fork,
+                )
+            )["data"]
         finally:
             if resume_after_fork:
                 with contextlib.suppress(Exception):
@@ -375,19 +373,17 @@ class _Sandbox:
 
     async def expose_port(self, port: int) -> str:
         """Expose a TCP port publicly (1–65535), returning its hostname."""
-        data = await self._transport.request_json(
-            "PUT", f"/api/sandboxes/{self.id}/ports/{port}", retry="transient"
-        )
+        data = (await ops.expose_sandbox_port(self._transport, sid=self.id, port=port))["data"]
         return data["hostname"]
 
     async def list_ports(self) -> list[SandboxEndpoint]:
         """List explicitly exposed public ports. Service-published ports are in ``endpoints``."""
-        data = await self._transport.request_json("GET", f"/api/sandboxes/{self.id}/ports", retry="transient")
+        data = (await ops.list_sandbox_ports(self._transport, sid=self.id))["data"]
         return [SandboxEndpoint.from_json(item) for item in data["ports"]]
 
     async def unexpose_port(self, port: int) -> None:
         """Remove explicit public exposure. A service publishing the same port remains reachable."""
-        await self._transport.request_empty("DELETE", f"/api/sandboxes/{self.id}/ports/{port}", retry="transient")
+        await ops.delete_sandbox_port(self._transport, sid=self.id, port=port)
 
     async def create_port_token(self, port: int, *, ttl: Optional[str] = None) -> CreatedSandboxPortToken:
         """Authorize HTTP access to one port without making it public.
@@ -396,28 +392,24 @@ class _Sandbox:
         Omit it for no expiration. Save the returned token: it is only returned
         on creation. Send it in the ``X-Archil-Token`` header.
         """
-        body: dict = {"port": port}
+        body: Any = {"port": port}
         if ttl is not None:
             body["ttl"] = ttl
-        data = await self._transport.request_json(
-            "POST", f"/api/sandboxes/{self.id}/port-tokens", json=body, retry="connect"
-        )
+        data = (await ops.create_sandbox_port_token(self._transport, sid=self.id, body=body))["data"]
         return CreatedSandboxPortToken.from_json(data)
 
     async def get_port_token(self, token_id: str) -> SandboxPortToken:
         """Get token metadata. Expired and revoked tokens return not found."""
-        data = await self._transport.request_json(
-            "GET", f"/api/sandboxes/{self.id}/port-tokens/{token_id}", retry="transient"
-        )
+        data = (await ops.get_sandbox_port_token(self._transport, sid=self.id, token_id=token_id))["data"]
         return SandboxPortToken.from_json(data)
 
     async def _port_token_page(self, *, limit: int, cursor: Optional[str]) -> SandboxPortTokenPage:
-        data, next_cursor = await self._transport.request_json_page(
-            "GET", f"/api/sandboxes/{self.id}/port-tokens",
-            params={"limit": limit, "cursor": cursor}, retry="transient",
+        page = await ops.list_sandbox_port_tokens(
+            self._transport, sid=self.id, params={"limit": limit, "cursor": cursor}
         )
         return SandboxPortTokenPage(
-            tokens=[SandboxPortToken.from_json(item) for item in data["tokens"]], next_cursor=next_cursor
+            tokens=[SandboxPortToken.from_json(item) for item in page["data"]["tokens"]],
+            next_cursor=page.get("nextCursor"),
         )
 
     async def list_port_tokens(
@@ -452,40 +444,28 @@ class _Sandbox:
     async def delete_port_token(self, token: Union[SandboxPortToken, str]) -> None:
         """Revoke a token for new connections. Existing connections remain open."""
         token_id = token if isinstance(token, str) else token.id
-        await self._transport.request_empty(
-            "DELETE", f"/api/sandboxes/{self.id}/port-tokens/{token_id}", retry="transient"
-        )
+        await ops.delete_sandbox_port_token(self._transport, sid=self.id, token_id=token_id)
 
     async def get_network(self) -> SandboxNetwork:
-        data = await self._transport.request_json("GET", f"/api/sandboxes/{self.id}/network", retry="transient")
+        data = (await ops.get_sandbox_network(self._transport, sid=self.id))["data"]
         return SandboxNetwork.from_json(data)
 
     async def update_network(self, network: SandboxNetwork) -> SandboxNetwork:
-        data = await self._transport.request_json(
-            "PUT",
-            f"/api/sandboxes/{self.id}/network",
-            json=network.to_json(),
-            retry="transient",
-        )
+        data = (await ops.update_sandbox_network(self._transport, sid=self.id, body=network.to_json()))["data"]
         return SandboxNetwork.from_json(data)
 
     async def set_timeout(self, timeout: Optional[int] = None, *, idle_ttl_seconds: Optional[int] = None) -> "_Sandbox":
-        body = {
+        body: Any = {
             key: value
             for key, value in {"timeout": timeout, "idle_ttl_seconds": idle_ttl_seconds}.items()
             if value is not None
         }
-        data = await self._transport.request_json(
-            "POST",
-            f"/api/sandboxes/{self.id}/timeout",
-            json=body,
-            retry="transient",
-        )
+        data = (await ops.set_sandbox_timeout(self._transport, sid=self.id, body=body))["data"]
         self._data = SandboxData.from_json(data)
         return self
 
     async def delete(self) -> None:
-        await self._transport.request_empty("DELETE", f"/api/sandboxes/{self.id}", retry="transient")
+        await ops.delete_sandbox(self._transport, sid=self.id)
 
 
 class _SandboxProcesses:
@@ -493,6 +473,10 @@ class _SandboxProcesses:
 
     def __init__(self, sandbox: _Sandbox) -> None:
         self._sandbox = sandbox
+
+    async def disconnect(self) -> None:
+        """Deprecated: close the sandbox's process connections without stopping its processes."""
+        self._sandbox._process_connection.disconnect()
 
     async def start(
         self,

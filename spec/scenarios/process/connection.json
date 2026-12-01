@@ -1,0 +1,316 @@
+[
+  {
+    "name": "a new connection is idle until its first channel",
+    "steps": [
+      {
+        "check": true,
+        "expect": {
+          "connection": {
+            "idleTimer": true,
+            "canOpen": true
+          }
+        }
+      },
+      {
+        "open": "a",
+        "expect": {
+          "connection": {
+            "idleTimer": false
+          }
+        }
+      }
+    ]
+  },
+  {
+    "name": "a socket the peer has closed takes no channels, before the shell hears of the close",
+    "steps": [
+      {
+        "peerClosed": true,
+        "expect": {
+          "connection": {
+            "canOpen": false,
+            "closed": false
+          }
+        }
+      },
+      {
+        "open": "a",
+        "expect": {
+          "throws": "drainingOrFull"
+        }
+      }
+    ]
+  },
+  {
+    "name": "the last channel to finish starts the idle timer, and a new channel stops it",
+    "steps": [
+      {
+        "start": "p",
+        "request": {
+          "command": "one"
+        }
+      },
+      {
+        "receive": {
+          "channelId": 1,
+          "exit": {
+            "status": "COMPLETED",
+            "exitCode": 0
+          }
+        },
+        "expect": {
+          "connection": {
+            "idleTimer": true,
+            "channels": 0
+          }
+        }
+      },
+      {
+        "start": "q",
+        "request": {
+          "command": "two"
+        },
+        "expect": {
+          "connection": {
+            "idleTimer": false
+          },
+          "sent": [
+            {
+              "channelId": 1,
+              "start": {
+                "command": "one"
+              }
+            },
+            {
+              "channelId": 2,
+              "start": {
+                "command": "two"
+              }
+            }
+          ]
+        }
+      }
+    ]
+  },
+  {
+    "name": "the idle timer closes the connection",
+    "steps": [
+      {
+        "start": "p",
+        "request": {
+          "command": "one"
+        }
+      },
+      {
+        "receive": {
+          "channelId": 1,
+          "exit": {
+            "status": "COMPLETED",
+            "exitCode": 0
+          }
+        }
+      },
+      {
+        "idleExpired": true,
+        "expect": {
+          "connection": {
+            "closed": true,
+            "socketClosed": true,
+            "canOpen": false
+          }
+        }
+      }
+    ]
+  },
+  {
+    "name": "a drain with no channels closes the connection",
+    "steps": [
+      {
+        "receive": {
+          "channelId": 0,
+          "drain": {}
+        },
+        "expect": {
+          "connection": {
+            "closed": true,
+            "socketClosed": true
+          }
+        }
+      }
+    ]
+  },
+  {
+    "name": "a draining connection takes no new channels and closes after its last",
+    "steps": [
+      {
+        "start": "p",
+        "request": {
+          "command": "long"
+        }
+      },
+      {
+        "receive": {
+          "channelId": 1,
+          "started": {
+            "processId": "proc-1"
+          }
+        }
+      },
+      {
+        "receive": {
+          "channelId": 0,
+          "drain": {}
+        },
+        "expect": {
+          "connection": {
+            "canOpen": false,
+            "closed": false
+          },
+          "process": {
+            "p": {
+              "connected": true
+            }
+          }
+        }
+      },
+      {
+        "open": "x",
+        "expect": {
+          "throws": "drainingOrFull"
+        }
+      },
+      {
+        "receive": {
+          "channelId": 1,
+          "exit": {
+            "status": "COMPLETED",
+            "exitCode": 0
+          }
+        },
+        "expect": {
+          "connection": {
+            "closed": true,
+            "idleTimer": false
+          }
+        }
+      }
+    ]
+  },
+  {
+    "name": "retiring a connection drains it: no new channels, closed after its last",
+    "steps": [
+      {
+        "start": "p",
+        "request": {
+          "command": "long"
+        }
+      },
+      {
+        "receive": {
+          "channelId": 1,
+          "started": {
+            "processId": "proc-1"
+          }
+        }
+      },
+      {
+        "drain": true,
+        "expect": {
+          "connection": {
+            "canOpen": false,
+            "closed": false
+          },
+          "process": {
+            "p": {
+              "connected": true
+            }
+          }
+        }
+      },
+      {
+        "receive": {
+          "channelId": 1,
+          "exit": {
+            "status": "COMPLETED",
+            "exitCode": 0
+          }
+        },
+        "expect": {
+          "connection": {
+            "closed": true,
+            "socketClosed": true
+          }
+        }
+      }
+    ]
+  },
+  {
+    "name": "a connection holds at most its channel limit",
+    "maxChannels": 2,
+    "steps": [
+      {
+        "open": "a"
+      },
+      {
+        "open": "b",
+        "expect": {
+          "connection": {
+            "canOpen": false,
+            "channels": 2
+          }
+        }
+      },
+      {
+        "open": "c",
+        "expect": {
+          "throws": "drainingOrFull"
+        }
+      }
+    ]
+  },
+  {
+    "name": "closing the connection fails every process on it",
+    "steps": [
+      {
+        "start": "p",
+        "request": {
+          "command": "one"
+        }
+      },
+      {
+        "start": "q",
+        "request": {
+          "command": "two"
+        }
+      },
+      {
+        "socketClosed": true,
+        "expect": {
+          "process": {
+            "p": {
+              "ready": {
+                "message": "runtimeError",
+                "args": {
+                  "code": "connection_closed",
+                  "message": "Process connection closed before exit"
+                }
+              }
+            },
+            "q": {
+              "ready": {
+                "message": "runtimeError",
+                "args": {
+                  "code": "connection_closed",
+                  "message": "Process connection closed before exit"
+                }
+              }
+            }
+          },
+          "connection": {
+            "channels": 0
+          }
+        }
+      }
+    ]
+  }
+]

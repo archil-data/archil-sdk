@@ -1,0 +1,630 @@
+[
+  {
+    "name": "output is collected, and the result waits until it has been taken",
+    "steps": [
+      {
+        "start": "p",
+        "request": {
+          "command": "printf"
+        }
+      },
+      {
+        "receive": {
+          "channelId": 1,
+          "started": {
+            "processId": "proc-1"
+          }
+        }
+      },
+      {
+        "receive": {
+          "channelId": 1,
+          "stdout": {
+            "offset": "0",
+            "data": "AP9B"
+          }
+        }
+      },
+      {
+        "receive": {
+          "channelId": 1,
+          "stderr": {
+            "offset": "3",
+            "data": {
+              "$text": "warn"
+            }
+          }
+        }
+      },
+      {
+        "receive": {
+          "channelId": 1,
+          "exit": {
+            "status": "COMPLETED",
+            "exitCode": 0,
+            "cursor": "7"
+          }
+        },
+        "expect": {
+          "process": {
+            "p": {
+              "status": "completed",
+              "result": null
+            }
+          },
+          "connection": {
+            "channels": 0,
+            "idleTimer": true
+          }
+        }
+      },
+      {
+        "next": "p",
+        "expect": {
+          "next": {
+            "stream": "stdout",
+            "offset": 0,
+            "data": "AP9B"
+          },
+          "process": {
+            "p": {
+              "result": null
+            }
+          }
+        }
+      },
+      {
+        "next": "p",
+        "expect": {
+          "next": {
+            "stream": "stderr",
+            "offset": 3,
+            "data": {
+              "$text": "warn"
+            }
+          },
+          "process": {
+            "p": {
+              "result": {
+                "status": "completed",
+                "exitCode": 0,
+                "stdout": "\u0000\ufffdA",
+                "stderr": "warn"
+              }
+            }
+          }
+        }
+      },
+      {
+        "next": "p",
+        "expect": {
+          "next": "end"
+        }
+      }
+    ]
+  },
+  {
+    "name": "without collectOutput the result has no text",
+    "steps": [
+      {
+        "start": "p",
+        "request": {
+          "command": "cat"
+        },
+        "collectOutput": false
+      },
+      {
+        "receive": {
+          "channelId": 1,
+          "started": {
+            "processId": "proc-1"
+          }
+        }
+      },
+      {
+        "receive": {
+          "channelId": 1,
+          "stdout": {
+            "offset": "0",
+            "data": {
+              "$text": "hi"
+            }
+          }
+        }
+      },
+      {
+        "receive": {
+          "channelId": 1,
+          "exit": {
+            "status": "FAILED",
+            "exitCode": 3,
+            "exitReason": "oom",
+            "cursor": "2"
+          }
+        }
+      },
+      {
+        "next": "p"
+      },
+      {
+        "check": true,
+        "expect": {
+          "process": {
+            "p": {
+              "result": {
+                "status": "failed",
+                "exitCode": 3,
+                "exitReason": "oom",
+                "stdout": "",
+                "stderr": ""
+              }
+            }
+          }
+        }
+      }
+    ]
+  },
+  {
+    "name": "credit is returned in batches of half the window as output is taken",
+    "steps": [
+      {
+        "start": "p",
+        "request": {
+          "command": "noisy"
+        },
+        "collectOutput": false
+      },
+      {
+        "receive": {
+          "channelId": 1,
+          "started": {
+            "processId": "proc-1"
+          }
+        }
+      },
+      {
+        "receive": [
+          {
+            "channelId": 1,
+            "stdout": {
+              "offset": "0",
+              "data": {
+                "$zeros": 65536
+              }
+            }
+          },
+          {
+            "channelId": 1,
+            "stdout": {
+              "offset": "65536",
+              "data": {
+                "$zeros": 65536
+              }
+            }
+          },
+          {
+            "channelId": 1,
+            "stdout": {
+              "offset": "131072",
+              "data": {
+                "$zeros": 65536
+              }
+            }
+          },
+          {
+            "channelId": 1,
+            "stdout": {
+              "offset": "196608",
+              "data": {
+                "$zeros": 65536
+              }
+            }
+          }
+        ],
+        "expect": {
+          "sent": [
+            {
+              "channelId": 1,
+              "start": {
+                "command": "noisy"
+              }
+            }
+          ],
+          "process": {
+            "p": {
+              "cursor": 262144
+            }
+          }
+        }
+      },
+      {
+        "next": "p",
+        "expect": {
+          "sent": []
+        }
+      },
+      {
+        "next": "p",
+        "expect": {
+          "sent": [
+            {
+              "channelId": 1,
+              "windowUpdate": {
+                "bytes": 131072
+              }
+            }
+          ]
+        }
+      },
+      {
+        "next": "p",
+        "expect": {
+          "sent": []
+        }
+      },
+      {
+        "next": "p",
+        "expect": {
+          "sent": [
+            {
+              "channelId": 1,
+              "windowUpdate": {
+                "bytes": 131072
+              }
+            }
+          ]
+        }
+      },
+      {
+        "next": "p",
+        "expect": {
+          "next": "wait"
+        }
+      }
+    ]
+  },
+  {
+    "name": "output beyond the granted window closes the connection",
+    "steps": [
+      {
+        "start": "p",
+        "request": {
+          "command": "noisy"
+        },
+        "collectOutput": false
+      },
+      {
+        "receive": {
+          "channelId": 1,
+          "started": {
+            "processId": "proc-1"
+          }
+        }
+      },
+      {
+        "receive": [
+          {
+            "channelId": 1,
+            "stdout": {
+              "offset": "0",
+              "data": {
+                "$zeros": 65536
+              }
+            }
+          },
+          {
+            "channelId": 1,
+            "stdout": {
+              "offset": "65536",
+              "data": {
+                "$zeros": 65536
+              }
+            }
+          },
+          {
+            "channelId": 1,
+            "stdout": {
+              "offset": "131072",
+              "data": {
+                "$zeros": 65536
+              }
+            }
+          },
+          {
+            "channelId": 1,
+            "stdout": {
+              "offset": "196608",
+              "data": {
+                "$zeros": 65536
+              }
+            }
+          },
+          {
+            "channelId": 1,
+            "stdout": {
+              "offset": "262144",
+              "data": {
+                "$zeros": 1
+              }
+            }
+          }
+        ],
+        "expect": {
+          "connection": {
+            "closed": true,
+            "socketClosed": true
+          },
+          "process": {
+            "p": {
+              "error": {
+                "message": "runtimeError",
+                "args": {
+                  "code": "connection_closed",
+                  "message": "Process output exceeded its flow-control window"
+                }
+              }
+            }
+          }
+        }
+      }
+    ]
+  },
+  {
+    "name": "a chunk larger than the protocol allows closes the connection",
+    "steps": [
+      {
+        "start": "p",
+        "request": {
+          "command": "noisy"
+        }
+      },
+      {
+        "receive": {
+          "channelId": 1,
+          "stdout": {
+            "offset": "0",
+            "data": {
+              "$zeros": 65537
+            }
+          }
+        },
+        "expect": {
+          "connection": {
+            "closed": true
+          },
+          "process": {
+            "p": {
+              "error": {
+                "message": "runtimeError",
+                "args": {
+                  "code": "connection_closed",
+                  "message": "Process output exceeds chunk size"
+                }
+              }
+            }
+          }
+        }
+      }
+    ]
+  },
+  {
+    "name": "output already received is dropped",
+    "steps": [
+      {
+        "attach": "p",
+        "processId": "proc-1",
+        "offset": 4
+      },
+      {
+        "receive": {
+          "channelId": 1,
+          "attached": {
+            "processId": "proc-1"
+          }
+        }
+      },
+      {
+        "receive": {
+          "channelId": 1,
+          "stdout": {
+            "offset": "0",
+            "data": {
+              "$text": "abcd"
+            }
+          }
+        },
+        "expect": {
+          "process": {
+            "p": {
+              "cursor": 4
+            }
+          }
+        }
+      },
+      {
+        "next": "p",
+        "expect": {
+          "next": "wait"
+        }
+      }
+    ]
+  },
+  {
+    "name": "a gap in the output fails the process and detaches",
+    "steps": [
+      {
+        "start": "p",
+        "request": {
+          "command": "cat"
+        }
+      },
+      {
+        "receive": {
+          "channelId": 1,
+          "started": {
+            "processId": "proc-1"
+          }
+        }
+      },
+      {
+        "receive": {
+          "channelId": 1,
+          "stdout": {
+            "offset": "5",
+            "data": {
+              "$text": "x"
+            }
+          }
+        },
+        "expect": {
+          "sent": [
+            {
+              "channelId": 1,
+              "start": {
+                "command": "cat"
+              }
+            },
+            {
+              "channelId": 1,
+              "detach": {}
+            }
+          ],
+          "process": {
+            "p": {
+              "error": {
+                "message": "outputGap",
+                "args": {
+                  "expected": 0,
+                  "received": 5
+                }
+              }
+            }
+          }
+        }
+      },
+      {
+        "next": "p",
+        "expect": {
+          "throws": {
+            "message": "outputGap",
+            "args": {
+              "expected": 0,
+              "received": 5
+            }
+          }
+        }
+      }
+    ]
+  },
+  {
+    "name": "an offset beyond integer precision fails only its process",
+    "steps": [
+      {
+        "start": "p",
+        "request": {
+          "command": "cat"
+        }
+      },
+      {
+        "receive": {
+          "channelId": 1,
+          "started": {
+            "processId": "proc-1"
+          }
+        }
+      },
+      {
+        "receive": {
+          "channelId": 1,
+          "stdout": {
+            "offset": "9007199254740992",
+            "data": {
+              "$text": "x"
+            }
+          }
+        },
+        "expect": {
+          "sent": [
+            {
+              "channelId": 1,
+              "start": {
+                "command": "cat"
+              }
+            },
+            {
+              "channelId": 1,
+              "detach": {}
+            }
+          ],
+          "connection": {
+            "closed": false
+          },
+          "process": {
+            "p": {
+              "error": {
+                "message": "runtimeError",
+                "args": {
+                  "code": "output_offset_overflow",
+                  "message": "Process offset exceeds integer precision"
+                }
+              }
+            }
+          }
+        }
+      }
+    ]
+  },
+  {
+    "name": "collected text drops a leading byte-order mark",
+    "steps": [
+      {
+        "start": "p",
+        "request": {
+          "command": "cat"
+        }
+      },
+      {
+        "receive": {
+          "channelId": 1,
+          "started": {
+            "processId": "proc-1"
+          }
+        }
+      },
+      {
+        "receive": {
+          "channelId": 1,
+          "stdout": {
+            "offset": "0",
+            "data": "77u/aGk="
+          }
+        }
+      },
+      {
+        "receive": {
+          "channelId": 1,
+          "exit": {
+            "status": "COMPLETED",
+            "exitCode": 0,
+            "cursor": "5"
+          }
+        }
+      },
+      {
+        "next": "p",
+        "expect": {
+          "process": {
+            "p": {
+              "result": {
+                "status": "completed",
+                "exitCode": 0,
+                "stdout": "hi",
+                "stderr": ""
+              }
+            }
+          }
+        }
+      }
+    ]
+  }
+]

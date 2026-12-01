@@ -84,7 +84,7 @@ export function addDiskCommands(command: Command, credentialsFrom: Command, { le
       ["provider", d.provider],
       ["region", d.region],
       ["created", d.createdAt],
-      ["last accessed", d.lastAccessed],
+      ["last mounted", d.lastMountedAt],
       ["active data", formatBytes(d.activeDataBytes)],
       ["total data", formatBytes(d.totalDataBytes)],
       ["monthly usage", d.monthlyUsage],

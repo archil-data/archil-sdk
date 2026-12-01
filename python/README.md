@@ -314,11 +314,7 @@ where the previous connection stopped:
 ```python
 from archil import SandboxTerminal
 
-process = sandbox.run(
-    "codex",
-    terminal=SandboxTerminal(cols=120, rows=40),
-    on_output=lambda output: print(output.data.decode(errors="replace"), end=""),
-)
+process = sandbox.run("codex", terminal=SandboxTerminal(cols=120, rows=40))
 process.send_input("Review this repository\n")
 process.resize(cols=160, rows=50)
 process_id = process.id
@@ -329,17 +325,35 @@ resumed = sandbox.attach(process_id, offset=cursor)
 result = resumed.wait()
 ```
 
+Iterate a process's output as it arrives with `process.output()`, or
+`async for output in process.output.aio()`. The loop ends once the process has
+exited and its output has been taken:
+
+```python
+process = sandbox.run("python3 -u worker.py")
+for output in process.output():
+    if output.stream == "stdout":
+        process.send_input(handle(output.data))
+```
+
 Pass an absolute `cwd` to `sandbox.run()` or `sandbox.exec()` to choose the
 working directory, for example `sandbox.exec("pytest", cwd="/workspace/app")`.
 Omitting it keeps the sandbox's default working directory.
 
 Terminal processes merge output into stdout; non-terminal processes keep
-stdout and stderr separate. `on_output` receives raw bytes with their stream
-and absolute offset. `close_stdin()` delivers EOF to a non-terminal process.
-`send_input()` streams large writes as 1 MiB WebSocket frames. `disconnect()`
-only closes the client connection; `kill()` terminates the process. Set
-`collect_output=False` to stream through `on_output` without retaining decoded
-output in the process handle or result. Resize and kill use separate one-shot
+stdout and stderr separate. `output()` yields raw bytes with their stream and
+absolute offset; one iterator may consume each handle, and leaving it early
+disconnects from a running process. To leave an `async for` early, wrap the
+iterator in `contextlib.aclosing()`, so it closes at once rather than when
+Python collects it. `close_stdin()` delivers EOF to a
+non-terminal process. `send_input()` returns once the runtime has accepted the
+input, waiting while the process is not reading it. `disconnect()` only closes
+the client connection; `kill()` terminates the process. Set
+`collect_output=False` to stream through `output()` without retaining decoded
+output in the process handle or result. The handle's `stdout`, `stderr` and
+`status` update as `output()`, `wait()`, or `on_output` takes the output; a
+process whose output nobody reads pauses once 256 KiB is waiting. The `on_output` option is deprecated;
+iterate `output()` instead. Resize and kill use separate one-shot
 process controls, so they do not wait behind stdin. `kill()` returns after the
 control is acknowledged; `wait()` observes exit. `max_concurrent_execs`
 limits attached process sessions; detached processes and one-shot controls do not

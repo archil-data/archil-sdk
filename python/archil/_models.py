@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, Callable, Literal, Optional, Union
+from typing import Any, Awaitable, Callable, Literal, Optional, Union
 
 # ---------------------------------------------------------------------------
 # Output models — parsed from the control-plane JSON (camelCase) into snake_case
@@ -171,6 +171,8 @@ class DiskData:
     region: str
     created_at: str
     fs_handler_status: Optional[str] = None
+    last_mounted_at: Optional[str] = None
+    # Deprecated: only control planes from before lastMountedAt still send it.
     last_accessed: Optional[str] = None
     active_data_bytes: Optional[int] = None
     total_data_bytes: Optional[int] = None
@@ -198,6 +200,7 @@ class DiskData:
             region=d["region"],
             created_at=d["createdAt"],
             fs_handler_status=d.get("fsHandlerStatus"),
+            last_mounted_at=d.get("lastMountedAt"),
             last_accessed=d.get("lastAccessed"),
             active_data_bytes=d.get("activeDataBytes"),
             total_data_bytes=d.get("totalDataBytes"),
@@ -573,7 +576,9 @@ class SandboxProcessOutput:
     data: bytes
 
 
-SandboxProcessOutputHandler = Callable[[SandboxProcessOutput], None]
+# Deprecated: iterate process.output() instead. A handler that returns an
+# awaitable holds back the process's output until it completes.
+SandboxProcessOutputHandler = Callable[[SandboxProcessOutput], Optional[Awaitable[None]]]
 
 
 @dataclass(frozen=True)
@@ -1038,3 +1043,11 @@ def exec_vm_body(
             "network": network.to_json() if network is not None else None,
         }
     )
+
+
+def completed_exec(envelope: Any) -> Any:
+    """A REST exec's result as the SDK returns it: the completed one. The API's
+    ``202`` hand-off for a command still running after the request's wait is not
+    handled yet. packages/disk/src/exec-options.ts's completedExec is the
+    counterpart."""
+    return envelope["data"]

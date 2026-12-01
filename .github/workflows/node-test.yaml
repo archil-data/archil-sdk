@@ -6,6 +6,8 @@ on:
       - main
     paths:
       - 'packages/**'
+      - 'spec/**'
+      - 'scripts/generate-spec.mjs'
       - 'package.json'
       - 'pnpm-lock.yaml'
       - 'pnpm-workspace.yaml'
@@ -14,6 +16,8 @@ on:
   pull_request:
     paths:
       - 'packages/**'
+      - 'spec/**'
+      - 'scripts/generate-spec.mjs'
       - 'package.json'
       - 'pnpm-lock.yaml'
       - 'pnpm-workspace.yaml'
@@ -45,6 +49,13 @@ jobs:
 
       - name: Typecheck
         run: pnpm run typecheck
+
+      # The JS and Python process cores share spec/process.json, and pin the
+      # same release of the generated API types.
+      - name: Generated process files are current
+        run: |
+          pnpm run generate:spec
+          git diff --exit-code -- packages/disk/src/generated python/archil/_process_spec.py python/archil/_http_spec.py python/archil/_operations.py
 
       - name: Test
         run: pnpm run test

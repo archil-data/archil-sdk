@@ -3,8 +3,9 @@ from __future__ import annotations
 import asyncio
 import time
 from dataclasses import asdict
-from typing import Optional
+from typing import Any, Optional
 
+from . import _operations as ops
 from ._http import _Transport
 from ._models import Image, RegistryAuth
 from .errors import ImageBuildError
@@ -23,7 +24,7 @@ class _Images:
         self._transport = transport
 
     async def get(self, image_id: str) -> Image:
-        data = await self._transport.request_json("GET", f"/api/images/{image_id}", retry="transient")
+        data = (await ops.get_image(self._transport, image_id=image_id))["data"]
         return Image.from_json(data)
 
     async def build(
@@ -80,6 +81,6 @@ class _Images:
                 image = await self._request(body)
                 last_request = time.monotonic()
 
-    async def _request(self, body: dict) -> Image:
-        data = await self._transport.request_json("POST", "/api/images", json=body, retry="transient")
+    async def _request(self, body: Any) -> Image:
+        data = (await ops.create_image(self._transport, body=body))["data"]
         return Image.from_json(data)
