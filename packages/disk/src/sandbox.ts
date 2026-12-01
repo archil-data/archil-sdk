@@ -14,7 +14,7 @@ import {
   type SandboxProcessStartOptions,
 } from "./sandbox-process.js";
 import { SandboxFiles } from "./sandbox-files.js";
-import { SandboxPauseError } from "./errors.js";
+import { SandboxPauseError, SandboxStartError } from "./errors.js";
 import type { ExecMountSpec } from "./archil.js";
 
 export type SandboxNetworkAction = components["schemas"]["SandboxNetworkAction"];
@@ -581,9 +581,15 @@ export class Sandbox {
   }
 }
 
-/** @internal Continue waiting if the server returned before startup completed. */
+/**
+ * @internal Continue waiting if the server returned before startup completed.
+ * The server answers a start that outlasts its wait while the VM still boots,
+ * so a boot failure only shows up here.
+ */
 export async function waitForSandboxStart(sandbox: Sandbox): Promise<Sandbox> {
-  return waitWhileSandboxStatus(sandbox, "pending");
+  await waitWhileSandboxStatus(sandbox, "pending");
+  if (sandbox.status !== "running") throw new SandboxStartError(sandbox);
+  return sandbox;
 }
 
 async function waitWhileSandboxStatus(

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { afterEach, test, vi } from "vitest";
 import { createApiClient, type ApiClient } from "../src/client.js";
-import { ArchilApiError, SandboxPauseError } from "../src/errors.js";
+import { ArchilApiError, SandboxPauseError, SandboxStartError } from "../src/errors.js";
 import { Disks } from "../src/disks.js";
 import { SandboxFiles } from "../src/sandbox-files.js";
 import { SandboxProcess, SandboxProcesses } from "../src/index.js";
@@ -1736,6 +1736,30 @@ test("pause reports a snapshot failure with the failed sandbox", async () => {
     return true;
   });
 });
+
+// The server answers a start that outlasts its wait with the sandbox still
+// pending; a boot that then fails must not resolve as a started sandbox.
+for (const [name, start] of [
+  ["resume", (client: ApiClient) => new Sandbox(sandboxWire("paused") as any, client).resume()],
+  ["create", (client: ApiClient) => new Sandboxes(client).create()],
+] as const) {
+  test(`${name} reports a boot failure after the server answered pending`, async () => {
+    vi.useFakeTimers();
+    const client = {
+      POST: async () => ok(sandboxWire("pending")),
+      GET: async () => ok({ ...sandboxWire("failed"), exit_reason: "runtime start failed: VM did not boot" }),
+    } as unknown as ApiClient;
+
+    const rejected = assert.rejects(start(client), (error: unknown) => {
+      assert.ok(error instanceof SandboxStartError);
+      assert.equal(error.latest.status, "failed");
+      assert.match(error.message, /VM did not boot/);
+      return true;
+    });
+    await vi.advanceTimersByTimeAsync(500);
+    await rejected;
+  });
+}
 
 async function collectStream(process: SandboxProcess, consume: (output: import("../src/sandbox-process.js").SandboxProcessOutput) => unknown): Promise<void> {
   for await (const output of process.output) consume(output);

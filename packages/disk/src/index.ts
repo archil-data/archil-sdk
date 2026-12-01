@@ -126,6 +126,7 @@ export {
   ImageBuildError,
   SandboxFileTransferError,
   SandboxPauseError,
+  SandboxStartError,
 } from "./errors.js";
 
 export { VERSION, USER_AGENT } from "./version.js";

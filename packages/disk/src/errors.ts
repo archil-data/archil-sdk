@@ -29,6 +29,18 @@ export class ArchilApiError extends ArchilError {
   }
 }
 
+/** The sandbox entered another state, such as failed, before startup completed. */
+export class SandboxStartError extends ArchilError {
+  constructor(readonly latest: Sandbox) {
+    super(
+      `Sandbox entered ${latest.status} before it started${latest.exitReason ? `: ${latest.exitReason}` : ""}`,
+      409,
+      "SANDBOX_START_FAILED",
+    );
+    this.name = "SandboxStartError";
+  }
+}
+
 export class SandboxPauseError extends ArchilError {
   constructor(readonly latest: Sandbox) {
     super(
