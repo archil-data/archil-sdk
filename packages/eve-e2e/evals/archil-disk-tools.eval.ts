@@ -90,24 +90,23 @@ export default defineEval({
     const first = await t.send(firstTask);
     first.expectOk();
     printTurnTrace(t, "review", first);
-    t.check(first.message, includes("ARCHIL_REVIEW_DONE"));
+    t.check(first.reply, includes("ARCHIL_REVIEW_DONE"));
     first.calledTool("glob").soft();
     first.calledTool("read_file").soft();
     first.calledTool("write_file").soft();
     await checkStep1Reports(t, disk, rootPrefix);
 
-    const second = await t.send(secondTask);
+    const second = await first.session.send(secondTask);
     second.expectOk();
     printTurnTrace(t, "follow-up", second);
-    t.check(second.message, includes("ARCHIL_FOLLOWUP_DONE"));
+    t.check(second.reply, includes("ARCHIL_FOLLOWUP_DONE"));
     second.calledTool("write_file").soft();
     await checkStep2Reports(t, disk, rootPrefix);
 
-    const freshSession = t.newSession();
-    const fresh = await freshSession.send(freshTask);
+    const fresh = await t.send(freshTask);
     fresh.expectOk();
     printTurnTrace(t, "continuity", fresh);
-    t.check(fresh.message, includes("ARCHIL_CONTINUITY_DONE"));
+    t.check(fresh.reply, includes("ARCHIL_CONTINUITY_DONE"));
     fresh.calledTool("read_file").soft();
     fresh.calledTool("write_file").soft();
     await checkFreshSessionReport(t, disk, rootPrefix);
@@ -155,20 +154,14 @@ function printTurnTrace(t: EvalLog, label: string, turn: EveEvalTurn): void {
 }
 
 function collectReasoning(turn: EveEvalTurn): string[] {
-  const completed = turn.events.flatMap((event) =>
-    event.type === "reasoning.completed" && event.data.reasoning.length > 0 ? [event.data.reasoning] : [],
+  return turn.events.flatMap((event) =>
+    event.type === "content.completed"
+      && event.data.kind === "reasoning"
+      && typeof event.data.value === "string"
+      && event.data.value.length > 0
+      ? [event.data.value]
+      : [],
   );
-  if (completed.length > 0) {
-    return completed;
-  }
-
-  const appendedByStep = new Map<number, string>();
-  for (const event of turn.events) {
-    if (event.type === "reasoning.appended" && event.data.reasoningSoFar.length > 0) {
-      appendedByStep.set(event.data.stepIndex, event.data.reasoningSoFar);
-    }
-  }
-  return [...appendedByStep.values()];
 }
 
 function indent(value: string): string {

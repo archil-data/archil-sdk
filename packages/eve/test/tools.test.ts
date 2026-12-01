@@ -1,43 +1,24 @@
 import assert from "node:assert/strict";
 import { createMockDisk } from "@archildata/mock";
-import type { DynamicResolveContext, DynamicToolEntry, DynamicToolSet } from "eve/tools";
+import type { DynamicContext, ToolContext, ToolDefinition } from "eve/tools";
 import { test } from "vitest";
 import { createDiskTools } from "../src/tools.js";
 
-type DiskToolSet = DynamicToolSet & {
-  bash: DynamicToolEntry<{ command: string }, unknown>;
+type DiskToolSet = Record<string, ToolDefinition> & {
+  bash: ToolDefinition<{ command: string }, unknown>;
 };
 
-const dynamicResolveContext: DynamicResolveContext = {
-  session: {
-    id: "test-session",
-    auth: { current: null, initiator: null },
-  },
-  channel: {},
-  messages: [],
-};
-
-const toolContext: Parameters<DynamicToolEntry["execute"]>[1] = {
-  abortSignal: new AbortController().signal,
-  session: {
-    id: "test-session",
-    auth: { current: null, initiator: null },
-    turn: { id: "test-turn", sequence: 0 },
-  },
-  getSandbox: async () => {
-    throw new Error("not used");
-  },
-  getSkill: () => {
-    throw new Error("not used");
-  },
-};
+// eve evaluates a defineDynamic(...) value through this registered symbol.
+const DYNAMIC_SENTINEL = Symbol.for("eve.dynamic");
 
 async function resolveTools(input: Parameters<typeof createDiskTools>[0]): Promise<DiskToolSet> {
-  const handler = createDiskTools(input).events["session.started"];
-  if (typeof handler !== "function") {
-    assert.fail("expected session.started dynamic tool handler");
-  }
-  const tools = await handler(undefined, dynamicResolveContext);
+  const sentinel = createDiskTools(input) as unknown as Record<
+    symbol,
+    ((ctx: DynamicContext) => unknown) | undefined
+  >;
+  const resolve = sentinel[DYNAMIC_SENTINEL];
+  assert.equal(typeof resolve, "function");
+  const tools = await resolve!({} as DynamicContext);
   assertDiskToolSet(tools);
   return tools;
 }
@@ -55,6 +36,6 @@ test("createDiskTools exposes Eve dynamic tools that can be executed", async () 
     ["bash", "delete_file", "glob", "grep", "list_files", "read_file", "write_file"],
   );
 
-  await tools.bash.execute({ command: "pwd" }, toolContext);
+  await tools.bash.execute({ command: "pwd" }, {} as ToolContext);
   assert.deepEqual(disk.calls.exec, ["cd /mnt && pwd"]);
 });

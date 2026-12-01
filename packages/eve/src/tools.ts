@@ -19,6 +19,10 @@ type EveTools = {
  * returns a `defineDynamic(...)` export that can be mounted from one
  * `agent/tools/*.ts` file.
  *
+ * The tools are named `bash`, `read_file`, `write_file`, `glob`, `grep`,
+ * `list_files`, and `delete_file`. eve keeps its built-in tool when a dynamic
+ * tool has the same name, so set `defaultTools: false` in `agent/agent.ts`.
+ *
  * ```ts
  * import { createDiskTools } from "@archildata/eve";
  * import { disk } from "../lib/archil";
@@ -34,19 +38,9 @@ export function createDiskTools(input: Disk | Workspace) {
     execute: async (args) => spec.invoke(args as any),
   })])) as EveTools;
 
-  const mappedTools = {
-    ...eveTools,
-    run_bash: undefined,
-    bash: {
-      ...eveTools.run_bash,
-      name: "bash",
-    },
-  }
-  delete mappedTools.run_bash;
+  const { run_bash, ...rest } = eveTools;
+  // Named by key: eve's convention calls the shell tool `bash`.
+  const tools = { ...rest, bash: run_bash };
 
-  return defineDynamic({
-    events: {
-      "session.started": () => mappedTools,
-    },
-  });
+  return defineDynamic(() => tools);
 }
