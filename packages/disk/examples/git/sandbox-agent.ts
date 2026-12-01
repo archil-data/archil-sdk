@@ -3,7 +3,7 @@
 //
 // In your code, import from "disk".
 //
-//   ARCHIL_API_KEY=key-... ARCHIL_REGION=aws-us-west-2 REPO_ID=repo_... npx tsx examples/git/sandbox-agent.ts
+//   ARCHIL_API_KEY=key-... ARCHIL_REGION=aws-us-west-2 ARCHIL_GIT_URL=https://... REPO_ID=repo_... npx tsx examples/git/sandbox-agent.ts
 import { Archil } from "../../src/index.js";
 
 const repoId = process.env.REPO_ID;

@@ -19,10 +19,7 @@ class Repo:
 
     @property
     def remote_url(self) -> str:
-        """The repo's git remote on the client's current endpoint. Clone or push it
-        with a token from ``tokens.mint()``. After the front is replaced and the
-        client's endpoint refreshed, a repo fetched earlier follows.
-        """
+        """The repo's git remote. Clone or push it with a token from ``tokens.mint()``."""
         ...
 
     @property
@@ -390,21 +387,17 @@ class Webhook:
 
 
 class ArchilGit:
-    """Git hosting on Archil, as ``archil.git`` on the ``Archil`` client
-    (``Archil(region=...).git``). archil-git runs inside your own Archil account.
-    With an endpoint (``Archil(git_endpoint=...)`` or ``ARCHIL_GIT_URL``) it talks
-    to that install directly; otherwise it finds the account's front sandbox and
-    verifies that it was installed with this API key before sending it anything.
+    """Git hosting on Archil, as ``archil.git`` on the ``Archil`` client. Enable
+    it in the Archil console (Git hosting) and pass the endpoint it shows as
+    ``Archil(git_endpoint=...)`` (or set ``ARCHIL_GIT_URL``). Without an endpoint,
+    every call raises ``ArchilGitError`` with code ``not_configured`` before any
+    request.
 
     Every method is available both synchronously and asynchronously: call it
     directly to block, or use ``.aio`` for a coroutine
     (e.g. ``await archil.git.repos.create.aio(name="my-app")``).
     """
-    def __init__(self, *, api_key: str | None = None, region: str | None = None, endpoint: str | None = None, control_plane_url: str | None = None, timeout: float | None = 30.0, _http_transport=None, _process_exec=None) -> None:
-        ...
-
-    @property
-    def region(self) -> str | None:
+    def __init__(self, *, api_key: str | None = None, endpoint: str | None = None, timeout: float | None = 30.0, _http_transport=None) -> None:
         ...
 
     @property
@@ -419,26 +412,7 @@ class ArchilGit:
     def webhook(self) -> Webhook:
         ...
 
-    class __endpoint_spec(typing_extensions.Protocol):
-        def __call__(self, /, *, refresh: bool = False) -> str:
-            """The account's archil-git endpoint: the explicit one, or the front
-            sandbox's port-proxy URL, found, verified once and cached. ``refresh``
-            looks it up and verifies it again, for after the front was replaced. An
-            explicit endpoint is returned as is.
-            """
-            ...
-
-        async def aio(self, /, *, refresh: bool = False) -> str:
-            """The account's archil-git endpoint: the explicit one, or the front
-            sandbox's port-proxy URL, found, verified once and cached. ``refresh``
-            looks it up and verifies it again, for after the front was replaced. An
-            explicit endpoint is returned as is.
-            """
-            ...
-
-    endpoint: __endpoint_spec
-
-    def _current_endpoint(self) -> str | None:
+    def _require_endpoint(self) -> str:
         ...
 
     class __set_shard_count_spec(typing_extensions.Protocol):

@@ -27,9 +27,10 @@ class Archil:
     seconds, 10 by default; ``0`` raises at once and ``inf`` waits indefinitely.
     """
     def __init__(self, *, api_key: str | None = None, region: str | None = None, base_url: str | None = None, s3_base_url: str | None = None, timeout: float | None = 30.0, max_throttle_wait: float | None = None, git_endpoint: str | None = None, _http_transport=None) -> None:
-        """``git_endpoint`` is the account's archil-git endpoint for ``archil.git``
-        (falls back to ``ARCHIL_GIT_URL``); without it, ``archil.git`` finds the
-        account's front and verifies it before sending it the key.
+        """``git_endpoint`` is the account's git hosting endpoint for ``archil.git``,
+        shown on the Archil console's Git hosting page (falls back to
+        ``ARCHIL_GIT_URL``). Without it, ``archil.git`` calls raise ``ArchilGitError``
+        with code ``not_configured``.
         """
         ...
 
@@ -51,9 +52,9 @@ class Archil:
 
     @property
     def git(self) -> archil.git._wrapped.ArchilGit:
-        """Git hosting in this account (``archil.git``): repos, scoped tokens,
-        webhooks and the read API, sharing this client's API key, region, control
-        plane and sandboxes.
+        """Git hosting in this account (``archil.git``): repos, commits, forks,
+        scoped tokens, webhooks and the read API, with this client's API key.
+        Needs ``git_endpoint`` (or ``ARCHIL_GIT_URL``) from the Archil console.
         """
         ...
 

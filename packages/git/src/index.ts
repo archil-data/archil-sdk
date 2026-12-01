@@ -1,7 +1,5 @@
 export { ArchilGit, Tokens, Webhook } from "./client.js";
-export type { ArchilGitOptions, EnableOptions, GitCredentials, MintOptions } from "./client.js";
-export type { BootstrapOptions, Install } from "./bootstrap.js";
-export type { ExecRequest, ExecResult, SandboxExec } from "./exec.js";
+export type { ArchilGitOptions, GitCredentials, MintOptions } from "./client.js";
 export { Repo, Repos } from "./repos.js";
 export type { ListReposOptions, RepoPage } from "./repos.js";
 export { ArchilGitError, WebhookVerificationError } from "./errors.js";
@@ -9,5 +7,4 @@ export type { ArchilGitErrorDetails } from "./errors.js";
 export { TOKEN_ENV, authenticatedRemoteUrl, credentialHelper, gitEnv } from "./remotes.js";
 export { repoMount } from "./mount.js";
 export type { RepoMountSpec } from "./mount.js";
-export { FRONT_LABELS, FRONT_PORT } from "./sandboxes.js";
 export type * from "./types.js";

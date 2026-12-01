@@ -1,6 +1,6 @@
 # archil.git
 
-Git hosting on Archil, as `archil.git` on the `Archil` client from the [`disk`](https://www.npmjs.com/package/disk) package. Every repo is an Archil disk in your own account, served by archil-git: a small set of sandboxes that also run in your account. There is no central service. `archil.git` installs archil-git, manages repos, mints scoped tokens for `git`, verifies push webhooks and reads files without cloning.
+Git hosting on Archil, as `archil.git` on the `Archil` client from the [`disk`](https://www.npmjs.com/package/disk) package. Every repo is an Archil disk in your own account, served by archil-git: a small set of sandboxes that also run in your account. There is no central service. `archil.git` manages repos, commits without git, forks, mints scoped tokens for `git`, verifies push webhooks and reads files without cloning.
 
 > Preview. The API may change before 1.0.
 
@@ -12,56 +12,25 @@ That is the only package you need. `@archildata/git`, where this README lives, i
 
 ## Quickstart
 
-### 1. Enable
+### 1. Set up
+
+1. **Enable git hosting in the [Archil console](https://console.archil.com)**, on the Git hosting page. It runs in your account and keeps itself up to date.
+2. **Copy the endpoint** that page shows.
+3. **Use an API key from the same workspace.**
 
 ```ts
 import { Archil } from "disk";
 
-const archil = new Archil({ region: "aws-us-west-2" }); // API key from ARCHIL_API_KEY
-const install = await archil.git.enable({ onProgress: console.error });
-// { accountId, endpoint: "https://8080-....archil.app", frontSandboxId, stateDiskId, version, changed: true }
-```
-
-`archil.git` shares the client's API key, region and control plane. Commands that run in sandboxes go through the client's own process API.
-
-`enable()` follows archil-git's [bootstrap contract](https://github.com/archil-data/archil-git/blob/main/docs/bootstrap.md). It finds or creates a disk named `archil-git-state` and a sandbox labelled `app=archil-git, role=front`, created from the public image `ghcr.io/archil-data/archil-git/dispatcher:<version>`. Then it runs `archil-git install front` in that sandbox and waits until `/healthz` reports the version. The first run takes a minute or two.
-
-- **Idempotent.** If the front already runs the release this SDK installs, `enable()` changes and restarts nothing (`changed: false`), so it is safe to call at startup.
-- **Stays up to date.** You don't pick archil-git versions. The git service keeps itself up to date; until its self-update ships, calling `enable()` from a newer SDK upgrades the install in place. The sandbox and the endpoint stay the same, and the dispatchers follow. `install.version` reports what is running.
-- **Options.** `shards` (1 to 64) and `idlePauseSeconds` apply only when the front first starts. Use `archil.git.setShardCount()` later. `onProgress` gets one line per step, never a secret.
-
-Only one place needs to call `enable()`. After that, `archil.git` on any client for the account finds the front by itself. You can also pass the returned endpoint as `new Archil({ git: { endpoint } })`.
-
-### Your API key and what it can reach
-
-The front and the dispatchers it starts keep the API key you enable with, inside sandboxes in your account (in a root-only file, never in sandbox configuration). They use it to create repo disks and dispatcher sandboxes. The key needs only these permissions:
-
-```json
-["disk:*", "sandbox:*", "workspace:exec", "workspace:log"]
-```
-
-Mint a key with only those permissions and enable with it, rather than a full-access key. Use the API keys page in the console, or the client:
-
-```ts
-const { token } = await new Archil({ region: "aws-us-west-2" }).tokens.create({
-  name: "archil-git",
-  permissions: ["disk:*", "sandbox:*", "workspace:exec", "workspace:log"],
+const archil = new Archil({
+  apiKey: process.env.ARCHIL_API_KEY,
+  region: "aws-us-west-2",
+  git: { endpoint: process.env.ARCHIL_GIT_URL }, // the endpoint from the console
 });
-// Store `token` as a secret; it is shown only once. Then: new Archil({ apiKey: token, region }).git.enable()
 ```
 
-Deleting that key stops archil-git until you call `enable()` again with a new one. If you rotate the key, call `archil.git.enable({ trustFront: "<front sandbox ID>" })` from a client that uses the new key. The existing front can't prove it holds the new key, so you vouch for it by ID, and `enable()` reinstalls the front with the new key (see the next section).
+`git.endpoint` falls back to `ARCHIL_GIT_URL`. Without an endpoint, every `archil.git` call throws `ArchilGitError` with code `not_configured`, before any request:
 
-### Trust: which front gets your key
-
-Labels and names prove nothing: anyone who can create a sandbox in your account can label one `app=archil-git, role=front`. So `archil.git` sends your API key only to a front that it has verified:
-
-- **`enable()`** sends the key (in the install command's environment) only to a front that this call created, a front that passes the proof below, or one you name with `trustFront`. Otherwise it stops with `untrusted_front`, names the sandbox and sends it nothing.
-- **Discovery.** Without an endpoint, `archil.git` finds the oldest live labelled front and verifies it with the same proof before the first request. It caches the verified URL for the life of the client and verifies again on `archil.git.endpoint({ refresh: true })`. If the oldest labelled front fails the proof, it throws `untrusted_front` instead of using another one. If the front is paused, discovery resumes it.
-- **The proof.** `archil.git` runs a short script in the candidate over the sandbox process API, with a fresh random challenge. The script prints `sha256("archil-git-front-proof-v1\n" + sandboxId + "\n" + challenge + "\n" + key + "\n")` computed from the key archil-git was installed with. Only a sandbox that was given your key can answer, and the sandbox ID stops a fork or relay of your front from passing. The key itself never leaves your process.
-- **`git: { endpoint }`** (or `ARCHIL_GIT_URL`) skips discovery and the proof. `archil.git` then trusts that URL with your key, so use the `endpoint` that `enable()` returned.
-
-The proof can't stop someone who can already run processes in your front, for example with a key that has `sandbox:*`: they can read the key from it. Treat the front's sandboxes like the key itself.
+> Git hosting isn't set up for this client. Enable it in the Archil console (Git hosting) and pass the endpoint it shows as `new Archil({ git: { endpoint } })` or set ARCHIL_GIT_URL.
 
 ### 2. Create a repo
 
@@ -179,22 +148,18 @@ Deleting a fork is immediate for users; its storage is reclaimed when the family
 
 ## Edge runtimes
 
-`disk` runs in edge runtimes (Workers, Vercel Edge) when you give `archil.git` its endpoint. It then makes no control-plane or sandbox calls, only HTTPS requests to your install:
+`archil.git` runs in edge runtimes (Workers, Vercel Edge) as well as Node: it makes only HTTPS requests to your endpoint, with `fetch`, and verifies webhooks with Web Crypto.
 
 ```ts
-// In a Worker: env holds your secrets and the endpoint enable() returned.
+// In a Worker: env holds your secrets and the endpoint from the console.
 const archil = new Archil({ apiKey: env.ARCHIL_API_KEY, region: "aws-us-west-2", git: { endpoint: env.ARCHIL_GIT_URL } });
 ```
-
-`enable()` and discovery run commands in sandboxes, so call them from Node.
 
 ## API
 
 | | |
 |---|---|
-| `new Archil({ apiKey?, region?, baseUrl?, git?: { endpoint? } })` | `archil.git` uses the client's key, region and `baseUrl`. `git.endpoint` falls back to `ARCHIL_GIT_URL`. Without it, `archil.git` finds and verifies the account's front, then caches it. |
-| `archil.git.enable(options?)` | Installs or upgrades archil-git and returns `{ accountId, endpoint, frontSandboxId, stateDiskId, version, changed }`. Options: `shards`, `idlePauseSeconds`, `trustFront`, `healthTimeoutMs`, `onProgress`. `version` is what the front reports. |
-| `archil.git.endpoint({ refresh? })` | The endpoint in use. Use `refresh` after the front sandbox was replaced: it finds and verifies the front again, and `repo.remoteUrl` on `Repo`s you already hold follows. |
+| `new Archil({ apiKey?, region?, git?: { endpoint? } })` | `archil.git` uses the client's API key and the endpoint from the console. `git.endpoint` falls back to `ARCHIL_GIT_URL`. |
 | `archil.git.repos.create / get / delete` | `create({ name, defaultBranch? })`. `delete(id, { cascade? })` removes the disk, LFS objects included; see "Fork a repo" for forks. |
 | `archil.git.repos.commit(id, params)` / `repo.commit(params)` | `{ branch, message, author, committer?, files, baseRef?, expectedHead? }` → `{ commit, branch, parent }`. See "Commit without git". |
 | `archil.git.repos.fork(id, { name, ref? })` / `repo.fork(...)` | A new `Repo` on a copy-on-write branch of the source's disk, with `forkOf` set. |
@@ -209,16 +174,12 @@ const archil = new Archil({ apiKey: env.ARCHIL_API_KEY, region: "aws-us-west-2",
 | `repoMount(repo)` | From `disk`: a read-only sandbox mount of the repo's disk, `archil.sandboxes.create({ mounts: [repoMount(repo)] })`. Experimental. |
 | `disk/webhooks` | `verifySignature`, `verifyWebhook`, `SIGNATURE_HEADER`, `EVENT_ID_HEADER`, `WebhookVerificationError`. |
 
-Failed calls throw `ArchilGitError` (exported from `disk`, and an `ArchilError` like every other `disk` error) with `status`, `code` and `requestId`. Network failures have `status: 0` and `code: "network_error"`. When the account has no front, the code is `"not_enabled"`. When a labelled front fails the proof, it is `"untrusted_front"`. Commits add `head_mismatch` (with `currentHead`), `path_conflict`, `path_not_found`, `branch_not_found` and `base_ref_not_found`, and deleting a forked repo without `cascade` is `has_forks` (with `forks`).
+Failed calls throw `ArchilGitError` (exported from `disk`, and an `ArchilError` like every other `disk` error) with `status`, `code` and `requestId`. Network failures have `status: 0` and `code: "network_error"`. Without an endpoint, the code is `"not_configured"` (see "Set up"). Commits add `head_mismatch` (with `currentHead`), `path_conflict`, `path_not_found`, `branch_not_found` and `base_ref_not_found`, and deleting a forked repo without `cascade` is `has_forks` (with `forks`).
 
 ## Examples
 
 In [`packages/disk/examples/git`](../disk/examples/git):
 
-- [quickstart.ts](../disk/examples/git/quickstart.ts): enable, create, push and read, end to end.
+- [quickstart.ts](../disk/examples/git/quickstart.ts): create, push and read, end to end.
 - [webhook-server.ts](../disk/examples/git/webhook-server.ts): a push-webhook receiver on `node:http`.
 - [sandbox-agent.ts](../disk/examples/git/sandbox-agent.ts): clone into an Archil sandbox with a short-lived token and push the result.
-
-## Development
-
-`ARCHIL_GIT_VERSION` overrides the archil-git release `enable()` installs, to try an unreleased archil-git build. It is for archil-git development only; don't set it in production.

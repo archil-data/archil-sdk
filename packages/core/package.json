@@ -1,7 +1,7 @@
 {
   "name": "@archildata/core",
   "version": "0.1.0",
-  "description": "Shared credentials, regions and errors for the Archil app SDKs",
+  "description": "Shared credentials and errors for disk and its app namespaces",
   "keywords": [
     "archil"
   ],

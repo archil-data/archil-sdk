@@ -9,9 +9,9 @@ from ..errors import ArchilError
 
 
 class ArchilGitError(ArchilError):
-    """A failed archil-git or control-plane call. ``status`` is 0 and ``code`` is
-    ``network_error`` when no response arrived; ``code`` is ``not_enabled`` when the
-    account has no archil-git front.
+    """A failed ``archil.git`` call. ``status`` is 0 and ``code`` is
+    ``network_error`` when no response arrived; ``code`` is ``not_configured``,
+    before any request, when the client has no git hosting endpoint.
 
     A commit refused by ``expected_head`` has code ``head_mismatch`` and
     ``current_head`` (None when the branch doesn't exist). Deleting a repo with

@@ -7,9 +7,8 @@ export interface ArchilGitErrorDetails {
 }
 
 /**
- * A failed archil-git or control-plane call. `status` is 0 and `code` is
- * `network_error` when no response arrived; `code` is `not_enabled` when the
- * account has no archil-git front (call `enable()`).
+ * A failed `archil.git` call. `status` is 0 and `code` is `network_error` when no response arrived;
+ * `code` is `not_configured`, before any request, when the client has no git hosting endpoint.
  *
  * A commit refused by `expectedHead` has code `head_mismatch` and `currentHead` (null when the branch
  * doesn't exist). Deleting a repo with live forks has code `has_forks` and lists them in `forks`.
@@ -77,9 +76,4 @@ export async function errorFromResponse(res: Response, method: string, path: str
   }
   const requestId = res.headers.get("x-request-id") ?? undefined;
   return new ArchilGitError(`${method} ${path}: ${res.status} ${message}`, res.status, code, requestId, details);
-}
-
-export function isRetryable(err: unknown): boolean {
-  if (!(err instanceof ArchilGitError)) return false;
-  return err.status === 0 || err.status === 429 || err.status >= 500;
 }

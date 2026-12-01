@@ -47,18 +47,6 @@ def _disk_id(mount: object) -> str:
     return mount.id  # type: ignore[attr-defined]
 
 
-def _sandbox_exec(sandboxes: _Sandboxes):
-    """How ``archil.git`` runs the archil-git front's proof: through this client's sandboxes."""
-
-    async def run(sandbox_id: str, command: str, env: dict[str, str]) -> tuple[int, str]:
-        sandbox = await sandboxes.get(sandbox_id)
-        result = await sandbox.exec(command, env=env, timeout_seconds=60)
-        code = result.exit_code if result.status == "completed" and result.exit_code is not None else -1
-        return code, result.stdout + result.stderr
-
-    return run
-
-
 class _Archil:
     """Top-level Archil client. Holds the account-level ``disks``, ``images``,
     ``sandboxes``, and ``tokens`` collections and the cross-disk ``exec``.
@@ -86,9 +74,10 @@ class _Archil:
         git_endpoint: Optional[str] = None,
         _http_transport=None,
     ) -> None:
-        """``git_endpoint`` is the account's archil-git endpoint for ``archil.git``
-        (falls back to ``ARCHIL_GIT_URL``); without it, ``archil.git`` finds the
-        account's front and verifies it before sending it the key."""
+        """``git_endpoint`` is the account's git hosting endpoint for ``archil.git``,
+        shown on the Archil console's Git hosting page (falls back to
+        ``ARCHIL_GIT_URL``). Without it, ``archil.git`` calls raise ``ArchilGitError``
+        with code ``not_configured``."""
         api_key = api_key or os.environ.get("ARCHIL_API_KEY")
         region = region or os.environ.get("ARCHIL_REGION")
         if max_throttle_wait is None:
@@ -116,15 +105,7 @@ class _Archil:
         self._images = _Images(self._transport)
         self._sandboxes = _Sandboxes(self._transport)
         self._tokens = _Tokens(self._transport)
-        self._git = _ArchilGit(
-            api_key=api_key,
-            region=region,
-            endpoint=git_endpoint,
-            control_plane_url=base_url,
-            timeout=timeout,
-            _http_transport=_http_transport,
-            _process_exec=_sandbox_exec(self._sandboxes),
-        )
+        self._git = _ArchilGit(api_key=api_key, endpoint=git_endpoint, timeout=timeout, _http_transport=_http_transport)
 
     @property
     def disks(self) -> "_Disks":
@@ -144,9 +125,9 @@ class _Archil:
 
     @property
     def git(self) -> "_ArchilGit":
-        """Git hosting in this account (``archil.git``): repos, scoped tokens,
-        webhooks and the read API, sharing this client's API key, region, control
-        plane and sandboxes."""
+        """Git hosting in this account (``archil.git``): repos, commits, forks,
+        scoped tokens, webhooks and the read API, with this client's API key.
+        Needs ``git_endpoint`` (or ``ARCHIL_GIT_URL``) from the Archil console."""
         return self._git
 
     async def exec(

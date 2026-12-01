@@ -272,7 +272,7 @@ def agent_tools_usage() -> None:
 def git_usage() -> None:
     from archil.git import ArchilGit, GitCredentials, MintedToken, Repo, verify_webhook
 
-    client = Archil(api_key="key-x", region="aws-us-east-1")
+    client = Archil(api_key="key-x", region="aws-us-east-1", git_endpoint="https://git.example.com")
     git: ArchilGit = client.git
     repo: Repo = git.repos.create(name="demo")
     _disk: str = repo.disk_id

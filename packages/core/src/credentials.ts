@@ -30,12 +30,3 @@ export function resolveCredentials(options: CredentialOptions = {}): Credentials
   }
   return { apiKey, region: options.region ?? envVar("ARCHIL_REGION") };
 }
-
-/** Like {@link resolveCredentials}, but a region is required too. */
-export function resolveRegionalCredentials(options: CredentialOptions = {}): Required<Credentials> {
-  const { apiKey, region } = resolveCredentials(options);
-  if (!region) {
-    throw new Error("Missing region: pass region in options or set the ARCHIL_REGION environment variable");
-  }
-  return { apiKey, region };
-}

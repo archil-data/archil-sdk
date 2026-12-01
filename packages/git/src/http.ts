@@ -10,12 +10,6 @@ export interface RequestOptions {
   headers?: Record<string, string>;
 }
 
-export function resolveFetch(fetchImpl: typeof fetch | undefined, who: string): typeof fetch {
-  const f = fetchImpl ?? globalThis.fetch;
-  if (!f) throw new TypeError(`${who}: no global fetch; pass options.fetch`);
-  return f;
-}
-
 function buildUrl(base: string, path: string, query: Query | undefined): string {
   const url = new URL(base.replace(/\/+$/, "") + path);
   const pairs = Array.isArray(query) ? query : Object.entries(query ?? {});
@@ -51,33 +45,8 @@ export async function send(
   return res;
 }
 
-interface Envelope<T> {
-  success?: boolean;
-  data?: T | null;
-  nextCursor?: string;
-}
-
-/** A minimal client for the regional Archil control plane, which wraps answers in `{success, data, nextCursor}`. */
-export class ControlPlane {
-  constructor(
-    readonly baseUrl: string,
-    private readonly apiKey: string,
-    private readonly fetchImpl: typeof fetch,
-  ) {}
-
-  async request<T>(method: string, path: string, options?: RequestOptions): Promise<{ data: T | undefined; nextCursor?: string }> {
-    const res = await send(this.fetchImpl, this.baseUrl, this.apiKey, method, path, options);
-    const text = await res.text();
-    if (!text) return { data: undefined };
-    const env = JSON.parse(text) as Envelope<T>;
-    return { data: env.data ?? undefined, nextCursor: env.nextCursor || undefined };
-  }
-}
-
 /** How resource classes reach the account's archil-git endpoint. */
 export interface Gateway {
   request(method: string, path: string, options?: RequestOptions): Promise<Response>;
   json<T>(method: string, path: string, options?: RequestOptions): Promise<T>;
-  /** The endpoint requests go to right now, if one is known yet. */
-  currentEndpoint(): string | undefined;
 }

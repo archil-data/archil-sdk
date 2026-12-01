@@ -113,32 +113,20 @@ export class Repo implements RepoData {
   readonly createdAt: Date;
   /** The ID of the repo this one was forked from; null if it isn't a fork. */
   readonly forkOf: string | null;
+  /** The repo's git remote. Clone or push it with a token from `tokens.mint()`. */
+  readonly remoteUrl: string;
   readonly #repos: Repos;
-  readonly #remoteUrl: string;
-  readonly #fetchedFrom: string | undefined;
 
-  /** @internal `fetchedFrom` is the endpoint that answered with `raw`. */
-  constructor(raw: RawRepo, repos: Repos, fetchedFrom?: string) {
+  /** @internal */
+  constructor(raw: RawRepo, repos: Repos) {
     this.id = raw.id;
     this.name = raw.name;
-    this.#remoteUrl = raw.remote_url;
+    this.remoteUrl = raw.remote_url;
     this.defaultBranch = raw.default_branch ?? "main";
     this.diskId = raw.disk_id ?? "";
     this.createdAt = new Date(raw.created_at);
     this.forkOf = raw.fork_of || null;
     this.#repos = repos;
-    this.#fetchedFrom = fetchedFrom;
-  }
-
-  /**
-   * The repo's git remote on the client's current endpoint. The front builds it from its own URL, so
-   * after the front is replaced and the client's endpoint refreshed, a handle fetched earlier follows.
-   */
-  get remoteUrl(): string {
-    const from = this.#fetchedFrom;
-    const now = this.#repos.currentEndpoint();
-    if (from && now && now !== from && this.#remoteUrl.startsWith(`${from}/`)) return now + this.#remoteUrl.slice(from.length);
-    return this.#remoteUrl;
   }
 
   refs(): Promise<Refs> {
@@ -197,13 +185,8 @@ export class Repos {
   /** @internal */
   constructor(private readonly gateway: Gateway) {}
 
-  /** @internal */
-  currentEndpoint(): string | undefined {
-    return this.gateway.currentEndpoint();
-  }
-
   #repo(raw: RawRepo): Repo {
-    return new Repo(raw, this, this.gateway.currentEndpoint());
+    return new Repo(raw, this);
   }
 
   /** Creates a repo, which is a new disk in your account. */

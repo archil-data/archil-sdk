@@ -659,9 +659,15 @@ staging_disks = staging.disks.list()
 
 ## Git hosting
 
-`archil.git` on the `Archil` client is git hosting where every repo is a disk in your own Archil account: repos, scoped tokens for `git`, push webhooks and a read API. It shares the client's API key, region and sandboxes. It is a preview and may change.
+`archil.git` on the `Archil` client is git hosting where every repo is a disk in your own Archil account: repos, commits without git, forks, scoped tokens for `git`, push webhooks and a read API. It uses the client's API key. It is a preview and may change.
 
-Install archil-git in the account once with `archil.git.enable()` from the TypeScript client (`npm install disk`), or with `archil-git bootstrap`. After that, `archil.git` finds the account's front by itself. A front found by its labels must first prove, over the client's sandbox process API, that it was installed with the same API key. Labels prove nothing, so the key goes only to a front that passes. A front that fails raises `ArchilGitError` with code `untrusted_front`, naming the sandbox. To skip discovery, pass the endpoint `enable()` returned as `Archil(git_endpoint=...)` (or set `ARCHIL_GIT_URL`). After a front is replaced, `archil.git.endpoint(refresh=True)` finds and verifies it again, and `repo.remote_url` on repos you already hold follows the new endpoint.
+### Set up
+
+1. **Enable git hosting in the [Archil console](https://console.archil.com)**, on the Git hosting page. It runs in your account and keeps itself up to date.
+2. **Copy the endpoint** that page shows.
+3. **Pass it as `Archil(git_endpoint=...)`** (or set `ARCHIL_GIT_URL`), with an API key from the same workspace.
+
+Without an endpoint, every `archil.git` call raises `ArchilGitError` with code `not_configured`, before any request.
 
 ```python
 import os
@@ -670,7 +676,7 @@ import subprocess
 from archil import Archil
 from archil.git import verify_webhook
 
-archil = Archil(region="aws-us-west-2")    # key from ARCHIL_API_KEY
+archil = Archil(region="aws-us-west-2", git_endpoint=os.environ["ARCHIL_GIT_URL"])  # key from ARCHIL_API_KEY
 repo = archil.git.repos.create(name="my-app")
 
 # git and LFS take scoped, expiring tokens, never the API key. creds.env hands the

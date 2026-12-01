@@ -1,13 +1,14 @@
 """Git hosting on Archil: repos, scoped tokens, webhooks and the read API.
 
-archil-git runs inside your own Archil account (one disk per repo). Use it as
-``archil.git`` on the ``Archil`` client, which shares the client's key, region
-and sandboxes. This module holds its types and the webhook helpers. Every method
-works both blocking and async (``.aio``), like the rest of the SDK::
+Every repo is a disk in your own Archil account. Enable git hosting in the
+Archil console, then use it as ``archil.git`` on the ``Archil`` client with the
+endpoint the console shows. This module holds its types and the webhook
+helpers. Every method works both blocking and async (``.aio``), like the rest
+of the SDK::
 
     from archil import Archil
 
-    archil = Archil(region="aws-us-west-2")  # key from ARCHIL_API_KEY
+    archil = Archil(region="aws-us-west-2", git_endpoint="https://...")  # or ARCHIL_GIT_URL
     repo = archil.git.repos.create(name="my-app")
     creds = archil.git.tokens.credentials(repo, scope="write", ttl_seconds=600)
     # subprocess.run(["git", "clone", repo.remote_url], env={**os.environ, **creds.env})
@@ -15,7 +16,6 @@ works both blocking and async (``.aio``), like the rest of the SDK::
 Preview: the API may change.
 """
 
-from ._client import FRONT_LABELS, FRONT_PORT
 from ._errors import ArchilGitError, WebhookVerificationError
 from ._models import (
     ChangedFile,
@@ -59,8 +59,6 @@ __all__ = [
     "credential_helper",
     "repo_mount",
     "TOKEN_ENV",
-    "FRONT_LABELS",
-    "FRONT_PORT",
     "ChangedFile",
     "Commit",
     "CommitFile",
