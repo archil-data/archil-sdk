@@ -657,6 +657,40 @@ prod_disks = prod.disks.list()
 staging_disks = staging.disks.list()
 ```
 
+## Git hosting
+
+`archil.git` is the client for archil-git: git hosting where every repo is a disk in your own Archil account. It is a preview and may change. Install archil-git in the account once with `enable()` from the TypeScript package `@archildata/git` (or `archil-git bootstrap`). After that, the client finds the account's endpoint through the Archil API.
+
+```python
+import os
+import subprocess
+
+from archil import Archil
+from archil.git import verify_webhook
+
+client = Archil(region="aws-us-west-2")    # key from ARCHIL_API_KEY
+repo = client.git.repos.create(name="my-app")  # or archil.git.ArchilGit(region=...)
+
+# git and LFS take scoped, expiring tokens, never the API key. creds.env hands the
+# token to git through its environment, so it never lands in .git/config.
+creds = client.git.tokens.credentials(repo, scope="write", ttl_seconds=600)
+subprocess.run(["git", "clone", repo.remote_url], env={**os.environ, **creds.env}, check=True)
+
+for r in client.git.repos.list():         # follows pages
+    print(r.name, r.disk_id)
+
+readme = repo.blob("main", "README.md")   # bytes, without cloning
+tree = repo.tree("main", "src")
+log = repo.log(ref="main", limit=20)
+
+secret = client.git.webhook.set(url="https://example.com/hooks/git")  # store it
+
+# In your webhook handler, with the raw body as received:
+event = verify_webhook(raw_body, headers["X-Archil-Signature"], secret)  # raises if invalid
+```
+
+Every method also has `.aio`. `verify_signature()` returns a bool instead of raising, and `git_env`, `authenticated_remote_url`, `credential_helper` and `repo_mount` are the same helpers as in the TypeScript package.
+
 ## Agent tools
 
 Turn a disk — or a multi-disk **workspace** — into a ready-made filesystem toolset for popular agent frameworks, so you can hand an LLM a real filesystem to work in. The agent gets six tools: `read_file`, `write_file`, `delete_file`, `list_files`, `grep`, and `run_bash` (an arbitrary command in a container with the disk mounted).

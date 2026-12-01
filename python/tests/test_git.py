@@ -1,0 +1,381 @@
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+import json
+import time
+from datetime import datetime, timezone
+
+import httpx
+import pytest
+
+import archil
+from archil.errors import ArchilError
+from archil.git import (
+    ArchilGit,
+    ArchilGitError,
+    Repo,
+    authenticated_remote_url,
+    credential_helper,
+    git_env,
+    repo_mount,
+    verify_signature,
+    verify_webhook,
+)
+from archil.git.webhooks import WebhookVerificationError
+from conftest import Router
+
+ENDPOINT = "https://git.example.test"
+CONTROL = "https://control.test"
+KEY = "key-test"
+
+
+def raw_repo(id: str = "repo_1", name: str = "demo") -> dict:
+    return {
+        "id": id,
+        "name": name,
+        "remote_url": f"{ENDPOINT}/org_test/{name}.git",
+        "default_branch": "main",
+        "disk_id": "dsk-0000000000000001",
+        "created_at": "2026-11-30T12:00:00.123456789Z",
+    }
+
+
+RAW_COMMIT = {
+    "oid": "c2",
+    "parents": None,
+    "author": {"name": "A", "email": "a@example.test", "date": "2026-11-30T12:00:00Z"},
+    "committer": {"name": "A", "email": "a@example.test", "date": "2026-11-30T12:00:00Z"},
+    "subject": "init",
+    "body": "",
+}
+
+
+@pytest.fixture
+def router() -> Router:
+    return Router()
+
+
+@pytest.fixture
+def git(router: Router) -> ArchilGit:
+    return ArchilGit(api_key=KEY, endpoint=ENDPOINT + "/", _http_transport=httpx.MockTransport(router.handle))
+
+
+def test_create_repo(git, router):
+    router.set(lambda req: httpx.Response(201, json=raw_repo()))
+    repo = git.repos.create(name="demo", default_branch="trunk")
+    req = router.requests[-1]
+    assert (req.method, req.path, req.json) == ("POST", "/v1/repos", {"name": "demo", "default_branch": "trunk"})
+    assert req.headers["authorization"] == f"Bearer {KEY}"
+    assert isinstance(repo, Repo)
+    assert (repo.id, repo.name, repo.default_branch, repo.disk_id) == ("repo_1", "demo", "main", "dsk-0000000000000001")
+    assert repo.remote_url == f"{ENDPOINT}/org_test/demo.git"
+    assert repo.created_at == datetime(2026, 11, 30, 12, 0, 0, 123456, tzinfo=timezone.utc)
+
+
+def test_list_follows_cursors(git, router):
+    def handle(req: httpx.Request) -> httpx.Response:
+        if req.url.params.get("cursor") is None:
+            return httpx.Response(200, json={"repos": [raw_repo("r1", "a"), raw_repo("r2", "b")], "next_cursor": "r2"})
+        return httpx.Response(200, json={"repos": [raw_repo("r3", "c")]})
+
+    router.set(handle)
+    page = git.repos.list_page(limit=2)
+    assert [r.id for r in page.repos] == ["r1", "r2"]
+    assert isinstance(page.repos[0], Repo)
+    assert page.next_cursor == "r2"
+    assert router.requests[-1].query == {"limit": "2"}
+    assert [r.id for r in git.repos.list(limit=2)] == ["r1", "r2", "r3"]
+    assert router.requests[-1].query == {"limit": "2", "cursor": "r2"}
+
+
+def test_list_null(git, router):
+    router.set(lambda req: httpx.Response(200, json={"repos": None}))
+    page = git.repos.list_page()
+    assert (page.repos, page.next_cursor) == ([], None)
+
+
+def test_get_and_delete(git, router):
+    router.set(lambda req: httpx.Response(204) if req.method == "DELETE" else httpx.Response(200, json=raw_repo("a/b")))
+    repo = git.repos.get("a/b")
+    assert router.requests[-1].raw_path == "/v1/repos/a%2Fb"
+    repo.delete()
+    git.repos.delete("repo_2")
+    assert [(r.method, r.raw_path) for r in router.requests[1:]] == [
+        ("DELETE", "/v1/repos/a%2Fb"),
+        ("DELETE", "/v1/repos/repo_2"),
+    ]
+
+
+def test_read_api(git, router):
+    def handle(req: httpx.Request) -> httpx.Response:
+        p = req.url.path
+        if p == "/v1/repos/repo_1":
+            return httpx.Response(200, json=raw_repo())
+        if p.endswith("/refs"):
+            return httpx.Response(200, json={"refs": [{"name": "refs/tags/v1", "target": "t1", "peeled": "c1"}], "head": "refs/heads/main"})
+        if "/tree/" in p:
+            return httpx.Response(200, json={
+                "ref": "feature/x", "commit": "c1", "path": "src",
+                "entries": [{"name": "a.py", "path": "src/a.py", "type": "blob", "mode": "100644", "oid": "b1", "size": 3},
+                            {"name": "lib", "path": "src/lib", "type": "tree", "mode": "040000", "oid": "t2"}],
+            })
+        if "/blob/" in p:
+            return httpx.Response(200, content=b"hello")
+        if p.endswith("/log"):
+            return httpx.Response(200, json={"commits": [RAW_COMMIT], "next_cursor": "c1"})
+        if p.endswith("/compare"):
+            return httpx.Response(200, json={
+                "base": "main", "head": "feature/x", "merge_base": None, "ahead": 1, "behind": 0,
+                "commits": [RAW_COMMIT],
+                "files": [{"path": "b.py", "old_path": "a.py", "status": "renamed", "additions": 1, "deletions": 0, "binary": False}],
+                "patch": "diff --git", "patch_truncated": True,
+            })
+        return httpx.Response(500)
+
+    router.set(handle)
+    repo = git.repos.get("repo_1")
+    refs = repo.refs()
+    assert refs.head == "refs/heads/main" and refs.refs[0].peeled == "c1"
+
+    tree = repo.tree("feature/x", "/src/")
+    assert router.requests[-1].raw_path == "/v1/repos/repo_1/tree/feature%2Fx/src"
+    assert [e.size for e in tree.entries] == [3, None]
+
+    assert repo.blob("main", "docs/read me.md", lfs="resolve") == b"hello"
+    assert router.requests[-1].raw_path == "/v1/repos/repo_1/blob/main/docs/read%20me.md?lfs=resolve"
+    assert b"".join(git.repos.iter_blob("repo_1", "main", "README.md")) == b"hello"
+    assert b"".join(repo.iter_blob("main", "README.md")) == b"hello"
+
+    log = repo.log(ref="main", path="src", limit=1)
+    assert router.requests[-1].query == {"ref": "main", "path": "src", "limit": "1"}
+    assert log.commits[0].parents == [] and log.next_cursor == "c1"
+
+    cmp = repo.compare("main", "feature/x", patch=True)
+    assert router.requests[-1].query == {"base": "main", "head": "feature/x", "patch": "true"}
+    assert cmp.merge_base is None and cmp.patch_truncated
+    assert cmp.files[0].old_path == "a.py"
+
+
+def test_tokens(git, router):
+    router.set(lambda req: httpx.Response(200, json={"token": "eyJ.tok", "expires_at": "2026-12-01T01:00:00Z"}))
+    router_repo = Router()
+    router_repo.set(lambda req: httpx.Response(200, json=raw_repo()))
+    repo = ArchilGit(api_key=KEY, endpoint=ENDPOINT, _http_transport=httpx.MockTransport(router_repo.handle)).repos.get("repo_1")
+
+    minted = git.tokens.mint(repos=[repo, "repo_2"], scope="write", ttl_seconds=3600)
+    assert router.requests[-1].json == {"repos": ["repo_1", "repo_2"], "scope": "write", "ttl_seconds": 3600}
+    assert minted.token == "eyJ.tok"
+    assert minted.expires_at == datetime(2026, 12, 1, 1, tzinfo=timezone.utc)
+
+    creds = git.tokens.credentials(repo, scope="read", ttl_seconds=600)
+    assert router.requests[-1].json == {"repos": ["repo_1"], "scope": "read", "ttl_seconds": 600}
+    assert creds.authenticated_remote_url == "https://t:eyJ.tok@git.example.test/org_test/demo.git"
+    assert creds.env["GIT_CONFIG_KEY_0"] == "http.https://git.example.test/.extraHeader"
+
+
+def test_webhook_and_shards(git, router):
+    router.set(lambda req: httpx.Response(200, json={"secret": "whsec_abc"} if req.url.path == "/v1/webhook" else {"count": 8}))
+    assert git.webhook.set(url="https://example.test/hook") == "whsec_abc"
+    assert (router.requests[-1].method, router.requests[-1].json) == ("PUT", {"url": "https://example.test/hook"})
+    assert git.set_shard_count(8) == 8
+    assert router.requests[-1].json == {"count": 8}
+
+
+@pytest.mark.parametrize(
+    "response,code,message",
+    [
+        (httpx.Response(404, json={"error": "repo not found"}, headers={"x-request-id": "req-1"}), "not_found", "repo not found"),
+        (httpx.Response(409, json={"error": {"code": "name_taken", "message": "exists"}}), "name_taken", "exists"),
+        (httpx.Response(429, json={"message": "slow down", "code": "rate_limited"}), "rate_limited", "slow down"),
+        (httpx.Response(502, text="bad gateway"), "server_error", "bad gateway"),
+    ],
+)
+def test_errors(git, router, response, code, message):
+    router.set(lambda req: response)
+    with pytest.raises(ArchilGitError) as info:
+        git.repos.get("x")
+    err = info.value
+    assert isinstance(err, ArchilError)
+    assert (err.status, err.code) == (response.status_code, code)
+    assert message in str(err)
+    if response.status_code == 404:
+        assert err.request_id == "req-1"
+
+
+def test_network_error(router):
+    def boom(req):
+        raise httpx.ConnectError("refused")
+
+    router.set(boom)
+    git = ArchilGit(api_key=KEY, endpoint=ENDPOINT, _http_transport=httpx.MockTransport(router.handle))
+    with pytest.raises(ArchilGitError) as info:
+        git.repos.get("x")
+    assert (info.value.status, info.value.code) == (0, "network_error")
+
+
+def test_env_fallbacks(router, monkeypatch):
+    monkeypatch.setenv("ARCHIL_API_KEY", "key-env")
+    monkeypatch.setenv("ARCHIL_GIT_URL", ENDPOINT)
+    router.set(lambda req: httpx.Response(200, json={"repos": []}))
+    ArchilGit(_http_transport=httpx.MockTransport(router.handle)).repos.list_page()
+    assert router.requests[-1].headers["authorization"] == "Bearer key-env"
+
+
+def test_missing_key(monkeypatch):
+    monkeypatch.delenv("ARCHIL_API_KEY", raising=False)
+    with pytest.raises(ValueError, match="Missing API key"):
+        ArchilGit()
+
+
+def sandbox(id: str, status: str, created: int, role: str = "front") -> dict:
+    return {
+        "sandbox_id": id,
+        "name": id,
+        "status": status,
+        "labels": {"app": "archil-git", "role": role},
+        "created_at": f"2026-11-01T00:00:{created:02d}Z",
+    }
+
+
+def discovery_router(sandboxes: list[dict]) -> Router:
+    router = Router()
+
+    def handle(req: httpx.Request) -> httpx.Response:
+        if req.url.host == "control.test":
+            if req.url.path == "/api/sandboxes":
+                labels = [lbl.split("=") for lbl in req.url.params.get_list("label")]
+                found = [s for s in sandboxes if all(s["labels"].get(k) == v for k, v in labels)]
+                return httpx.Response(200, json={"success": True, "data": {"sandboxes": found}})
+            sid = req.url.path.split("/")[3]
+            return httpx.Response(200, json={"success": True, "data": {"port": 8080, "hostname": f"8080-{sid}.proxy.test"}})
+        return httpx.Response(200, json={"repos": []})
+
+    router.set(handle)
+    return router
+
+
+def test_discovery_finds_oldest_live_front_and_caches(monkeypatch):
+    monkeypatch.delenv("ARCHIL_GIT_URL", raising=False)
+    router = discovery_router([
+        sandbox("sbx-failed", "failed", 1),
+        sandbox("sbx-front", "paused", 2),
+        sandbox("sbx-newer", "running", 3),
+        sandbox("sbx-disp", "running", 0, role="dispatcher"),
+    ])
+    git = ArchilGit(api_key=KEY, region="aws-us-west-2", control_plane_url=CONTROL, _http_transport=httpx.MockTransport(router.handle))
+    git.repos.list_page()
+    git.repos.list_page()
+    assert git.endpoint() == "https://8080-sbx-front.proxy.test"
+    lists = [r for r in router.requests if r.path == "/api/sandboxes"]
+    assert len(lists) == 1
+    assert "label=app%3Darchil-git&label=role%3Dfront" in lists[0].raw_path
+    assert [r.path for r in router.requests if r.method == "PUT"] == ["/api/sandboxes/sbx-front/ports/8080"]
+    assert [r.path for r in router.requests if "proxy.test" in r.headers.get("host", "")] == ["/v1/repos", "/v1/repos"]
+    git.endpoint(refresh=True)
+    assert len([r for r in router.requests if r.path == "/api/sandboxes"]) == 2
+
+
+def test_discovery_without_front(monkeypatch):
+    monkeypatch.delenv("ARCHIL_GIT_URL", raising=False)
+    router = discovery_router([])
+    git = ArchilGit(api_key=KEY, region="aws-us-west-2", control_plane_url=CONTROL, _http_transport=httpx.MockTransport(router.handle))
+    with pytest.raises(ArchilGitError) as info:
+        git.repos.list_page()
+    assert info.value.code == "not_enabled"
+
+
+def test_discovery_needs_region_or_endpoint(monkeypatch):
+    monkeypatch.delenv("ARCHIL_GIT_URL", raising=False)
+    monkeypatch.delenv("ARCHIL_REGION", raising=False)
+    with pytest.raises(ValueError, match="pass endpoint"):
+        ArchilGit(api_key=KEY).endpoint()
+
+
+def test_discovery_uses_region_control_plane(monkeypatch):
+    monkeypatch.delenv("ARCHIL_GIT_URL", raising=False)
+    router = Router()
+    router.set(lambda req: httpx.Response(200, json={"success": True, "data": {"sandboxes": []}}))
+    git = ArchilGit(api_key=KEY, region="aws-eu-west-1", _http_transport=httpx.MockTransport(router.handle))
+    with pytest.raises(ArchilGitError):
+        git.endpoint()
+    assert router.requests[0].headers["host"] == "control.green.eu-west-1.aws.prod.archil.com"
+
+
+async def test_aio(git, router):
+    router.set(lambda req: httpx.Response(201, json=raw_repo()))
+    repo = await git.repos.create.aio(name="demo")
+    assert repo.id == "repo_1"
+    router.set(lambda req: httpx.Response(200, json={"repos": [raw_repo("r1")]}))
+    assert [r.id async for r in git.repos.list.aio()] == ["r1"]
+
+
+def test_umbrella_archil_git(router):
+    router.set(lambda req: httpx.Response(200, json={"repos": []}))
+    client = archil.Archil(api_key=KEY, region="aws-us-west-2", _http_transport=httpx.MockTransport(router.handle))
+    assert isinstance(client.git, ArchilGit)
+    assert client.git is client.git
+    assert client.git.region == "aws-us-west-2"
+
+
+def test_git_env_and_helpers():
+    env = git_env("eyJ.tok", "https://git.example.test/org/demo.git")
+    assert env == {
+        "GIT_CONFIG_COUNT": "1",
+        "GIT_CONFIG_KEY_0": "http.https://git.example.test/.extraHeader",
+        "GIT_CONFIG_VALUE_0": "Authorization: Basic " + base64.b64encode(b"t:eyJ.tok").decode(),
+    }
+    with pytest.raises(ValueError, match="not an API key"):
+        git_env("key-abc", "https://git.example.test/x.git")
+    assert authenticated_remote_url("https://git.example.test/o/d.git", "eyJ.tok") == "https://t:eyJ.tok@git.example.test/o/d.git"
+    assert credential_helper("https://git.example.test/o/d.git") == {
+        "credential.https://git.example.test.helper": '!f() { test "$1" = get && echo username=t && echo "password=$ARCHIL_GIT_TOKEN"; }; f'
+    }
+    with pytest.raises(ValueError, match="invalid variable"):
+        credential_helper("https://git.example.test/o/d.git", token_env="A;rm")
+
+
+def test_repo_mount(git, router):
+    router.set(lambda req: httpx.Response(200, json=raw_repo()))
+    spec = repo_mount(git.repos.get("repo_1"), path="/repo")
+    assert (spec.disk, spec.read_only, spec.path) == ("dsk-0000000000000001", True, "/repo")
+
+
+SECRET = "whsec_test"
+NOW = 1_764_547_200
+BODY = json.dumps({
+    "type": "push", "id": "evt_1", "created_at": "2026-12-01T00:00:00Z",
+    "data": {"repo_id": "repo_1", "account_id": "org_test",
+             "updates": [{"ref": "refs/heads/main", "before": "0000", "after": "c1"}],
+             "pushed_at": "2026-12-01T00:00:00Z"},
+})
+
+
+def sign(body: str, t: int = NOW, secret: str = SECRET) -> str:
+    return f"t={t},v1=" + hmac.new(secret.encode(), f"{t}.{body}".encode(), hashlib.sha256).hexdigest()
+
+
+def test_verify_signature():
+    assert verify_signature(BODY, sign(BODY), SECRET, now=NOW)
+    assert verify_signature(BODY.encode(), sign(BODY), SECRET, now=NOW)
+    good = sign(BODY).split("v1=")[1]
+    assert verify_signature(BODY, f"t={NOW},v1={'ab' * 32},v1={good}", SECRET, now=NOW)
+    assert not verify_signature(BODY, sign(BODY, secret="other"), SECRET, now=NOW)
+    assert not verify_signature(BODY + " ", sign(BODY), SECRET, now=NOW)
+    assert not verify_signature(BODY, sign(BODY, NOW - 301), SECRET, now=NOW)
+    assert verify_signature(BODY, sign(BODY, NOW - 301), SECRET, now=NOW, tolerance_seconds=600)
+    for header in [None, "", "v1=abcd", f"t={NOW}", f"t={NOW},v1=zz", "t=soon,v1=ab"]:
+        assert not verify_signature(BODY, header, SECRET, now=NOW), header
+    assert not verify_signature(BODY, sign(BODY), "", now=NOW)
+    t = int(time.time())
+    assert verify_signature(BODY, sign(BODY, t), SECRET)
+
+
+def test_verify_webhook():
+    event = verify_webhook(BODY, sign(BODY), SECRET, now=NOW)
+    assert (event.id, event.data.repo_id, event.data.updates[0].after) == ("evt_1", "repo_1", "c1")
+    with pytest.raises(WebhookVerificationError, match="does not match"):
+        verify_webhook(BODY, sign(BODY, secret="x"), SECRET, now=NOW)
+    with pytest.raises(WebhookVerificationError, match="not valid JSON"):
+        verify_webhook("nope", sign("nope"), SECRET, now=NOW)

@@ -269,7 +269,37 @@ def agent_tools_usage() -> None:
     _first_key: str = listing.objects[0].key
 
 
+def git_usage() -> None:
+    from archil.git import ArchilGit, GitCredentials, MintedToken, Repo, verify_webhook
+
+    client = Archil(api_key="key-x", region="aws-us-east-1")
+    git: ArchilGit = client.git
+    repo: Repo = git.repos.create(name="demo")
+    _disk: str = repo.disk_id
+    for r in git.repos.list():
+        _name: str = r.name
+    minted: MintedToken = git.tokens.mint(repos=[repo, "repo_2"], scope="write", ttl_seconds=600)
+    _token: str = minted.token
+    creds: GitCredentials = git.tokens.credentials(repo, scope="read", ttl_seconds=60)
+    _env: dict[str, str] = creds.env
+    _readme: bytes = repo.blob("main", "README.md")
+    _secret: str = git.webhook.set(url="https://example.com/hook")
+    _repo_id: str = verify_webhook(b"{}", "t=1,v1=00", "whsec_x").data.repo_id
+
+
+async def git_async_usage() -> None:
+    from archil.git import ArchilGit
+
+    git = ArchilGit(api_key="key-x", region="aws-us-east-1")
+    repo = await git.repos.create.aio(name="demo")
+    _sha: str = (await repo.log.aio(ref="main")).commits[0].oid
+    async for r in git.repos.list.aio():
+        _id: str = r.id
+
+
 def _unused() -> None:
     asyncio.run(async_usage())
     sync_usage()
     agent_tools_usage()
+    git_usage()
+    asyncio.run(git_async_usage())

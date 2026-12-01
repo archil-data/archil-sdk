@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from typing import Optional, Union
 
 from ._disks import _Disks
+from .git._client import _ArchilGit
 from ._http import DEFAULT_MAX_THROTTLE_WAIT, _Transport
 from ._images import _Images
 from ._models import ExecResult, SandboxNetwork, exec_vm_body
@@ -99,6 +100,14 @@ class _Archil:
         self._images = _Images(self._transport)
         self._sandboxes = _Sandboxes(self._transport)
         self._tokens = _Tokens(self._transport)
+        self._git_options = {
+            "api_key": api_key,
+            "region": region,
+            "control_plane_url": base_url,
+            "timeout": timeout,
+            "_http_transport": _http_transport,
+        }
+        self._git: Optional[_ArchilGit] = None
 
     @property
     def disks(self) -> "_Disks":
@@ -115,6 +124,14 @@ class _Archil:
     @property
     def sandboxes(self) -> "_Sandboxes":
         return self._sandboxes
+
+    @property
+    def git(self) -> "_ArchilGit":
+        """Git hosting in this account (``archil.git``), sharing this client's API
+        key and region. Created on first use."""
+        if self._git is None:
+            self._git = _ArchilGit(**self._git_options)
+        return self._git
 
     async def exec(
         self,

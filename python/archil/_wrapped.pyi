@@ -3,6 +3,7 @@ import archil._http
 import archil._models
 import archil._workspace
 import archil.agent_tools._toolset
+import archil.git._wrapped
 import asyncio
 import collections.abc
 import os
@@ -42,6 +43,13 @@ class Archil:
 
     @property
     def sandboxes(self) -> Sandboxes:
+        ...
+
+    @property
+    def git(self) -> archil.git._wrapped.ArchilGit:
+        """Git hosting in this account (``archil.git``), sharing this client's API
+        key and region. Created on first use.
+        """
         ...
 
     class __exec_spec(typing_extensions.Protocol):
