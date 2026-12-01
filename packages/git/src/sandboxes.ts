@@ -1,8 +1,7 @@
-import { ArchilGitError } from "./errors.js";
+import { ArchilGitError, isRetryable } from "./errors.js";
 import type { ControlPlane } from "./http.js";
 
-// RECONCILE(per-customer-gateway): labels, port and statuses mirror archil-git
-// internal/archil/{provisioner,sandboxes,front}.go (FrontLabels, DispatcherPort, liveSandboxes).
+// Names, labels and statuses from archil-git's bootstrap contract (docs/bootstrap.md).
 export const FRONT_LABELS: Readonly<Record<string, string>> = { app: "archil-git", role: "front" };
 export const FRONT_PORT = 8080;
 
@@ -43,23 +42,93 @@ export async function exposePort(cp: ControlPlane, sandboxId: string, port: numb
   return `https://${data.hostname}`;
 }
 
-export interface Front {
-  endpoint: string;
-  sandboxId: string;
+/** Resumes a paused sandbox or starts a stopped one, and waits until it runs. */
+export async function ensureRunning(cp: ControlPlane, id: string, pollMs: number): Promise<void> {
+  const path = `/api/sandboxes/${encodeURIComponent(id)}`;
+  const deadline = Date.now() + 3 * 60_000;
+  for (;;) {
+    let sb: SandboxSummary | undefined;
+    try {
+      sb = (await cp.request<SandboxSummary>("GET", path)).data;
+    } catch (err) {
+      if (!isRetryable(err)) throw err;
+    }
+    if (sb) {
+      let action: string | undefined;
+      switch (sb.status) {
+        case "running":
+          return;
+        case "paused":
+          action = "resume";
+          break;
+        case "stopped":
+        case "exited":
+          action = "start";
+          break;
+        case "pending":
+        case "pausing":
+        case "stopping":
+          break;
+        default:
+          throw new ArchilGitError(`sandbox ${id} is ${sb.status}${sb.exit_reason ? `: ${sb.exit_reason}` : ""}`, 409, "sandbox_unusable");
+      }
+      if (action) {
+        await cp.request("POST", `${path}/${action}`).catch((err: unknown) => {
+          if (!(err instanceof ArchilGitError && err.status === 409) && !isRetryable(err)) throw err;
+        });
+      }
+    }
+    if (Date.now() > deadline) throw new ArchilGitError(`sandbox ${id} did not start within 3 minutes`, 408, "timeout");
+    await sleep(pollMs);
+  }
 }
 
-/**
- * Finds the account's archil-git front by its labels and returns its port-proxy URL. A paused front
- * resumes on the first request to that URL. Throws ArchilGitError `not_enabled` when there is none.
- */
-export async function findFront(cp: ControlPlane): Promise<Front> {
-  const [front] = await listLiveSandboxes(cp, FRONT_LABELS);
-  if (!front) {
-    throw new ArchilGitError(
-      "archil-git is not enabled in this account (no sandbox labelled app=archil-git, role=front): call enable()",
-      404,
-      "not_enabled",
-    );
+/** Stops and deletes a sandbox. Only stopped sandboxes can be deleted. Returns an error message, or undefined. */
+export async function destroySandbox(cp: ControlPlane, id: string, pollMs: number): Promise<string | undefined> {
+  const path = `/api/sandboxes/${encodeURIComponent(id)}`;
+  const deadline = Date.now() + 5 * 60_000;
+  let stopRequested = false;
+  try {
+    while (Date.now() < deadline) {
+      let sb: SandboxSummary | undefined;
+      try {
+        sb = (await cp.request<SandboxSummary>("GET", path)).data;
+      } catch (err) {
+        if (err instanceof ArchilGitError && err.status === 404) return undefined;
+        if (!isRetryable(err)) throw err;
+      }
+      switch (sb?.status) {
+        case "deleted":
+          return undefined;
+        case "stopped":
+        case "exited":
+        case "failed":
+          try {
+            await cp.request("DELETE", path);
+            return undefined;
+          } catch (err) {
+            if (err instanceof ArchilGitError && err.status === 404) return undefined;
+            if (!(err instanceof ArchilGitError && err.status === 409) && !isRetryable(err)) throw err;
+          }
+          break;
+        case "running":
+        case "pending":
+        case "paused":
+        case "pausing":
+          if (!stopRequested) {
+            await cp.request("POST", `${path}/stop`);
+            stopRequested = true;
+          }
+          break;
+      }
+      await sleep(pollMs);
+    }
+    return "timed out";
+  } catch (err) {
+    return err instanceof Error ? err.message : String(err);
   }
-  return { endpoint: await exposePort(cp, front.sandbox_id, FRONT_PORT), sandboxId: front.sandbox_id };
+}
+
+export function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }

@@ -84,21 +84,34 @@ export interface RepoPage {
 export class Repo implements RepoData {
   readonly id: string;
   readonly name: string;
-  readonly remoteUrl: string;
   readonly defaultBranch: string;
   readonly diskId: string;
   readonly createdAt: Date;
   readonly #repos: Repos;
+  readonly #remoteUrl: string;
+  readonly #fetchedFrom: string | undefined;
 
-  /** @internal */
-  constructor(raw: RawRepo, repos: Repos) {
+  /** @internal `fetchedFrom` is the endpoint that answered with `raw`. */
+  constructor(raw: RawRepo, repos: Repos, fetchedFrom?: string) {
     this.id = raw.id;
     this.name = raw.name;
-    this.remoteUrl = raw.remote_url;
+    this.#remoteUrl = raw.remote_url;
     this.defaultBranch = raw.default_branch ?? "main";
     this.diskId = raw.disk_id ?? "";
     this.createdAt = new Date(raw.created_at);
     this.#repos = repos;
+    this.#fetchedFrom = fetchedFrom;
+  }
+
+  /**
+   * The repo's git remote on the client's current endpoint. The front builds it from its own URL, so
+   * after the front is replaced and the client's endpoint refreshed, a handle fetched earlier follows.
+   */
+  get remoteUrl(): string {
+    const from = this.#fetchedFrom;
+    const now = this.#repos.currentEndpoint();
+    if (from && now && now !== from && this.#remoteUrl.startsWith(`${from}/`)) return now + this.#remoteUrl.slice(from.length);
+    return this.#remoteUrl;
   }
 
   refs(): Promise<Refs> {
@@ -145,10 +158,19 @@ export class Repos {
   /** @internal */
   constructor(private readonly gateway: Gateway) {}
 
+  /** @internal */
+  currentEndpoint(): string | undefined {
+    return this.gateway.currentEndpoint();
+  }
+
+  #repo(raw: RawRepo): Repo {
+    return new Repo(raw, this, this.gateway.currentEndpoint());
+  }
+
   /** Creates a repo, which is a new disk in your account. */
   async create(params: { name: string; defaultBranch?: string }): Promise<Repo> {
     const body = { name: params.name, default_branch: params.defaultBranch };
-    return new Repo(await this.gateway.json<RawRepo>("POST", "/v1/repos", { body }), this);
+    return this.#repo(await this.gateway.json<RawRepo>("POST", "/v1/repos", { body }));
   }
 
   /** Iterates over every repo, fetching pages as it goes. */
@@ -166,11 +188,11 @@ export class Repos {
     const res = await this.gateway.json<{ repos: RawRepo[] | null; next_cursor?: string | null }>("GET", "/v1/repos", {
       query: { limit: options.limit, cursor: options.cursor },
     });
-    return { repos: (res.repos ?? []).map((r) => new Repo(r, this)), nextCursor: res.next_cursor || null };
+    return { repos: (res.repos ?? []).map((r) => this.#repo(r)), nextCursor: res.next_cursor || null };
   }
 
   async get(id: string): Promise<Repo> {
-    return new Repo(await this.gateway.json<RawRepo>("GET", this.base(id)), this);
+    return this.#repo(await this.gateway.json<RawRepo>("GET", this.base(id)));
   }
 
   /** Deletes the repo and its disk, LFS objects included. */

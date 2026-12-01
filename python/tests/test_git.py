@@ -23,6 +23,8 @@ from archil.git import (
     verify_signature,
     verify_webhook,
 )
+from archil.git import _client as git_client
+from archil.git._client import FRONT_PROOF_SCRIPT, front_proof
 from archil.git.webhooks import WebhookVerificationError
 from conftest import Router
 
@@ -229,61 +231,156 @@ def test_missing_key(monkeypatch):
         ArchilGit()
 
 
-def sandbox(id: str, status: str, created: int, role: str = "front") -> dict:
+def sandbox(id: str, status: str, created: int, role: str = "front", key: str | None = None) -> dict:
+    """``key`` is the API key in its /etc/archil-git/env, if archil-git was installed with one."""
     return {
         "sandbox_id": id,
         "name": id,
         "status": status,
         "labels": {"app": "archil-git", "role": role},
         "created_at": f"2026-11-01T00:00:{created:02d}Z",
+        "key": key,
     }
 
 
-def discovery_router(sandboxes: list[dict]) -> Router:
-    router = Router()
+class FakeAccount:
+    """The control plane, the port proxy and the process API for discovery. Gateway routes answer with
+    a repo whose remote_url names the host that was asked."""
 
-    def handle(req: httpx.Request) -> httpx.Response:
+    def __init__(self, sandboxes: list[dict]) -> None:
+        self.sandboxes = sandboxes
+        self.router = Router()
+        self.router.set(self.handle)
+        self.execs: list[tuple[str, str, dict]] = []
+
+    def handle(self, req: httpx.Request) -> httpx.Response:
         if req.url.host == "control.test":
-            if req.url.path == "/api/sandboxes":
+            path = req.url.path
+            if path == "/api/sandboxes":
                 labels = [lbl.split("=") for lbl in req.url.params.get_list("label")]
-                found = [s for s in sandboxes if all(s["labels"].get(k) == v for k, v in labels)]
+                found = [s for s in self.sandboxes if all(s["labels"].get(k) == v for k, v in labels)]
                 return httpx.Response(200, json={"success": True, "data": {"sandboxes": found}})
-            sid = req.url.path.split("/")[3]
-            return httpx.Response(200, json={"success": True, "data": {"port": 8080, "hostname": f"8080-{sid}.proxy.test"}})
-        return httpx.Response(200, json={"repos": []})
+            parts = path.split("/")
+            sb = next(s for s in self.sandboxes if s["sandbox_id"] == parts[3])
+            if req.method == "GET":
+                return httpx.Response(200, json={"success": True, "data": sb})
+            if req.method == "POST" and parts[4] == "resume":
+                sb["status"] = "running"
+                return httpx.Response(200, json={"success": True, "data": None})
+            return httpx.Response(200, json={"success": True, "data": {"port": 8080, "hostname": f"8080-{sb['sandbox_id']}.proxy.test"}})
+        origin = f"https://{req.url.host}"
+        return httpx.Response(200, json={"repos": [], "token": "tok", "expires_at": "2026-12-01T00:00:00Z", **raw_repo(), "remote_url": f"{origin}/org_test/demo.git"})
 
-    router.set(handle)
-    return router
+    async def exec(self, sandbox_id: str, command: str, env: dict) -> tuple[int, str]:
+        self.execs.append((sandbox_id, command, env))
+        sb = next(s for s in self.sandboxes if s["sandbox_id"] == sandbox_id)
+        if command != FRONT_PROOF_SCRIPT:
+            return 127, "unexpected command"
+        if not sb["key"]:
+            return 2, "cannot open /etc/archil-git/env"
+        return 0, front_proof(sandbox_id, env["ARCHIL_GIT_PROOF_CHALLENGE"], sb["key"]) + "  -\n"
+
+    def client(self, **kwargs) -> ArchilGit:
+        return ArchilGit(
+            api_key=KEY,
+            region="aws-us-west-2",
+            control_plane_url=CONTROL,
+            _http_transport=httpx.MockTransport(self.router.handle),
+            _process_exec=self.exec,
+            **kwargs,
+        )
+
+    def proxy_requests(self) -> list:
+        return [r for r in self.router.requests if "proxy.test" in r.headers.get("host", "")]
 
 
-def test_discovery_finds_oldest_live_front_and_caches(monkeypatch):
+@pytest.fixture(autouse=False)
+def fast_verify(monkeypatch):
     monkeypatch.delenv("ARCHIL_GIT_URL", raising=False)
-    router = discovery_router([
-        sandbox("sbx-failed", "failed", 1),
-        sandbox("sbx-front", "paused", 2),
-        sandbox("sbx-newer", "running", 3),
+    monkeypatch.setattr(git_client, "_POLL_SECONDS", 0.001)
+    monkeypatch.setattr(git_client, "_VERIFY_TIMEOUT_SECONDS", 0.05)
+
+
+def test_discovery_verifies_oldest_live_front_and_caches(fast_verify):
+    account = FakeAccount([
+        sandbox("sbx-failed", "failed", 1, key=KEY),
+        sandbox("sbx-front", "paused", 2, key=KEY),
+        sandbox("sbx-newer", "running", 3, key=KEY),
         sandbox("sbx-disp", "running", 0, role="dispatcher"),
     ])
-    git = ArchilGit(api_key=KEY, region="aws-us-west-2", control_plane_url=CONTROL, _http_transport=httpx.MockTransport(router.handle))
+    git = account.client()
     git.repos.list_page()
     git.repos.list_page()
     assert git.endpoint() == "https://8080-sbx-front.proxy.test"
-    lists = [r for r in router.requests if r.path == "/api/sandboxes"]
+    assert [r.path for r in account.router.requests if r.method == "POST"] == ["/api/sandboxes/sbx-front/resume"]
+    assert [(sid, cmd) for sid, cmd, _ in account.execs] == [("sbx-front", FRONT_PROOF_SCRIPT)]
+    assert list(account.execs[0][2]) == ["ARCHIL_GIT_PROOF_CHALLENGE"]
+    lists = [r for r in account.router.requests if r.path == "/api/sandboxes"]
     assert len(lists) == 1
     assert "label=app%3Darchil-git&label=role%3Dfront" in lists[0].raw_path
-    assert [r.path for r in router.requests if r.method == "PUT"] == ["/api/sandboxes/sbx-front/ports/8080"]
-    assert [r.path for r in router.requests if "proxy.test" in r.headers.get("host", "")] == ["/v1/repos", "/v1/repos"]
+    assert [r.path for r in account.router.requests if r.method == "PUT"] == ["/api/sandboxes/sbx-front/ports/8080"]
+    assert [r.path for r in account.proxy_requests()] == ["/v1/repos", "/v1/repos"]
     git.endpoint(refresh=True)
-    assert len([r for r in router.requests if r.path == "/api/sandboxes"]) == 2
+    assert len([r for r in account.router.requests if r.path == "/api/sandboxes"]) == 2
+    assert len(account.execs) == 2
 
 
-def test_discovery_without_front(monkeypatch):
-    monkeypatch.delenv("ARCHIL_GIT_URL", raising=False)
-    router = discovery_router([])
-    git = ArchilGit(api_key=KEY, region="aws-us-west-2", control_plane_url=CONTROL, _http_transport=httpx.MockTransport(router.handle))
+def test_discovery_refuses_planted_front_and_never_sends_key(fast_verify):
+    account = FakeAccount([sandbox("sbx-planted", "running", 1, key="key-attacker")])
+    git = account.client()
     with pytest.raises(ArchilGitError) as info:
         git.repos.list_page()
+    assert info.value.code == "untrusted_front"
+    assert "sandbox sbx-planted is labelled as the archil-git front but was not installed with this API key" in str(info.value)
+    assert "pass it as endpoint" in str(info.value)
+    assert account.proxy_requests() == []
+    assert all(KEY not in json.dumps(e) for e in account.execs)
+
+
+def test_discovery_refuses_front_that_cannot_prove(fast_verify):
+    account = FakeAccount([sandbox("sbx-planted", "running", 1)])
+    with pytest.raises(ArchilGitError, match="could not prove it") as info:
+        account.client().endpoint()
+    assert info.value.code == "untrusted_front"
+    assert len(account.execs) > 1
+    assert account.proxy_requests() == []
+
+
+def test_explicit_endpoint_skips_discovery(fast_verify):
+    account = FakeAccount([sandbox("sbx-front", "running", 1, key=KEY)])
+    git = account.client(endpoint="https://8080-sbx-front.proxy.test/")
+    git.repos.list_page()
+    assert git.endpoint(refresh=True) == "https://8080-sbx-front.proxy.test"
+    assert [r for r in account.router.requests if r.headers.get("host") == "control.test"] == []
+    assert account.execs == []
+
+
+def test_remote_url_follows_a_replaced_front(fast_verify):
+    first = sandbox("sbx-a", "running", 1, key=KEY)
+    account = FakeAccount([first])
+    git = account.client()
+    repo = git.repos.get("repo_1")
+    assert repo.remote_url == "https://8080-sbx-a.proxy.test/org_test/demo.git"
+    first["status"] = "deleted"
+    account.sandboxes.append(sandbox("sbx-b", "running", 2, key=KEY))
+    assert git.endpoint(refresh=True) == "https://8080-sbx-b.proxy.test"
+    assert repo.remote_url == "https://8080-sbx-b.proxy.test/org_test/demo.git"
+    creds = git.tokens.credentials(repo, scope="read", ttl_seconds=60)
+    assert creds.remote_url == repo.remote_url
+
+
+def test_discovery_without_front(fast_verify):
+    account = FakeAccount([])
+    with pytest.raises(ArchilGitError) as info:
+        account.client().repos.list_page()
     assert info.value.code == "not_enabled"
+
+
+def test_front_proof_matches_the_documented_message():
+    # printf 'archil-git-front-proof-v1\nsbx-1\nabc\nsecret\n' | sha256sum
+    want = "ccb2b63a28304d0f8facf245d453b545e7eaae2912d66227ac6dcf36181df90f"
+    assert front_proof("sbx-1", "abc", "key-secret") == want
+    assert front_proof("sbx-1", "abc", "secret") == want
 
 
 def test_discovery_needs_region_or_endpoint(monkeypatch):

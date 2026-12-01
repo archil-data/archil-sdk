@@ -78,4 +78,6 @@ export class ControlPlane {
 export interface Gateway {
   request(method: string, path: string, options?: RequestOptions): Promise<Response>;
   json<T>(method: string, path: string, options?: RequestOptions): Promise<T>;
+  /** The endpoint requests go to right now, if one is known yet. */
+  currentEndpoint(): string | undefined;
 }

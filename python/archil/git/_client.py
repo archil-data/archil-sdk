@@ -1,10 +1,15 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import hmac
 import os
+import secrets
+import string
+import time
 import weakref
 from datetime import datetime
-from typing import Any, AsyncIterator, Optional, Sequence, Union
+from typing import Any, AsyncIterator, Awaitable, Callable, Optional, Sequence, Union
 from urllib.parse import quote
 
 import httpx
@@ -29,11 +34,23 @@ from ._models import (
 )
 from ._remotes import authenticated_remote_url, git_env
 
-# RECONCILE(per-customer-gateway): mirrors archil-git internal/archil/provisioner.go (FrontLabels,
-# DispatcherPort) and liveSandboxes' status filter.
+# Names, labels and statuses from archil-git's bootstrap contract (docs/bootstrap.md).
 FRONT_LABELS = {"app": "archil-git", "role": "front"}
 FRONT_PORT = 8080
 _GONE = frozenset({"failed", "deleting", "deleted"})
+
+# Labels prove nothing, so the API key goes only to a front that proves it was installed with the same
+# key (archil-git docs/bootstrap.md, "Trust"). Byte for byte archil-git's frontProofScript.
+FRONT_PROOF_SCRIPT = """set -eu
+challenge=$ARCHIL_GIT_PROOF_CHALLENGE
+. /etc/archil-git/env
+printf '%s\\n%s\\n%s\\n%s\\n' archil-git-front-proof-v1 "$ARCHIL_GIT_SANDBOX_ID" "$challenge" "${ARCHIL_API_KEY#key-}" | sha256sum"""
+_VERIFY_TIMEOUT_SECONDS = 30.0
+_POLL_SECONDS = 1.0
+_BOOT_TIMEOUT_SECONDS = 180.0
+
+#: Runs ``command`` in a sandbox with ``env`` in that process only; returns ``(exit_code, stdout + stderr)``.
+ProcessExec = Callable[[str, str, "dict[str, str]"], Awaitable["tuple[int, str]"]]
 
 Params = Union[dict[str, Any], list[tuple[str, Any]]]
 
@@ -111,9 +128,87 @@ class _Http:
         return body.get("data"), body.get("nextCursor") or None
 
 
-async def find_front(http: _Http, control_plane_url: str) -> tuple[str, str]:
-    """Returns the oldest live front's ``(endpoint, sandbox_id)``; raises
-    ``not_enabled`` when there is none."""
+def front_proof(sandbox_id: str, challenge: str, api_key: str) -> str:
+    key = api_key[len("key-"):] if api_key.startswith("key-") else api_key
+    return hashlib.sha256(f"archil-git-front-proof-v1\n{sandbox_id}\n{challenge}\n{key}\n".encode()).hexdigest()
+
+
+def _sandbox_exec(control_plane_url: str, api_key: str, transport: Any) -> ProcessExec:
+    async def run(sandbox_id: str, command: str, env: dict[str, str]) -> tuple[int, str]:
+        from .._http import _Transport
+        from .._sandboxes import _Sandboxes
+
+        t = _Transport(control_plane_url, api_key, None, transport=transport)
+        try:
+            sandbox = await _Sandboxes(t).get(sandbox_id)
+            result = await sandbox.exec(command, env=env, timeout_seconds=60)
+        finally:
+            await t.aclose()
+        code = result.exit_code if result.status == "completed" and result.exit_code is not None else -1
+        return code, result.stdout + result.stderr
+
+    return run
+
+
+async def _ensure_running(http: _Http, control_plane_url: str, sandbox_id: str) -> None:
+    path = f"/api/sandboxes/{quote(sandbox_id, safe='')}"
+    deadline = time.monotonic() + _BOOT_TIMEOUT_SECONDS
+    while True:
+        data, _ = await http.control(control_plane_url, "GET", path)
+        status = (data or {}).get("status")
+        if status == "running":
+            return
+        action = {"paused": "resume", "stopped": "start", "exited": "start"}.get(status or "")
+        if action:
+            try:
+                await http.control(control_plane_url, "POST", f"{path}/{action}")
+            except ArchilGitError as err:
+                if err.status != 409:
+                    raise
+        elif status not in ("pending", "pausing", "stopping"):
+            raise ArchilGitError(f"sandbox {sandbox_id} is {status}", 409, "sandbox_unusable")
+        if time.monotonic() > deadline:
+            raise ArchilGitError(f"sandbox {sandbox_id} did not start within 3 minutes", 408, "timeout")
+        await asyncio.sleep(_POLL_SECONDS)
+
+
+async def verify_front(sandbox_id: str, api_key: str, run: ProcessExec) -> None:
+    """Returns once the sandbox proves it holds this API key; raises ``untrusted_front`` otherwise. A
+    wrong answer fails at once; a proof that can't run yet is retried for a while. Only the challenge is
+    sent to the sandbox, never the key."""
+
+    def untrusted(why: str) -> ArchilGitError:
+        return ArchilGitError(
+            f"sandbox {sandbox_id} is labelled as the archil-git front but {why}, so it was sent nothing. "
+            "If you know your install's endpoint, pass it as endpoint (or set ARCHIL_GIT_URL). If you don't "
+            "recognize the sandbox, delete it and enable archil-git again.",
+            403,
+            "untrusted_front",
+        )
+
+    deadline = time.monotonic() + _VERIFY_TIMEOUT_SECONDS
+    last = "no answer"
+    while True:
+        challenge = "".join(secrets.choice(string.ascii_letters + string.digits) for _ in range(32))
+        try:
+            code, output = await run(sandbox_id, FRONT_PROOF_SCRIPT, {"ARCHIL_GIT_PROOF_CHALLENGE": challenge})
+        except Exception as err:  # the process API can fail while the front resumes
+            last = str(err)
+        else:
+            if code == 0:
+                answer = (output.split() or [""])[0]
+                if hmac.compare_digest(answer.encode(), front_proof(sandbox_id, challenge, api_key).encode()):
+                    return
+                raise untrusted("was not installed with this API key")
+            last = f"exit {code}"
+        if time.monotonic() > deadline:
+            raise untrusted(f"could not prove it was installed with this API key (last: {last})")
+        await asyncio.sleep(_POLL_SECONDS)
+
+
+async def find_front(http: _Http, control_plane_url: str, api_key: str, run: ProcessExec) -> tuple[str, str]:
+    """Returns the oldest live front's ``(endpoint, sandbox_id)`` once it passes the proof; raises
+    ``not_enabled`` when there is none and ``untrusted_front`` when it fails."""
     live: list[dict] = []
     cursor: Optional[str] = None
     while True:
@@ -137,6 +232,8 @@ async def find_front(http: _Http, control_plane_url: str) -> tuple[str, str]:
         )
     live.sort(key=lambda sb: (parse_time(sb["created_at"]), sb["sandbox_id"]))
     sandbox_id = live[0]["sandbox_id"]
+    await _ensure_running(http, control_plane_url, sandbox_id)
+    await verify_front(sandbox_id, api_key, run)
     port, _ = await http.control(control_plane_url, "PUT", f"/api/sandboxes/{quote(sandbox_id, safe='')}/ports/{FRONT_PORT}")
     hostname = (port or {}).get("hostname")
     if not hostname:
@@ -146,8 +243,10 @@ async def find_front(http: _Http, control_plane_url: str) -> tuple[str, str]:
 
 class _ArchilGit:
     """Client for git hosting on Archil. archil-git runs inside your own Archil
-    account; the client finds its endpoint through the Archil API unless you pass
-    ``endpoint`` (or set ``ARCHIL_GIT_URL``).
+    account. Pass ``endpoint`` (or set ``ARCHIL_GIT_URL``) to talk to a known
+    install directly; otherwise the client finds the account's front sandbox
+    through the Archil API and verifies that it was installed with this API key
+    before sending it anything.
 
     Every method is available both synchronously and asynchronously: call it
     directly to block, or use ``.aio`` for a coroutine
@@ -162,6 +261,7 @@ class _ArchilGit:
         control_plane_url: Optional[str] = None,
         timeout: Optional[float] = 30.0,
         _http_transport=None,
+        _process_exec=None,
     ) -> None:
         api_key = api_key or os.environ.get("ARCHIL_API_KEY")
         if not api_key:
@@ -169,7 +269,12 @@ class _ArchilGit:
         self._region = region or os.environ.get("ARCHIL_REGION") or None
         self._control_plane_url = control_plane_url
         endpoint = endpoint or os.environ.get("ARCHIL_GIT_URL")
-        self._endpoint: Optional[str] = endpoint.rstrip("/") if endpoint else None
+        self._explicit_endpoint: Optional[str] = endpoint.rstrip("/") if endpoint else None
+        # The front's URL once discovery has verified it.
+        self._endpoint: Optional[str] = None
+        self._api_key = api_key
+        self._http_transport = _http_transport
+        self._process_exec: Optional[ProcessExec] = _process_exec
         self._http = _Http(api_key, timeout, _http_transport)
         self._repos = _Repos(self)
         self._tokens = _Tokens(self)
@@ -193,8 +298,11 @@ class _ArchilGit:
 
     async def endpoint(self, *, refresh: bool = False) -> str:
         """The account's archil-git endpoint: the explicit one, or the front
-        sandbox's port-proxy URL, found once and cached. ``refresh`` looks it up
-        again, for after the front was replaced."""
+        sandbox's port-proxy URL, found, verified once and cached. ``refresh``
+        looks it up and verifies it again, for after the front was replaced. An
+        explicit endpoint is returned as is."""
+        if self._explicit_endpoint:
+            return self._explicit_endpoint
         if self._endpoint and not refresh:
             return self._endpoint
         base = self._control_plane_url
@@ -205,8 +313,12 @@ class _ArchilGit:
                     "to find the account's endpoint"
                 )
             base = resolve_base_url(self._region)
-        self._endpoint, _ = await find_front(self._http, base)
+        run = self._process_exec or _sandbox_exec(base, self._api_key, self._http_transport)
+        self._endpoint, _ = await find_front(self._http, base, self._api_key, run)
         return self._endpoint
+
+    def _current_endpoint(self) -> Optional[str]:
+        return self._explicit_endpoint or self._endpoint
 
     async def set_shard_count(self, count: int) -> int:
         """Sets how many shards new repos are spread over (1 to 64)."""
@@ -230,6 +342,8 @@ class _Repo:
     def __init__(self, client: _ArchilGit, data: dict) -> None:
         self._client = client
         self._data = data
+        # The endpoint that answered with ``data``.
+        self._fetched_from = client._current_endpoint()
 
     @property
     def id(self) -> str:
@@ -241,8 +355,14 @@ class _Repo:
 
     @property
     def remote_url(self) -> str:
-        """The repo's git remote. Clone or push it with a token from ``tokens.mint()``."""
-        return self._data["remote_url"]
+        """The repo's git remote on the client's current endpoint. Clone or push it
+        with a token from ``tokens.mint()``. After the front is replaced and the
+        client's endpoint refreshed, a repo fetched earlier follows."""
+        url: str = self._data["remote_url"]
+        before, now = self._fetched_from, self._client._current_endpoint()
+        if before and now and now != before and url.startswith(before + "/"):
+            return now + url[len(before):]
+        return url
 
     @property
     def default_branch(self) -> str:

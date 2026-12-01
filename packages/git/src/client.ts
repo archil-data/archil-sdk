@@ -1,21 +1,30 @@
 import { type CredentialOptions, controlPlaneUrl, envVar, resolveCredentials } from "@archildata/core";
 import type { BootstrapOptions, Install } from "./bootstrap.js";
+import { type SandboxExec, diskExec } from "./exec.js";
 import { ControlPlane, type Gateway, type RequestOptions, resolveFetch, send } from "./http.js";
 import { authenticatedRemoteUrl, gitEnv } from "./remotes.js";
 import { Repo, Repos } from "./repos.js";
-import { findFront } from "./sandboxes.js";
+import { findTrustedFront } from "./trust.js";
 import type { MintedToken, Scope } from "./types.js";
 
 export interface ArchilGitOptions extends CredentialOptions {
   /**
-   * Your account's archil-git endpoint. Falls back to ARCHIL_GIT_URL; without either, the client finds
-   * the account's front sandbox through the Archil API on first use, which needs `region`.
+   * Your account's archil-git endpoint, e.g. the `endpoint` that `enable()` returned. Falls back to
+   * ARCHIL_GIT_URL. With either, the client talks to it directly and never looks the front up. Without
+   * them, the client finds the account's front sandbox through the Archil API and verifies it before
+   * sending it the key, which needs `region` and the `disk` package.
    */
   endpoint?: string;
   /** Overrides the region's control-plane URL (for tests). */
   controlPlaneUrl?: string;
   /** Defaults to the global fetch. */
   fetch?: typeof fetch;
+  /** @internal Runs a command in a sandbox (the front's proof); defaults to the `disk` package. */
+  exec?: SandboxExec;
+  /** @internal */
+  pollIntervalMs?: number;
+  /** @internal How long discovery retries a proof that can't run yet. */
+  verifyTimeoutMs?: number;
 }
 
 /** Options for {@link ArchilGit.enable}; the client's key, region and fetch are filled in. */
@@ -50,6 +59,11 @@ export class ArchilGit implements Gateway {
   readonly #apiKey: string;
   readonly #fetch: typeof fetch;
   readonly #controlPlaneUrl: string | undefined;
+  readonly #explicitEndpoint: string | undefined;
+  readonly #exec: SandboxExec | undefined;
+  readonly #pollMs: number;
+  readonly #verifyTimeoutMs: number;
+  /** The front's URL once enable() or discovery has vouched for it. */
   #endpoint: string | undefined;
   #discovery: Promise<string> | undefined;
 
@@ -60,45 +74,62 @@ export class ArchilGit implements Gateway {
     this.#fetch = resolveFetch(options.fetch, "ArchilGit");
     this.#controlPlaneUrl = options.controlPlaneUrl;
     const endpoint = options.endpoint ?? envVar("ARCHIL_GIT_URL");
-    this.#endpoint = endpoint ? endpoint.replace(/\/+$/, "") : undefined;
+    this.#explicitEndpoint = endpoint ? endpoint.replace(/\/+$/, "") : undefined;
+    this.#exec = options.exec;
+    this.#pollMs = options.pollIntervalMs ?? 1000;
+    this.#verifyTimeoutMs = options.verifyTimeoutMs ?? 30_000;
     this.repos = new Repos(this);
     this.tokens = new Tokens(this);
     this.webhook = new Webhook(this);
   }
 
   /**
-   * The account's archil-git endpoint: the explicit one, or the front sandbox's port-proxy URL, found
-   * once and cached. `refresh` looks it up again, for after the front was replaced.
+   * The account's archil-git endpoint: the explicit one, or the front sandbox's port-proxy URL, found,
+   * verified once and cached. `refresh` looks it up and verifies it again, for after the front was
+   * replaced. An explicit endpoint is returned as is.
    */
   async endpoint(options: { refresh?: boolean } = {}): Promise<string> {
+    if (this.#explicitEndpoint) return this.#explicitEndpoint;
     if (this.#endpoint && !options.refresh) return this.#endpoint;
-    if (options.refresh || !this.#discovery) {
-      const discovery = findFront(this.#controlPlane()).then(({ endpoint }) => endpoint);
-      this.#discovery = discovery;
-      discovery.catch(() => {
+    if (!options.refresh && this.#discovery) return this.#discovery;
+    const discovery = this.#discover();
+    this.#discovery = discovery;
+    discovery.then(
+      (endpoint) => {
+        if (this.#discovery === discovery) this.#endpoint = endpoint;
+      },
+      () => {
         if (this.#discovery === discovery) this.#discovery = undefined;
-      });
-    }
-    const endpoint = await this.#discovery;
-    this.#endpoint = endpoint;
-    return endpoint;
+      },
+    );
+    return discovery;
+  }
+
+  /** @internal The endpoint requests go to right now, if one is known yet. */
+  currentEndpoint(): string | undefined {
+    return this.#explicitEndpoint ?? this.#endpoint;
   }
 
   /**
-   * Installs archil-git in this account, or upgrades it: creates or reuses the state disk and the front
-   * sandbox, starts the front and waits until it answers. Idempotent, but each call restarts
-   * archil-git in the front, so in-flight pushes fail and retry. Needs Node and the `disk` package.
-   * See `@archildata/git/bootstrap` for the options.
+   * Installs archil-git in this account, or upgrades it to `version`: finds or creates the state disk
+   * and the front sandbox, runs `archil-git install front` there and waits until it reports the version.
+   * A front this call didn't create must first prove it was installed with this client's key. Calling it
+   * again with the version already running changes nothing. Needs Node and the `disk` package. See
+   * `@archildata/git/bootstrap` for the options.
    */
   async enable(options: EnableOptions = {}): Promise<Install> {
     const { bootstrap } = await import("./bootstrap.js");
     const install = await bootstrap({
+      exec: this.#exec,
+      pollIntervalMs: this.#pollMs,
       ...options,
       apiKey: this.#apiKey,
       region: this.region,
       controlPlaneUrl: this.#controlPlaneUrl,
       fetch: this.#fetch,
     });
+    // This run created the front or verified it, so it needs no discovery.
+    this.#discovery = Promise.resolve(install.endpoint);
     this.#endpoint = install.endpoint;
     return install;
   }
@@ -122,7 +153,7 @@ export class ArchilGit implements Gateway {
     return (await res.json()) as T;
   }
 
-  #controlPlane(): ControlPlane {
+  async #discover(): Promise<string> {
     let base = this.#controlPlaneUrl;
     if (!base) {
       if (!this.region) {
@@ -132,7 +163,13 @@ export class ArchilGit implements Gateway {
       }
       base = controlPlaneUrl(this.region);
     }
-    return new ControlPlane(base, this.#apiKey, this.#fetch);
+    const front = await findTrustedFront(new ControlPlane(base, this.#apiKey, this.#fetch), {
+      apiKey: this.#apiKey,
+      exec: this.#exec ?? diskExec(this.#apiKey, this.region, base),
+      timeoutMs: this.#verifyTimeoutMs,
+      pollMs: this.#pollMs,
+    });
+    return front.endpoint;
   }
 }
 

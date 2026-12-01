@@ -659,7 +659,7 @@ staging_disks = staging.disks.list()
 
 ## Git hosting
 
-`archil.git` is the client for archil-git: git hosting where every repo is a disk in your own Archil account. It is a preview and may change. Install archil-git in the account once with `enable()` from the TypeScript package `@archildata/git` (or `archil-git bootstrap`). After that, the client finds the account's endpoint through the Archil API.
+`archil.git` is the client for archil-git: git hosting where every repo is a disk in your own Archil account. It is a preview and may change. Install archil-git in the account once with `enable()` from the TypeScript package `@archildata/git` (or `archil-git bootstrap`). After that, pass the endpoint it returned as `ArchilGit(endpoint=...)` (or `ARCHIL_GIT_URL`), or let the client find the account's front through the Archil API. A front it finds by its labels must first prove, over the sandbox process API, that it was installed with the same API key: labels prove nothing, and the client sends the key only to a front that passes. A front that fails raises `ArchilGitError` with code `untrusted_front`, naming the sandbox. `endpoint(refresh=True)` finds and verifies the front again after it was replaced, and `repo.remote_url` on repos you already hold follows the new endpoint.
 
 ```python
 import os

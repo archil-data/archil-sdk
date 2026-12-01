@@ -10,6 +10,7 @@ import {
   gitEnv,
   repoMount,
 } from "../src/index.js";
+import { FRONT_PROOF_SCRIPT } from "../src/trust.js";
 import { CONTROL, FakeArchil } from "./fake-archil.js";
 
 const ENDPOINT = "https://git.example.test";
@@ -242,29 +243,34 @@ test("ARCHIL_API_KEY and ARCHIL_GIT_URL are the fallbacks", async () => {
   assert.equal(calls[0]!.headers.get("authorization"), "Bearer key-env");
 });
 
-test("discovery finds the oldest live front, exposes its port once, and caches the URL", async () => {
+function discovering(fake: FakeArchil, extra: Partial<ConstructorParameters<typeof ArchilGit>[0]> = {}) {
+  return new ArchilGit({
+    apiKey: KEY,
+    region: "aws-us-west-2",
+    controlPlaneUrl: CONTROL,
+    fetch: fake.fetch,
+    exec: fake.exec,
+    pollIntervalMs: 1,
+    verifyTimeoutMs: 50,
+    ...extra,
+  });
+}
+
+test("discovery verifies the oldest live front before sending it anything, once, and caches the URL", async () => {
   const fake = new FakeArchil();
   fake.addSandbox({ status: "failed" });
-  const front = fake.addSandbox({ status: "paused" });
-  fake.addSandbox({ status: "running" });
+  const front = fake.addFront(KEY, { status: "paused" });
+  fake.addFront(KEY);
   fake.addSandbox({ status: "running", labels: { app: "archil-git", role: "dispatcher" } });
-  const gateway: string[] = [];
-  const fetchImpl: typeof fetch = async (input, init) => {
-    const url = new URL(String(input));
-    if (url.pathname.startsWith("/v1/")) {
-      gateway.push(url.origin);
-      return Response.json({ repos: [] });
-    }
-    return fake.fetch(input, init);
-  };
-  const git = new ArchilGit({ apiKey: KEY, region: "aws-us-west-2", controlPlaneUrl: CONTROL, fetch: fetchImpl });
+  const git = discovering(fake);
 
   await Promise.all([git.repos.listPage(), git.repos.listPage()]);
   await git.repos.listPage();
 
-  const expected = `https://${fake.hostname(front.sandbox_id)}`;
-  assert.equal(await git.endpoint(), expected);
-  assert.deepEqual(gateway, [expected, expected, expected]);
+  assert.equal(await git.endpoint(), fake.endpoint(front));
+  assert.equal(fake.callsTo("POST", `/api/sandboxes/${front.sandbox_id}/resume`).length, 1);
+  assert.deepEqual(fake.execs.map((e) => [e.sandboxId, e.command]), [[front.sandbox_id, FRONT_PROOF_SCRIPT]]);
+  assert.deepEqual(fake.proxyCalls.map((c) => c.url.origin), [fake.endpoint(front), fake.endpoint(front), fake.endpoint(front)]);
   const list = fake.callsTo("GET", "/api/sandboxes");
   assert.equal(list.length, 1);
   assert.deepEqual(list[0]!.query.getAll("label"), ["app=archil-git", "role=front"]);
@@ -272,16 +278,73 @@ test("discovery finds the oldest live front, exposes its port once, and caches t
 
   await git.endpoint({ refresh: true });
   assert.equal(fake.callsTo("GET", "/api/sandboxes").length, 2);
+  assert.equal(fake.execs.length, 2, "a refresh verifies again");
+});
+
+test("discovery refuses a planted front and never sends it the key", async () => {
+  const fake = new FakeArchil();
+  const planted = fake.addFront("key-attacker");
+  const git = discovering(fake);
+
+  const err = (await git.repos.listPage().catch((e) => e)) as ArchilGitError;
+
+  assert.equal(err.code, "untrusted_front");
+  assert.match(err.message, new RegExp(`sandbox ${planted.sandbox_id} is labelled as the archil-git front but was not installed with this API key`));
+  assert.match(err.message, /pass it as endpoint \(or set ARCHIL_GIT_URL\)/);
+  assert.deepEqual(fake.proxyCalls, []);
+  for (const exec of fake.execs) assert.ok(!JSON.stringify(exec).includes(KEY.slice(4)));
+  // Nothing is cached: the next call checks again.
+  await assert.rejects(git.endpoint(), /untrusted|labelled/);
+  assert.equal(fake.callsTo("GET", "/api/sandboxes").length, 2);
+});
+
+test("discovery refuses a labelled sandbox that can't run the proof", async () => {
+  const fake = new FakeArchil();
+  const planted = fake.addSandbox({ status: "running", serving: true });
+  const err = (await discovering(fake).endpoint().catch((e) => e)) as ArchilGitError;
+  assert.equal(err.code, "untrusted_front");
+  assert.match(err.message, /could not prove it/);
+  assert.deepEqual(fake.proxyCallsTo(planted), []);
+});
+
+test("an explicit endpoint skips discovery, even on refresh", async () => {
+  const fake = new FakeArchil();
+  const front = fake.addFront(KEY);
+  const git = discovering(fake, { endpoint: `${fake.endpoint(front)}/` });
+  await git.repos.listPage();
+  assert.equal(await git.endpoint({ refresh: true }), fake.endpoint(front));
+  assert.deepEqual(fake.calls, []);
+  assert.deepEqual(fake.execs, []);
+});
+
+test("repo.remoteUrl follows the endpoint after the front is replaced", async () => {
+  const fake = new FakeArchil();
+  const first = fake.addFront(KEY);
+  const git = discovering(fake);
+  const repo = await git.repos.get("repo_1");
+  assert.equal(repo.remoteUrl, `${fake.endpoint(first)}/org_test/demo.git`);
+
+  first.status = "deleted";
+  const second = fake.addFront(KEY);
+  assert.equal(await git.endpoint({ refresh: true }), fake.endpoint(second));
+
+  const moved = `${fake.endpoint(second)}/org_test/demo.git`;
+  assert.equal(repo.remoteUrl, moved);
+  assert.equal(repo.toJSON().remoteUrl, moved);
+  const creds = await git.tokens.credentials(repo, { scope: "read", ttlSeconds: 60 });
+  assert.equal(creds.remoteUrl, moved);
+  assert.equal(creds.env.GIT_CONFIG_KEY_0, `http.${fake.endpoint(second)}/.extraHeader`);
+  assert.equal((await git.repos.get("repo_1")).remoteUrl, moved);
 });
 
 test("discovery without a front says to enable, and retries next time", async () => {
   const fake = new FakeArchil();
-  const git = new ArchilGit({ apiKey: KEY, region: "aws-us-west-2", controlPlaneUrl: CONTROL, fetch: fake.fetch });
+  const git = discovering(fake);
   const err = (await git.repos.listPage().catch((e) => e)) as ArchilGitError;
   assert.equal(err.code, "not_enabled");
   assert.match(err.message, /enable\(\)/);
-  const front = fake.addSandbox({ status: "running" });
-  assert.equal(await git.endpoint(), `https://${fake.hostname(front.sandbox_id)}`);
+  const front = fake.addFront(KEY);
+  assert.equal(await git.endpoint(), fake.endpoint(front));
 });
 
 test("discovery needs a region or an endpoint", async () => {
