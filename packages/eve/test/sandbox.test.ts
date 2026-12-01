@@ -126,6 +126,21 @@ test("concurrent starts after a failure converge on one fresh sandbox", async ()
   assert.equal(archil.sandboxes.size, 1);
 });
 
+test("start reuses a live session sandbox listed after a deleted one with the same name", async () => {
+  const archil = fakeArchil();
+  const provider = archilSandboxImplementation({ client: archil.client });
+  const { state } = await provider.start(SESSION, undefined, { templateName: null });
+  const live = archil.byId(state.sandboxId)!;
+  archil.sandboxes.delete(live.id);
+  archil.sandboxes.set("deleted-record", { ...live, id: "deleted-record", status: "deleted", commands: [] });
+  archil.sandboxes.set(live.id, live);
+
+  const again = await provider.start(SESSION, undefined, { templateName: null });
+
+  assert.equal(again.state.sandboxId, live.id);
+  assert.equal(archil.sandboxes.size, 2);
+});
+
 test("start without a template creates a sandbox from the settings", async () => {
   const archil = fakeArchil();
   const provider = archilSandboxImplementation({ client: archil.client, namespace: "app", vcpuCount: 2 });

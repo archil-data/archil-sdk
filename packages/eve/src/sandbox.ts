@@ -211,9 +211,10 @@ async function ensureTemplate(
   }
 }
 
+/** The sandbox holding `name`, passing over records of deleted sandboxes. */
 async function findByName(archil: Archil, name: string): Promise<Sandbox | undefined> {
-  const [sandbox] = await archil.sandboxes.list({ name });
-  return sandbox;
+  const sandboxes = await archil.sandboxes.list({ name });
+  return sandboxes.find((sandbox) => sandbox.status !== "deleted");
 }
 
 async function findSessionSandbox(
@@ -273,7 +274,7 @@ async function sessionSandbox(
   const deadline = Date.now() + TRANSITION_WAIT_MS;
   for (;;) {
     const existing = await findByName(archil, name);
-    if (existing !== undefined && existing.status !== "deleted") {
+    if (existing !== undefined) {
       if (!GONE_STATUSES.has(existing.status)) return existing;
       if (existing.status === "failed") await deleteSandbox(existing);
       await waitOrTimeout(deadline, `Timed out waiting for Archil sandbox "${name}" to be deleted.`);
