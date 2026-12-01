@@ -22,7 +22,7 @@ const install = await git.enable({ onProgress: console.error });
 // { accountId, endpoint: "https://8080-....archil.app", frontSandboxId, stateDiskId }
 ```
 
-`enable()` creates (or finds) a disk named `archil-git-state` and a sandbox labelled `app=archil-git, role=front`, starts archil-git in it and waits until it answers. It is idempotent: run it on every deploy. The first run takes a minute or two. After that, any `ArchilGit` for the account finds the front by itself, so only one place needs to call `enable()`.
+`enable()` creates (or finds) a disk named `archil-git-state` and a sandbox labelled `app=archil-git, role=front`, starts archil-git in it and waits until it answers. It is idempotent, but each call restarts archil-git for a moment, so call it at setup or upgrade time rather than on every request. The first run takes a minute or two. After that, any `ArchilGit` for the account finds the front by itself, so only one place needs to call `enable()`.
 
 Your API key is written into the front sandbox's environment (a root-only file), because archil-git creates repo disks and dispatcher sandboxes with it. Deleting that key stops archil-git until you call `enable()` again with a new one.
 

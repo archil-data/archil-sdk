@@ -86,18 +86,16 @@ export class ArchilGit implements Gateway {
 
   /**
    * Installs archil-git in this account, or upgrades it: creates or reuses the state disk and the front
-   * sandbox, starts the front and waits until it answers. Idempotent; safe to call on every deploy.
-   * Needs Node and the `disk` package. See `@archildata/git/bootstrap` for the options.
+   * sandbox, starts the front and waits until it answers. Idempotent, but each call restarts
+   * archil-git in the front, so in-flight pushes fail and retry. Needs Node and the `disk` package.
+   * See `@archildata/git/bootstrap` for the options.
    */
   async enable(options: EnableOptions = {}): Promise<Install> {
-    if (!this.region && !this.#controlPlaneUrl) {
-      throw new Error("ArchilGit.enable: a region is required (pass region or set ARCHIL_REGION)");
-    }
     const { bootstrap } = await import("./bootstrap.js");
     const install = await bootstrap({
       ...options,
       apiKey: this.#apiKey,
-      region: this.region ?? "",
+      region: this.region,
       controlPlaneUrl: this.#controlPlaneUrl,
       fetch: this.#fetch,
     });
