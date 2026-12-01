@@ -5,6 +5,11 @@ and at parity with each other: the same features, options, defaults, and
 errors. A change to either goes into both, in the same PR, with one changeset
 naming both packages.
 
+The public docs at docs.archil.com describe every feature and package Archil
+supports: what each one does and how to use it. A change that adds a feature
+or package, or changes how one is used, needs a matching docs change made
+alongside it.
+
 `spec/README.md` explains the code they share:
 
 - Control-plane calls and their retry policy: `spec/operations.json`, then
