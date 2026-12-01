@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 import hmac
 import os
@@ -9,7 +10,7 @@ import string
 import time
 import weakref
 from datetime import datetime
-from typing import Any, AsyncIterator, Awaitable, Callable, Optional, Sequence, Union
+from typing import Any, AsyncIterator, Awaitable, Callable, Mapping, Optional, Sequence, Union
 from urllib.parse import quote
 
 import httpx
@@ -20,6 +21,9 @@ from ._errors import ArchilGitError, error_from_response
 from ._models import (
     ChangedFile,
     Commit,
+    CommitFile,
+    CommitIdentity,
+    CommitResult,
     Comparison,
     GitCredentials,
     LogPage,
@@ -57,6 +61,33 @@ Params = Union[dict[str, Any], list[tuple[str, Any]]]
 
 def _encode_path(path: str) -> str:
     return "/".join(quote(segment, safe="") for segment in path.split("/") if segment)
+
+
+Identity = Union[CommitIdentity, Mapping[str, str]]
+FileChange = Union[CommitFile, Mapping[str, Any]]
+
+
+def _identity(who: Identity) -> dict[str, str]:
+    if isinstance(who, CommitIdentity):
+        return {"name": who.name, "email": who.email}
+    return {"name": who["name"], "email": who["email"]}
+
+
+def _wire_file(change: FileChange) -> dict[str, str]:
+    f = change if isinstance(change, CommitFile) else CommitFile(**change)
+    if f.delete:
+        if f.content is not None or f.mode is not None:
+            raise ValueError(f"{f.path}: a delete takes no content or mode")
+        return {"path": f.path, "operation": "delete"}
+    if isinstance(f.content, str):
+        wire = {"path": f.path, "content": f.content, "encoding": "utf8"}
+    elif isinstance(f.content, (bytes, bytearray, memoryview)):
+        wire = {"path": f.path, "content": base64.b64encode(bytes(f.content)).decode("ascii"), "encoding": "base64"}
+    else:
+        raise ValueError(f"{f.path}: content must be str or bytes (or pass delete=True)")
+    if f.mode:
+        wire["mode"] = f.mode
+    return wire
 
 
 def _clean(params: Optional[Params]) -> list[tuple[str, Any]]:
@@ -371,6 +402,11 @@ class _Repo:
     def created_at(self) -> datetime:
         return parse_time(self._data["created_at"])
 
+    @property
+    def fork_of(self) -> Optional[str]:
+        """The ID of the repo this one was forked from; None if it isn't a fork."""
+        return self._data.get("fork_of") or None
+
     def __repr__(self) -> str:
         return f"Repo(id={self.id!r}, name={self.name!r})"
 
@@ -395,8 +431,36 @@ class _Repo:
     async def compare(self, base: str, head: str, *, patch: bool = False) -> Comparison:
         return await self._client.repos.compare(self.id, base, head, patch=patch)
 
-    async def delete(self) -> None:
-        await self._client.repos.delete(self.id)
+    async def commit(
+        self,
+        *,
+        branch: str,
+        message: str,
+        author: Identity,
+        files: Sequence[FileChange],
+        committer: Optional[Identity] = None,
+        base_ref: Optional[str] = None,
+        expected_head: Optional[str] = None,
+    ) -> CommitResult:
+        """Commits file changes to a branch without git. See ``Repos.commit``."""
+        return await self._client.repos.commit(
+            self.id,
+            branch=branch,
+            message=message,
+            author=author,
+            files=files,
+            committer=committer,
+            base_ref=base_ref,
+            expected_head=expected_head,
+        )
+
+    async def fork(self, *, name: str, ref: Optional[str] = None) -> "_Repo":
+        """Forks the repo instantly onto an Archil branch of its disk. See ``Repos.fork``."""
+        return await self._client.repos.fork(self.id, name=name, ref=ref)
+
+    async def delete(self, *, cascade: bool = False) -> None:
+        """Deletes the repo. See ``Repos.delete`` for forks and ``cascade``."""
+        await self._client.repos.delete(self.id, cascade=cascade)
 
 
 class _Repos:
@@ -435,9 +499,64 @@ class _Repos:
     async def get(self, id: str) -> _Repo:
         return _Repo(self._client, await self._client._json("GET", self._base(id)))
 
-    async def delete(self, id: str) -> None:
-        """Deletes the repo and its disk, LFS objects included."""
-        await self._client._send("DELETE", self._base(id))
+    async def delete(self, id: str, *, cascade: bool = False) -> None:
+        """Deletes a repo. A repo that isn't forked goes with its disk, LFS objects included.
+
+        Deleting a fork is immediate for users: the repo disappears and its tokens
+        stop working at once. Its storage is reclaimed when the family's root disk
+        is deleted, since Archil can't delete one branch yet. Deleting a repo that
+        has live forks fails with 409 ``has_forks`` (the error's ``forks`` lists
+        them), because its disk holds theirs. With ``cascade=True`` its forks are
+        deleted first, then the disk."""
+        await self._client._send("DELETE", self._base(id), params={"cascade": "true" if cascade else None})
+
+    async def commit(
+        self,
+        id: str,
+        *,
+        branch: str,
+        message: str,
+        author: Identity,
+        files: Sequence[FileChange],
+        committer: Optional[Identity] = None,
+        base_ref: Optional[str] = None,
+        expected_head: Optional[str] = None,
+    ) -> CommitResult:
+        """Makes one commit from a list of file changes and moves ``branch`` to it,
+        without a clone. It serializes with pushes to the same branch.
+
+        ``author``/``committer`` are ``CommitIdentity`` or ``{"name", "email"}``;
+        ``committer`` defaults to ``author``. Each of ``files`` is a ``CommitFile``
+        or a dict with its fields (``path``, ``content`` as str or bytes, ``mode``,
+        ``delete``). ``base_ref`` starts a branch that doesn't exist yet.
+        ``expected_head`` refuses the commit unless it is the branch's head (40
+        zeros: the branch must not exist).
+
+        Fails with ``head_mismatch`` (and ``current_head``), ``branch_not_found``,
+        ``base_ref_not_found``, ``path_not_found`` (a delete of a path that isn't a
+        file) or ``path_conflict`` (a file where a directory is, or the reverse)."""
+        body: dict[str, Any] = {"branch": branch}
+        if base_ref is not None:
+            body["base_ref"] = base_ref
+        if expected_head is not None:
+            body["expected_head"] = expected_head
+        body["message"] = message
+        body["author"] = _identity(author)
+        if committer is not None:
+            body["committer"] = _identity(committer)
+        body["files"] = [_wire_file(f) for f in files]
+        data = await self._client._json("POST", f"{self._base(id)}/commits", json=body)
+        return CommitResult(commit=data["commit"], branch=data["branch"], parent=data.get("parent"))
+
+    async def fork(self, id: str, *, name: str, ref: Optional[str] = None) -> _Repo:
+        """Forks a repo: a new repo whose disk is a copy-on-write Archil branch of
+        the source's, ready in about half a second whatever its size. Writes to
+        either never reach the other, and tokens for one don't open the other.
+        ``ref`` points the fork's default branch elsewhere."""
+        body: dict[str, Any] = {"name": name}
+        if ref is not None:
+            body["ref"] = ref
+        return _Repo(self._client, await self._client._json("POST", f"{self._base(id)}/fork", json=body))
 
     async def refs(self, id: str) -> Refs:
         data = await self._client._json("GET", f"{self._base(id)}/refs")

@@ -3,7 +3,12 @@ import type {
   BlobOptions,
   ChangedFile,
   Commit,
+  CommitFile,
+  CommitParams,
+  CommitResult,
   Comparison,
+  DeleteOptions,
+  ForkParams,
   LogOptions,
   LogPage,
   Refs,
@@ -20,6 +25,7 @@ export interface RawRepo {
   default_branch?: string;
   disk_id?: string;
   created_at: string;
+  fork_of?: string;
 }
 
 interface RawCommit {
@@ -59,6 +65,24 @@ const toCommit = (c: RawCommit): Commit => ({
   body: c.body,
 });
 
+/** Base64 without Buffer, so it also runs on edge runtimes. */
+function toBase64(bytes: Uint8Array): string {
+  let binary = "";
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  return btoa(binary);
+}
+
+function toWireFile(file: CommitFile): Record<string, string> {
+  if (file.delete) return { path: file.path, operation: "delete" };
+  const wire: Record<string, string> =
+    typeof file.content === "string"
+      ? { path: file.path, content: file.content, encoding: "utf8" }
+      : { path: file.path, content: toBase64(file.content), encoding: "base64" };
+  if (file.mode) wire.mode = file.mode;
+  return wire;
+}
+
 /** Encodes each segment of a path but keeps its slashes. */
 function encodePath(path: string): string {
   return path
@@ -87,6 +111,8 @@ export class Repo implements RepoData {
   readonly defaultBranch: string;
   readonly diskId: string;
   readonly createdAt: Date;
+  /** The ID of the repo this one was forked from; null if it isn't a fork. */
+  readonly forkOf: string | null;
   readonly #repos: Repos;
   readonly #remoteUrl: string;
   readonly #fetchedFrom: string | undefined;
@@ -99,6 +125,7 @@ export class Repo implements RepoData {
     this.defaultBranch = raw.default_branch ?? "main";
     this.diskId = raw.disk_id ?? "";
     this.createdAt = new Date(raw.created_at);
+    this.forkOf = raw.fork_of || null;
     this.#repos = repos;
     this.#fetchedFrom = fetchedFrom;
   }
@@ -138,8 +165,19 @@ export class Repo implements RepoData {
     return this.#repos.compare(this.id, base, head, options);
   }
 
-  delete(): Promise<void> {
-    return this.#repos.delete(this.id);
+  /** Commits file changes to a branch without git. See {@link Repos.commit}. */
+  commit(params: CommitParams): Promise<CommitResult> {
+    return this.#repos.commit(this.id, params);
+  }
+
+  /** Forks the repo instantly onto an Archil branch of its disk. See {@link Repos.fork}. */
+  fork(params: ForkParams): Promise<Repo> {
+    return this.#repos.fork(this.id, params);
+  }
+
+  /** Deletes the repo. See {@link Repos.delete} for forks and `cascade`. */
+  delete(options?: DeleteOptions): Promise<void> {
+    return this.#repos.delete(this.id, options);
   }
 
   toJSON(): RepoData {
@@ -150,6 +188,7 @@ export class Repo implements RepoData {
       defaultBranch: this.defaultBranch,
       diskId: this.diskId,
       createdAt: this.createdAt,
+      forkOf: this.forkOf,
     };
   }
 }
@@ -195,9 +234,48 @@ export class Repos {
     return this.#repo(await this.gateway.json<RawRepo>("GET", this.base(id)));
   }
 
-  /** Deletes the repo and its disk, LFS objects included. */
-  async delete(id: string): Promise<void> {
-    await this.gateway.request("DELETE", this.base(id));
+  /**
+   * Deletes a repo. A repo that isn't forked is deleted with its disk, LFS objects included.
+   *
+   * Deleting a fork is immediate for users: the repo disappears and its tokens stop working at once. Its
+   * storage is reclaimed when the family's root disk is deleted, since Archil can't delete one branch yet.
+   * Deleting a repo that has live forks fails with 409 `has_forks` (the error's `forks` lists them), because
+   * its disk holds theirs. With `cascade: true` its forks are deleted first, then the disk.
+   */
+  async delete(id: string, options: DeleteOptions = {}): Promise<void> {
+    await this.gateway.request("DELETE", this.base(id), { query: { cascade: options.cascade ? "true" : undefined } });
+  }
+
+  /**
+   * Makes one commit from a list of file changes and moves `branch` to it, without a clone. It
+   * serializes with pushes to the same branch. Fails with `head_mismatch` (and `currentHead`) when
+   * `expectedHead` is stale, `branch_not_found`, `base_ref_not_found`, `path_not_found` (a delete of a
+   * path that isn't a file) or `path_conflict` (a file where a directory is, or the reverse).
+   */
+  async commit(id: string, params: CommitParams): Promise<CommitResult> {
+    const body = {
+      branch: params.branch,
+      base_ref: params.baseRef,
+      expected_head: params.expectedHead,
+      message: params.message,
+      author: { name: params.author.name, email: params.author.email },
+      committer: params.committer ? { name: params.committer.name, email: params.committer.email } : undefined,
+      files: params.files.map(toWireFile),
+    };
+    const res = await this.gateway.json<{ commit: string; branch: string; parent: string | null }>("POST", `${this.base(id)}/commits`, {
+      body,
+    });
+    return { commit: res.commit, branch: res.branch, parent: res.parent ?? null };
+  }
+
+  /**
+   * Forks a repo: a new repo whose disk is a copy-on-write Archil branch of the source's, ready in about
+   * half a second whatever its size. Writes to either never reach the other, and tokens for one don't
+   * open the other. `ref` points the fork's default branch elsewhere.
+   */
+  async fork(id: string, params: ForkParams): Promise<Repo> {
+    const body = { name: params.name, ref: params.ref };
+    return this.#repo(await this.gateway.json<RawRepo>("POST", `${this.base(id)}/fork`, { body }));
   }
 
   async refs(id: string): Promise<Refs> {

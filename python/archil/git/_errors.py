@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import json
-from typing import Optional
+from typing import Any, Optional
 
 import httpx
 
@@ -11,11 +11,27 @@ from ..errors import ArchilError
 class ArchilGitError(ArchilError):
     """A failed archil-git or control-plane call. ``status`` is 0 and ``code`` is
     ``network_error`` when no response arrived; ``code`` is ``not_enabled`` when the
-    account has no archil-git front."""
+    account has no archil-git front.
 
-    def __init__(self, message: str, status: int, code: Optional[str] = None, request_id: Optional[str] = None) -> None:
+    A commit refused by ``expected_head`` has code ``head_mismatch`` and
+    ``current_head`` (None when the branch doesn't exist). Deleting a repo with
+    live forks has code ``has_forks`` and lists them in ``forks``
+    (``[{"id": ..., "name": ...}]``)."""
+
+    def __init__(
+        self,
+        message: str,
+        status: int,
+        code: Optional[str] = None,
+        request_id: Optional[str] = None,
+        *,
+        current_head: Optional[str] = None,
+        forks: Optional[list[dict[str, Any]]] = None,
+    ) -> None:
         super().__init__(message, status, code)
         self.request_id = request_id
+        self.current_head = current_head
+        self.forks = forks
 
 
 class WebhookVerificationError(Exception):
@@ -40,6 +56,8 @@ def error_from_response(resp: httpx.Response, method: str, path: str) -> ArchilG
     status = resp.status_code
     code = _CODE_FOR_STATUS.get(status) or ("server_error" if status >= 500 else f"http_{status}")
     message = text.strip() or resp.reason_phrase
+    current_head: Optional[str] = None
+    forks: Optional[list[dict[str, Any]]] = None
     try:
         body = json.loads(text)
     except ValueError:
@@ -56,4 +74,18 @@ def error_from_response(resp: httpx.Response, method: str, path: str) -> ArchilG
                 message = body["message"]
             if isinstance(body.get("code"), str):
                 code = body["code"]
-    return ArchilGitError(f"{method} {path}: {status} {message}", status, code, resp.headers.get("x-request-id"))
+        if code == "head_mismatch" and isinstance(body.get("current_head"), str):
+            current_head = body["current_head"]
+        # archil-git's 409 for a repo with live forks has no code of its own.
+        if status == 409 and isinstance(body.get("forks"), list):
+            if not isinstance(body.get("code"), str):
+                code = "has_forks"
+            forks = [{"id": f.get("id"), "name": f.get("name")} for f in body["forks"] if isinstance(f, dict)]
+    return ArchilGitError(
+        f"{method} {path}: {status} {message}",
+        status,
+        code,
+        resp.headers.get("x-request-id"),
+        current_head=current_head,
+        forks=forks,
+    )

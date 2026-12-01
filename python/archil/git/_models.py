@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Literal, Optional
+from typing import Literal, Optional, Union
 
 Scope = Literal["read", "write"]
 
@@ -144,6 +144,36 @@ class PushEvent:
     id: str
     created_at: str
     data: PushEventData
+
+
+FileMode = Literal["100644", "100755", "120000"]
+
+
+@dataclass(frozen=True)
+class CommitIdentity:
+    name: str
+    email: str
+
+
+@dataclass(frozen=True)
+class CommitFile:
+    """One change in a commit. ``str`` content is sent as UTF-8 and ``bytes`` as
+    base64. ``delete=True`` removes a file of the parent commit and takes no
+    content or mode. ``mode`` is ``"100644"`` (default), ``"100755"`` or
+    ``"120000"`` (a symlink whose content is its target)."""
+
+    path: str
+    content: Union[str, bytes, None] = None
+    mode: Optional[FileMode] = None
+    delete: bool = False
+
+
+@dataclass(frozen=True)
+class CommitResult:
+    commit: str
+    branch: str
+    parent: Optional[str]
+    """None for a root commit."""
 
 
 @dataclass(frozen=True)

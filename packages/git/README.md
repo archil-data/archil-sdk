@@ -130,6 +130,55 @@ const { refs, head } = await repo.refs();
 
 `ref` may be a branch, tag or commit, and may contain slashes. `blob(..., { lfs: "resolve" })` returns an LFS file's content instead of its pointer.
 
+### 7. Commit without git
+
+`repo.commit()` makes one commit from a list of file changes and moves a branch to it, without a clone. String content is sent as UTF-8 and bytes as base64. It serializes with pushes to the same branch.
+
+```ts
+const { commit, parent } = await repo.commit({
+  branch: "main",
+  message: "Update README",
+  author: { name: "Agent", email: "agent@example.com" },
+  files: [
+    { path: "README.md", content: "hello\n" },
+    { path: "bin/run.sh", content: "#!/bin/sh\n", mode: "100755" },
+    { path: "logo.png", content: pngBytes }, // Uint8Array
+    { path: "old.txt", delete: true },
+  ],
+  expectedHead: previous.commit, // optional: refuse unless main is still here
+});
+// parent is null for a root commit
+```
+
+A stale `expectedHead` throws `ArchilGitError` with code `head_mismatch` and the branch's head in `currentHead` (null if the branch doesn't exist):
+
+```ts
+try {
+  await repo.commit({ branch: "main", message, author, files, expectedHead });
+} catch (err) {
+  if (err instanceof ArchilGitError && err.code === "head_mismatch") console.log("main moved to", err.currentHead);
+}
+```
+
+`committer` defaults to `author`. A branch that doesn't exist yet starts at `baseRef` (a branch, tag, full ref or commit); without it the commit is a root commit, which is allowed only in an empty repo. `expectedHead: "0".repeat(40)` asserts that the branch doesn't exist. Deletes apply before upserts. The other codes are `path_conflict` (a file where a directory is, or the reverse), `path_not_found` (a delete of a path that isn't a file), `branch_not_found` and `base_ref_not_found`. The limits are 10,000 files and 64 MiB per request.
+
+### 8. Fork a repo
+
+`repo.fork()` makes a new repo whose disk is a copy-on-write Archil branch of the source's, so it is ready in about a second whatever the repo's size. Writes to either never reach the other, and a token for one doesn't open the other.
+
+```ts
+const fork = await repo.fork({ name: "my-app-experiment" }); // ref: "v1.2" points its default branch elsewhere
+fork.forkOf; // repo.id
+await fork.commit({ branch: "main", message: "try it", author, files });
+
+await fork.delete();                  // immediate: the fork disappears and its tokens stop working
+await repo.delete({ cascade: true }); // a repo with live forks needs cascade, which deletes them too
+```
+
+Deleting a fork is immediate for users; its storage is reclaimed when the family's root disk is deleted, since Archil can't delete a single branch yet. Deleting a repo that still has live forks throws `ArchilGitError` with status 409 and code `has_forks`, and `err.forks` lists them (`{ id, name }[]`). Pass `{ cascade: true }` to delete the forks first, then the disk.
+
+With archil-git v0.1.2 the read API (`refs`, `tree`, `blob`, `log`, `compare`) answers 400 on a fork; clone or fetch the fork with a token instead.
+
 ## Edge runtimes
 
 `disk` runs in edge runtimes (Workers, Vercel Edge) when you give `archil.git` its endpoint. It then makes no control-plane or sandbox calls, only HTTPS requests to your install:
@@ -148,10 +197,12 @@ const archil = new Archil({ apiKey: env.ARCHIL_API_KEY, region: "aws-us-west-2",
 | `new Archil({ apiKey?, region?, baseUrl?, git?: { endpoint? } })` | `archil.git` uses the client's key, region and `baseUrl`. `git.endpoint` falls back to `ARCHIL_GIT_URL`. Without it, `archil.git` finds and verifies the account's front, then caches it. |
 | `archil.git.enable(options?)` | Installs or upgrades archil-git and returns `{ accountId, endpoint, frontSandboxId, stateDiskId, version, changed }`. Options: `shards`, `idlePauseSeconds`, `trustFront`, `healthTimeoutMs`, `onProgress`. `version` is what the front reports. |
 | `archil.git.endpoint({ refresh? })` | The endpoint in use. Use `refresh` after the front sandbox was replaced: it finds and verifies the front again, and `repo.remoteUrl` on `Repo`s you already hold follows. |
-| `archil.git.repos.create / get / delete` | `create({ name, defaultBranch? })`. `delete` removes the disk, LFS objects included. |
+| `archil.git.repos.create / get / delete` | `create({ name, defaultBranch? })`. `delete(id, { cascade? })` removes the disk, LFS objects included; see "Fork a repo" for forks. |
+| `archil.git.repos.commit(id, params)` / `repo.commit(params)` | `{ branch, message, author, committer?, files, baseRef?, expectedHead? }` → `{ commit, branch, parent }`. See "Commit without git". |
+| `archil.git.repos.fork(id, { name, ref? })` / `repo.fork(...)` | A new `Repo` on a copy-on-write branch of the source's disk, with `forkOf` set. |
 | `archil.git.repos.list({ limit? })` | Async iterator over every repo: `for await (const repo of archil.git.repos.list())`. |
 | `archil.git.repos.listPage({ limit?, cursor? })` | One page: `{ repos, nextCursor }`. |
-| `repo.refs / tree / blob / blobStream / log / compare / delete` | The read API on a `Repo`. Also on `archil.git.repos.*` with the repo ID first. |
+| `repo.refs / tree / blob / blobStream / log / compare / delete` | The read API on a `Repo`. Also on `archil.git.repos.*` with the repo ID first. `repo.forkOf` is the source's ID for a fork, else null. |
 | `archil.git.tokens.mint({ repos, scope, ttlSeconds })` | `{ token, expiresAt }`. `repos` takes `Repo`s or IDs. |
 | `archil.git.tokens.credentials(repo, { scope, ttlSeconds })` | A token plus `env`, `remoteUrl` and `authenticatedRemoteUrl`. |
 | `archil.git.webhook.set({ url })` | Sets the account's single endpoint and returns a new signing secret. |
@@ -160,7 +211,7 @@ const archil = new Archil({ apiKey: env.ARCHIL_API_KEY, region: "aws-us-west-2",
 | `repoMount(repo)` | From `disk`: a read-only sandbox mount of the repo's disk, `archil.sandboxes.create({ mounts: [repoMount(repo)] })`. Experimental. |
 | `disk/webhooks` | `verifySignature`, `verifyWebhook`, `SIGNATURE_HEADER`, `EVENT_ID_HEADER`, `WebhookVerificationError`. |
 
-Failed calls throw `ArchilGitError` (exported from `disk`, and an `ArchilError` like every other `disk` error) with `status`, `code` and `requestId`. Network failures have `status: 0` and `code: "network_error"`. When the account has no front, the code is `"not_enabled"`. When a labelled front fails the proof, it is `"untrusted_front"`.
+Failed calls throw `ArchilGitError` (exported from `disk`, and an `ArchilError` like every other `disk` error) with `status`, `code` and `requestId`. Network failures have `status: 0` and `code: "network_error"`. When the account has no front, the code is `"not_enabled"`. When a labelled front fails the proof, it is `"untrusted_front"`. Commits add `head_mismatch` (with `currentHead`), `path_conflict`, `path_not_found`, `branch_not_found` and `base_ref_not_found`, and deleting a forked repo without `cascade` is `has_forks` (with `forks`).
 
 ## Examples
 

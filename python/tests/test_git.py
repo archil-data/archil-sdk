@@ -545,3 +545,139 @@ def test_verify_webhook():
         verify_webhook(BODY, sign(BODY, secret="x"), SECRET, now=NOW)
     with pytest.raises(WebhookVerificationError, match="not valid JSON"):
         verify_webhook("nope", sign("nope"), SECRET, now=NOW)
+
+
+SHA_A, SHA_B = "a" * 40, "b" * 40
+
+
+def test_commit_encodes_files(git, router):
+    from archil.git import CommitFile, CommitIdentity, CommitResult
+
+    router.set(lambda req: httpx.Response(201, json={"commit": SHA_B, "branch": "feature/x", "parent": SHA_A}))
+    result = git.repos.commit(
+        "a/b",
+        branch="feature/x",
+        message="Update",
+        author=CommitIdentity(name="Agent", email="agent@example.test"),
+        committer={"name": "Bot", "email": "bot@example.test"},
+        base_ref="main",
+        expected_head="0" * 40,
+        files=[
+            CommitFile(path="README.md", content="héllo\n"),
+            {"path": "bin/run.sh", "content": "#!/bin/sh\n", "mode": "100755"},
+            CommitFile(path="logo.png", content=b"\x00\xff\x10\x80"),
+            CommitFile(path="old.txt", delete=True),
+        ],
+    )
+    assert result == CommitResult(commit=SHA_B, branch="feature/x", parent=SHA_A)
+    req = router.requests[-1]
+    assert (req.method, req.raw_path) == ("POST", "/v1/repos/a%2Fb/commits")
+    assert req.headers["authorization"] == f"Bearer {KEY}"
+    assert req.json == {
+        "branch": "feature/x",
+        "base_ref": "main",
+        "expected_head": "0" * 40,
+        "message": "Update",
+        "author": {"name": "Agent", "email": "agent@example.test"},
+        "committer": {"name": "Bot", "email": "bot@example.test"},
+        "files": [
+            {"path": "README.md", "content": "héllo\n", "encoding": "utf8"},
+            {"path": "bin/run.sh", "content": "#!/bin/sh\n", "encoding": "utf8", "mode": "100755"},
+            {"path": "logo.png", "content": "AP8QgA==", "encoding": "base64"},
+            {"path": "old.txt", "operation": "delete"},
+        ],
+    }
+
+
+def test_commit_from_repo_omits_optional_fields(git, router):
+    router.set(lambda req: httpx.Response(200, json=raw_repo()))
+    repo = git.repos.get("repo_1")
+    router.set(lambda req: httpx.Response(201, json={"commit": SHA_B, "branch": "main", "parent": None}))
+    result = repo.commit(branch="main", message="init", author={"name": "A", "email": "a@x"}, files=[])
+    assert result.parent is None
+    assert list(router.requests[-1].json) == ["branch", "message", "author", "files"]
+
+
+def test_commit_rejects_bad_files(git, router):
+    from archil.git import CommitFile
+
+    router.set(lambda req: httpx.Response(500))
+    for bad in (CommitFile(path="a"), CommitFile(path="a", content="x", delete=True)):
+        with pytest.raises(ValueError):
+            git.repos.commit("r", branch="main", message="m", author={"name": "A", "email": "a@x"}, files=[bad])
+    assert router.requests == []
+
+
+@pytest.mark.parametrize(
+    "status,body,code,current_head",
+    [
+        (409, {"error": "head moved", "code": "head_mismatch", "current_head": SHA_A}, "head_mismatch", SHA_A),
+        (409, {"error": "no branch", "code": "head_mismatch"}, "head_mismatch", None),
+        (422, {"error": "a file is in the way", "code": "path_conflict"}, "path_conflict", None),
+        (422, {"error": "not a file", "code": "path_not_found"}, "path_not_found", None),
+        (422, {"error": "no such branch", "code": "branch_not_found"}, "branch_not_found", None),
+        (422, {"error": "no such ref", "code": "base_ref_not_found"}, "base_ref_not_found", None),
+    ],
+)
+def test_commit_errors(git, router, status, body, code, current_head):
+    router.set(lambda req: httpx.Response(status, json=body))
+    with pytest.raises(ArchilGitError) as info:
+        git.repos.commit("r", branch="main", message="m", author={"name": "A", "email": "a@x"}, files=[])
+    err = info.value
+    assert (err.status, err.code, err.current_head, err.forks) == (status, code, current_head, None)
+    assert body["error"] in str(err)
+
+
+def test_fork(git, router):
+    router.set(lambda req: httpx.Response(200, json=raw_repo()))
+    source = git.repos.get("repo_1")
+    assert source.fork_of is None
+    forked = {**raw_repo("repo_2", "my-fork"), "fork_of": "repo_1", "disk_branch": "fork-repo_2"}
+    router.set(lambda req: httpx.Response(201, json=forked))
+    fork = source.fork(name="my-fork", ref="v1.2")
+    req = router.requests[-1]
+    assert (req.method, req.path, req.json) == ("POST", "/v1/repos/repo_1/fork", {"name": "my-fork", "ref": "v1.2"})
+    assert isinstance(fork, Repo)
+    assert (fork.id, fork.fork_of, fork.disk_id) == ("repo_2", "repo_1", "dsk-0000000000000001")
+    git.repos.fork("repo_1", name="plain")
+    assert router.requests[-1].json == {"name": "plain"}
+
+
+def test_delete_cascade_and_has_forks(git, router):
+    forks = [{"id": "repo_2", "name": "my-fork"}]
+
+    def handle(req: httpx.Request) -> httpx.Response:
+        if req.method == "GET":
+            return httpx.Response(200, json=raw_repo())
+        if req.url.params.get("cascade") == "true":
+            return httpx.Response(204)
+        return httpx.Response(409, json={"error": "the repo has live forks, which share its disk", "forks": forks})
+
+    router.set(handle)
+    with pytest.raises(ArchilGitError) as info:
+        git.repos.delete("repo_1")
+    assert (info.value.status, info.value.code, info.value.forks) == (409, "has_forks", forks)
+    git.repos.delete("repo_1", cascade=True)
+    repo = git.repos.get("repo_1")
+    repo.delete(cascade=True)
+    deletes = [r.raw_path for r in router.requests if r.method == "DELETE"]
+    assert deletes == ["/v1/repos/repo_1", "/v1/repos/repo_1?cascade=true", "/v1/repos/repo_1?cascade=true"]
+
+
+def test_plain_conflict_has_no_details(git, router):
+    router.set(lambda req: httpx.Response(409, json={"error": "a repo with this name already exists"}))
+    with pytest.raises(ArchilGitError) as info:
+        git.repos.fork("repo_1", name="taken")
+    assert (info.value.code, info.value.forks, info.value.current_head) == ("conflict", None, None)
+
+
+async def test_commit_fork_delete_aio(git, router):
+    router.set(lambda req: httpx.Response(201, json={**raw_repo("repo_2"), "fork_of": "repo_1"}))
+    fork = await git.repos.fork.aio("repo_1", name="f")
+    assert fork.fork_of == "repo_1"
+    router.set(lambda req: httpx.Response(201, json={"commit": SHA_B, "branch": "main", "parent": SHA_A}))
+    result = await fork.commit.aio(branch="main", message="m", author={"name": "A", "email": "a@x"}, files=[])
+    assert result.commit == SHA_B
+    router.set(lambda req: httpx.Response(204))
+    await fork.delete.aio(cascade=True)
+    assert router.requests[-1].raw_path == "/v1/repos/repo_2?cascade=true"

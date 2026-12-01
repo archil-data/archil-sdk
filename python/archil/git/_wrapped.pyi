@@ -38,6 +38,11 @@ class Repo:
     def created_at(self) -> datetime.datetime:
         ...
 
+    @property
+    def fork_of(self) -> str | None:
+        """The ID of the repo this one was forked from; None if it isn't a fork."""
+        ...
+
     def __repr__(self) -> str:
         ...
 
@@ -95,11 +100,35 @@ class Repo:
 
     compare: __compare_spec
 
-    class __delete_spec(typing_extensions.Protocol):
-        def __call__(self, /) -> None:
+    class __commit_spec(typing_extensions.Protocol):
+        def __call__(self, /, *, branch: str, message: str, author: archil.git._models.CommitIdentity | typing.Mapping[str, str], files: typing.Sequence[archil.git._models.CommitFile | typing.Mapping[str, typing.Any]], committer: archil.git._models.CommitIdentity | typing.Mapping[str, str] | None = None, base_ref: str | None = None, expected_head: str | None = None) -> archil.git._models.CommitResult:
+            """Commits file changes to a branch without git. See ``Repos.commit``."""
             ...
 
-        async def aio(self, /) -> None:
+        async def aio(self, /, *, branch: str, message: str, author: archil.git._models.CommitIdentity | typing.Mapping[str, str], files: typing.Sequence[archil.git._models.CommitFile | typing.Mapping[str, typing.Any]], committer: archil.git._models.CommitIdentity | typing.Mapping[str, str] | None = None, base_ref: str | None = None, expected_head: str | None = None) -> archil.git._models.CommitResult:
+            """Commits file changes to a branch without git. See ``Repos.commit``."""
+            ...
+
+    commit: __commit_spec
+
+    class __fork_spec(typing_extensions.Protocol):
+        def __call__(self, /, *, name: str, ref: str | None = None) -> Repo:
+            """Forks the repo instantly onto an Archil branch of its disk. See ``Repos.fork``."""
+            ...
+
+        async def aio(self, /, *, name: str, ref: str | None = None) -> Repo:
+            """Forks the repo instantly onto an Archil branch of its disk. See ``Repos.fork``."""
+            ...
+
+    fork: __fork_spec
+
+    class __delete_spec(typing_extensions.Protocol):
+        def __call__(self, /, *, cascade: bool = False) -> None:
+            """Deletes the repo. See ``Repos.delete`` for forks and ``cascade``."""
+            ...
+
+        async def aio(self, /, *, cascade: bool = False) -> None:
+            """Deletes the repo. See ``Repos.delete`` for forks and ``cascade``."""
             ...
 
     delete: __delete_spec
@@ -157,15 +186,87 @@ class Repos:
     get: __get_spec
 
     class __delete_spec(typing_extensions.Protocol):
-        def __call__(self, /, id: str) -> None:
-            """Deletes the repo and its disk, LFS objects included."""
+        def __call__(self, /, id: str, *, cascade: bool = False) -> None:
+            """Deletes a repo. A repo that isn't forked goes with its disk, LFS objects included.
+
+            Deleting a fork is immediate for users: the repo disappears and its tokens
+            stop working at once. Its storage is reclaimed when the family's root disk
+            is deleted, since Archil can't delete one branch yet. Deleting a repo that
+            has live forks fails with 409 ``has_forks`` (the error's ``forks`` lists
+            them), because its disk holds theirs. With ``cascade=True`` its forks are
+            deleted first, then the disk.
+            """
             ...
 
-        async def aio(self, /, id: str) -> None:
-            """Deletes the repo and its disk, LFS objects included."""
+        async def aio(self, /, id: str, *, cascade: bool = False) -> None:
+            """Deletes a repo. A repo that isn't forked goes with its disk, LFS objects included.
+
+            Deleting a fork is immediate for users: the repo disappears and its tokens
+            stop working at once. Its storage is reclaimed when the family's root disk
+            is deleted, since Archil can't delete one branch yet. Deleting a repo that
+            has live forks fails with 409 ``has_forks`` (the error's ``forks`` lists
+            them), because its disk holds theirs. With ``cascade=True`` its forks are
+            deleted first, then the disk.
+            """
             ...
 
     delete: __delete_spec
+
+    class __commit_spec(typing_extensions.Protocol):
+        def __call__(self, /, id: str, *, branch: str, message: str, author: archil.git._models.CommitIdentity | typing.Mapping[str, str], files: typing.Sequence[archil.git._models.CommitFile | typing.Mapping[str, typing.Any]], committer: archil.git._models.CommitIdentity | typing.Mapping[str, str] | None = None, base_ref: str | None = None, expected_head: str | None = None) -> archil.git._models.CommitResult:
+            """Makes one commit from a list of file changes and moves ``branch`` to it,
+            without a clone. It serializes with pushes to the same branch.
+
+            ``author``/``committer`` are ``CommitIdentity`` or ``{"name", "email"}``;
+            ``committer`` defaults to ``author``. Each of ``files`` is a ``CommitFile``
+            or a dict with its fields (``path``, ``content`` as str or bytes, ``mode``,
+            ``delete``). ``base_ref`` starts a branch that doesn't exist yet.
+            ``expected_head`` refuses the commit unless it is the branch's head (40
+            zeros: the branch must not exist).
+
+            Fails with ``head_mismatch`` (and ``current_head``), ``branch_not_found``,
+            ``base_ref_not_found``, ``path_not_found`` (a delete of a path that isn't a
+            file) or ``path_conflict`` (a file where a directory is, or the reverse).
+            """
+            ...
+
+        async def aio(self, /, id: str, *, branch: str, message: str, author: archil.git._models.CommitIdentity | typing.Mapping[str, str], files: typing.Sequence[archil.git._models.CommitFile | typing.Mapping[str, typing.Any]], committer: archil.git._models.CommitIdentity | typing.Mapping[str, str] | None = None, base_ref: str | None = None, expected_head: str | None = None) -> archil.git._models.CommitResult:
+            """Makes one commit from a list of file changes and moves ``branch`` to it,
+            without a clone. It serializes with pushes to the same branch.
+
+            ``author``/``committer`` are ``CommitIdentity`` or ``{"name", "email"}``;
+            ``committer`` defaults to ``author``. Each of ``files`` is a ``CommitFile``
+            or a dict with its fields (``path``, ``content`` as str or bytes, ``mode``,
+            ``delete``). ``base_ref`` starts a branch that doesn't exist yet.
+            ``expected_head`` refuses the commit unless it is the branch's head (40
+            zeros: the branch must not exist).
+
+            Fails with ``head_mismatch`` (and ``current_head``), ``branch_not_found``,
+            ``base_ref_not_found``, ``path_not_found`` (a delete of a path that isn't a
+            file) or ``path_conflict`` (a file where a directory is, or the reverse).
+            """
+            ...
+
+    commit: __commit_spec
+
+    class __fork_spec(typing_extensions.Protocol):
+        def __call__(self, /, id: str, *, name: str, ref: str | None = None) -> Repo:
+            """Forks a repo: a new repo whose disk is a copy-on-write Archil branch of
+            the source's, ready in about half a second whatever its size. Writes to
+            either never reach the other, and tokens for one don't open the other.
+            ``ref`` points the fork's default branch elsewhere.
+            """
+            ...
+
+        async def aio(self, /, id: str, *, name: str, ref: str | None = None) -> Repo:
+            """Forks a repo: a new repo whose disk is a copy-on-write Archil branch of
+            the source's, ready in about half a second whatever its size. Writes to
+            either never reach the other, and tokens for one don't open the other.
+            ``ref`` points the fork's default branch elsewhere.
+            """
+            ...
+
+    fork: __fork_spec
 
     class __refs_spec(typing_extensions.Protocol):
         def __call__(self, /, id: str) -> archil.git._models.Refs:

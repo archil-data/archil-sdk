@@ -6,9 +6,11 @@ export interface RepoData {
   /** The repo's git remote. Clone or push it with a token from `tokens.mint()`. */
   remoteUrl: string;
   defaultBranch: string;
-  /** The Archil disk that holds the repo. */
+  /** The Archil disk that holds the repo. A fork shares its source's disk, on its own Archil branch. */
   diskId: string;
   createdAt: Date;
+  /** The ID of the repo this one was forked from; null if it isn't a fork. */
+  forkOf: string | null;
 }
 
 export interface MintedToken {
@@ -119,4 +121,65 @@ export interface PushEvent {
     updates: RefUpdate[];
     pushedAt: string;
   };
+}
+
+export interface CommitIdentity {
+  name: string;
+  email: string;
+}
+
+/** `100644` is a regular file (the default), `100755` an executable, `120000` a symlink whose content is its target. */
+export type FileMode = "100644" | "100755" | "120000";
+
+/**
+ * One change in a {@link CommitParams}. A string is sent as UTF-8 and bytes as base64. A delete names a
+ * file of the parent commit; directories can't be deleted as a whole.
+ */
+export type CommitFile =
+  | { path: string; content: string | Uint8Array; mode?: FileMode; delete?: never }
+  | { path: string; delete: true; content?: never; mode?: never };
+
+export interface CommitParams {
+  /** A short branch name (no `refs/heads/`). It may not exist yet. */
+  branch: string;
+  message: string;
+  author: CommitIdentity;
+  /** Defaults to `author`. */
+  committer?: CommitIdentity;
+  /** At most 10,000 per commit and 64 MiB per request. Deletes apply before upserts. */
+  files: CommitFile[];
+  /**
+   * Where a branch that doesn't exist yet starts: a branch, tag, full ref or 40-hex commit. Ignored when
+   * the branch exists. Without it, a new branch is a root commit, allowed only in an empty repo.
+   */
+  baseRef?: string;
+  /**
+   * Refuse the commit with `head_mismatch` unless the branch's head is exactly this commit. 40 zeros asserts
+   * that the branch doesn't exist yet.
+   */
+  expectedHead?: string;
+}
+
+export interface CommitResult {
+  commit: string;
+  branch: string;
+  /** Null for a root commit. */
+  parent: string | null;
+}
+
+export interface ForkParams {
+  name: string;
+  /** What the fork's default branch points at: a branch, tag, full ref or commit. Without it the fork's refs are the source's. */
+  ref?: string;
+}
+
+export interface DeleteOptions {
+  /** Delete the repo's forks with it. Without it, deleting a repo that has live forks fails with `has_forks`. */
+  cascade?: boolean;
+}
+
+/** A fork named by a `has_forks` error. */
+export interface ForkRef {
+  id: string;
+  name: string;
 }

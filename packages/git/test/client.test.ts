@@ -79,6 +79,7 @@ test("repos.create posts snake_case and returns a Repo handle", async () => {
     defaultBranch: "main",
     diskId: "dsk-0000000000000001",
     createdAt: new Date("2026-11-30T12:00:00Z"),
+    forkOf: null,
   });
 });
 
@@ -112,6 +113,137 @@ test("repos.get and delete, from the client and the handle", async () => {
   await repo.delete();
   await git.repos.delete("repo_2");
   assert.deepEqual(calls.slice(1).map((c) => `${c.method} ${c.url.pathname}`), ["DELETE /v1/repos/a%2Fb", "DELETE /v1/repos/repo_2"]);
+});
+
+const SHA = (c: string) => c.repeat(40);
+
+test("commit sends text as utf8, bytes as base64, deletes and modes", async () => {
+  const { git, calls } = client((req) =>
+    req.url.pathname === "/v1/repos/repo_1"
+      ? Response.json(rawRepo())
+      : Response.json({ commit: SHA("b"), branch: "feature/x", parent: SHA("a") }, { status: 201 }),
+  );
+  const repo = await git.repos.get("repo_1");
+  const bytes = new Uint8Array([0, 0xff, 0x10, 0x80]);
+  const result = await repo.commit({
+    branch: "feature/x",
+    message: "Update",
+    author: { name: "Agent", email: "agent@example.test" },
+    committer: { name: "Bot", email: "bot@example.test" },
+    baseRef: "main",
+    expectedHead: "0".repeat(40),
+    files: [
+      { path: "README.md", content: "héllo\n" },
+      { path: "bin/run.sh", content: "#!/bin/sh\n", mode: "100755" },
+      { path: "logo.png", content: bytes },
+      { path: "old.txt", delete: true },
+    ],
+  });
+  assert.deepEqual(result, { commit: SHA("b"), branch: "feature/x", parent: SHA("a") });
+  const req = calls[1]!;
+  assert.equal(`${req.method} ${req.url.pathname}`, "POST /v1/repos/repo_1/commits");
+  assert.equal(req.headers.get("authorization"), `Bearer ${KEY}`);
+  assert.deepEqual(req.body, {
+    branch: "feature/x",
+    base_ref: "main",
+    expected_head: "0".repeat(40),
+    message: "Update",
+    author: { name: "Agent", email: "agent@example.test" },
+    committer: { name: "Bot", email: "bot@example.test" },
+    files: [
+      { path: "README.md", content: "héllo\n", encoding: "utf8" },
+      { path: "bin/run.sh", content: "#!/bin/sh\n", encoding: "utf8", mode: "100755" },
+      { path: "logo.png", content: "AP8QgA==", encoding: "base64" },
+      { path: "old.txt", operation: "delete" },
+    ],
+  });
+});
+
+test("commit omits optional fields and maps a root commit's null parent", async () => {
+  const { git, calls } = client(() => Response.json({ commit: SHA("c"), branch: "main", parent: null }, { status: 201 }));
+  const result = await git.repos.commit("repo_1", {
+    branch: "main",
+    message: "init",
+    author: { name: "A", email: "a@example.test" },
+    files: [{ path: "a", content: new Uint8Array(70_000).fill(7) }],
+  });
+  assert.equal(result.parent, null);
+  const body = calls[0]!.body as { files: { content: string }[] };
+  assert.deepEqual(Object.keys(body), ["branch", "message", "author", "files"]);
+  assert.deepEqual(new Uint8Array(Buffer.from(body.files[0]!.content, "base64")), new Uint8Array(70_000).fill(7));
+});
+
+test("commit errors map the contract's codes, with currentHead on head_mismatch", async () => {
+  const cases: [number, Record<string, unknown>, string, string | null | undefined][] = [
+    [409, { error: "branch head moved", code: "head_mismatch", current_head: SHA("d") }, "head_mismatch", SHA("d")],
+    [409, { error: "branch does not exist", code: "head_mismatch" }, "head_mismatch", null],
+    [422, { error: "a/b: a file is in the way", code: "path_conflict" }, "path_conflict", undefined],
+    [422, { error: "old.txt is not a file", code: "path_not_found" }, "path_not_found", undefined],
+    [422, { error: "no such branch", code: "branch_not_found" }, "branch_not_found", undefined],
+    [422, { error: "no such ref", code: "base_ref_not_found" }, "base_ref_not_found", undefined],
+  ];
+  for (const [status, body, code, currentHead] of cases) {
+    const { git } = client(() => Response.json(body, { status }));
+    const err = (await git.repos
+      .commit("repo_1", { branch: "main", message: "m", author: { name: "A", email: "a@x" }, files: [] })
+      .catch((e) => e)) as ArchilGitError;
+    assert.ok(err instanceof ArchilGitError);
+    assert.equal(err.status, status);
+    assert.equal(err.code, code);
+    assert.equal(err.currentHead, currentHead);
+    assert.match(err.message, new RegExp(String(body.error)));
+  }
+});
+
+test("fork posts name and ref and returns a Repo with forkOf", async () => {
+  const forked = { ...rawRepo("repo_2", "my-fork"), fork_of: "repo_1", disk_branch: "fork-repo_2" };
+  const { git, calls } = client((req) =>
+    req.url.pathname === "/v1/repos/repo_1" ? Response.json(rawRepo()) : Response.json(forked, { status: 201 }),
+  );
+  const source = await git.repos.get("repo_1");
+  assert.equal(source.forkOf, null);
+  const fork = await source.fork({ name: "my-fork", ref: "v1.2" });
+  assert.equal(`${calls[1]!.method} ${calls[1]!.url.pathname}`, "POST /v1/repos/repo_1/fork");
+  assert.deepEqual(calls[1]!.body, { name: "my-fork", ref: "v1.2" });
+  assert.ok(fork instanceof Repo);
+  assert.equal(fork.id, "repo_2");
+  assert.equal(fork.forkOf, "repo_1");
+  assert.equal(fork.diskId, "dsk-0000000000000001");
+
+  await git.repos.fork("repo_1", { name: "plain" });
+  assert.deepEqual(calls[2]!.body, { name: "plain" });
+});
+
+test("delete sends cascade only when asked; live forks raise has_forks", async () => {
+  const forks = [{ id: "repo_2", name: "my-fork" }];
+  const { git, calls } = client((req) => {
+    if (req.method === "GET") return Response.json(rawRepo());
+    if (req.url.searchParams.get("cascade") === "true") return new Response(null, { status: 204 });
+    return Response.json({ error: "the repo has live forks, which share its disk; delete them first or pass ?cascade=true", forks }, { status: 409 });
+  });
+  const err = (await git.repos.delete("repo_1").catch((e) => e)) as ArchilGitError;
+  assert.equal(calls[0]!.url.search, "");
+  assert.ok(err instanceof ArchilGitError);
+  assert.equal(err.status, 409);
+  assert.equal(err.code, "has_forks");
+  assert.deepEqual(err.forks, forks);
+
+  await git.repos.delete("repo_1", { cascade: true });
+  const repo = await git.repos.get("repo_1");
+  await repo.delete({ cascade: true });
+  await repo.delete({ cascade: false }).catch(() => {});
+  assert.deepEqual(
+    calls.filter((c) => c.method === "DELETE").map((c) => c.url.search),
+    ["", "?cascade=true", "?cascade=true", ""],
+  );
+});
+
+test("a plain 409 stays conflict without forks or currentHead", async () => {
+  const { git } = client(() => Response.json({ error: "a repo with this name already exists" }, { status: 409 }));
+  const err = (await git.repos.fork("repo_1", { name: "taken" }).catch((e) => e)) as ArchilGitError;
+  assert.equal(err.code, "conflict");
+  assert.equal(err.forks, undefined);
+  assert.equal(err.currentHead, undefined);
 });
 
 test("read API: refs, tree, blob, blobStream, log and compare", async () => {

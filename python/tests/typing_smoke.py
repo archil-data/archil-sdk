@@ -285,12 +285,29 @@ def git_usage() -> None:
     _readme: bytes = repo.blob("main", "README.md")
     _secret: str = git.webhook.set(url="https://example.com/hook")
     _repo_id: str = verify_webhook(b"{}", "t=1,v1=00", "whsec_x").data.repo_id
+    from archil.git import CommitFile, CommitIdentity, CommitResult
+
+    result: CommitResult = repo.commit(
+        branch="main",
+        message="Update",
+        author=CommitIdentity(name="A", email="a@example.com"),
+        files=[CommitFile(path="a.txt", content="hi"), {"path": "b.bin", "content": b"\x00"}, CommitFile(path="c", delete=True)],
+        expected_head="0" * 40,
+    )
+    _parent: str | None = result.parent
+    fork: Repo = repo.fork(name="demo-fork", ref="main")
+    _fork_of: str | None = fork.fork_of
+    git.repos.delete(repo.id, cascade=True)
+    fork.delete()
 
 
 async def git_async_usage() -> None:
     git = Archil(api_key="key-x", region="aws-us-east-1", git_endpoint="https://git.example.com").git
     repo = await git.repos.create.aio(name="demo")
     _sha: str = (await repo.log.aio(ref="main")).commits[0].oid
+    fork = await repo.fork.aio(name="f")
+    _commit: str = (await fork.commit.aio(branch="main", message="m", author={"name": "A", "email": "a@x"}, files=[])).commit
+    await repo.delete.aio(cascade=True)
     async for r in git.repos.list.aio():
         _id: str = r.id
 
