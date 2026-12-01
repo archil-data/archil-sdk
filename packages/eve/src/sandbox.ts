@@ -403,6 +403,11 @@ async function removePath(
 ): Promise<void> {
   throwIfAborted(options.signal);
   const path = workspacePath(options.path);
+  // The workspace root is a link to the session's directory on the disk, and
+  // removing the link would leave the files in place.
+  if (path === WORKSPACE_ROOT) {
+    throw new Error(`The Archil sandbox can only remove paths inside ${WORKSPACE_ROOT}, not ${WORKSPACE_ROOT} itself.`);
+  }
   const flags = `${options.recursive === true ? "r" : ""}${options.force === true ? "f" : ""}`;
   const result = await exec(
     [

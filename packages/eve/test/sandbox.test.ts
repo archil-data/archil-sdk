@@ -247,6 +247,14 @@ test("connection file operations use objects and shell operations use scoped mou
   assert.deepEqual(mount.checkoutPaths, ["reports"]);
 
   calls.length = 0;
+  for (const root of ["/workspace", "/workspace/", "/workspace/reports/.."]) {
+    await assert.rejects(
+      () => connection.removePath({ path: root, recursive: true }),
+      /only remove paths inside \/workspace/,
+    );
+  }
+  assert.equal(calls.length, 0);
+
   const process = await connection.spawn({
     command: "touch arbitrary-path",
     env: { AI_AGENT: "custom" },
