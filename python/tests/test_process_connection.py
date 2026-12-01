@@ -15,7 +15,7 @@ from websockets.protocol import State
 
 import archil._process_connection as connection_module
 import archil._sandbox as sandbox_module
-from archil import ArchilApiError, SandboxProcessOutput
+from archil import ArchilApiError, SandboxProcessOutput, SandboxTerminal
 from archil_api_types import process_pb2 as pb
 from conftest import error_envelope, ok_envelope
 from test_sandboxes import NOW, sandbox_json
@@ -455,3 +455,91 @@ async def test_a_cancelled_wait_leaves_the_process_attached_for_a_later_wait(arc
     socket.output(1, 0, b"late")
     socket.exit(1)
     assert (await process.wait.aio()).stdout == "late"
+
+
+@pytest.mark.asyncio
+async def test_a_socket_that_fails_to_open_is_retried_with_a_fresh_endpoint(archil, router, runtime, monkeypatch):
+    monkeypatch.setattr(connection_module, "_retry_delay", lambda _attempt: 0)
+    tokens = iter(["first", "second"])
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/connections"):
+            runtime.append(request)
+            return ok_envelope({"endpoint": "wss://runtime.example/connect", "token": next(tokens), "expires_at": NOW})
+        return ok_envelope(sandbox_json())
+
+    failures = 1
+
+    async def open_socket(url: str, subprotocols: list[str]) -> RuntimeSocket:
+        nonlocal failures
+        if failures:
+            failures -= 1
+            raise OSError("connection refused")
+        return RuntimeSocket(url, subprotocols)
+
+    router.set(handler)
+    monkeypatch.setattr(sandbox_module, "_open_socket", open_socket)
+    sandbox = await archil.sandboxes.get.aio("sbx-1")
+    process = await sandbox.run.aio("true")
+    assert len(runtime) == 2
+    assert RuntimeSocket.instances[0].offered == ["archil.connect.v2", "archil.token.second"]
+    RuntimeSocket.instances[0].exit(1)
+    await process.wait.aio()
+
+
+@pytest.mark.asyncio
+async def test_a_socket_that_never_opens_fails_after_the_retry_budget(archil, runtime, monkeypatch):
+    monkeypatch.setattr(connection_module, "_retry_delay", lambda _attempt: 0)
+
+    async def open_socket(url: str, subprotocols: list[str]) -> RuntimeSocket:
+        raise OSError("connection refused")
+
+    monkeypatch.setattr(sandbox_module, "_open_socket", open_socket)
+    sandbox = await archil.sandboxes.get.aio("sbx-1")
+    with pytest.raises(ConnectionError, match="after 4 attempts"):
+        await sandbox.run.aio("true")
+    assert len(runtime) == 4
+
+
+@pytest.mark.asyncio
+async def test_run_sends_its_options_and_string_input_as_utf8(archil, runtime):
+    sandbox = await archil.sandboxes.get.aio("sbx-1")
+    process = await sandbox.run.aio(
+        "x", env={"A": "1"}, timeout_seconds=10, terminal=SandboxTerminal(cols=132, rows=43)
+    )
+    socket = RuntimeSocket.instances[0]
+    start = socket.sent[0].start
+    assert (dict(start.env), start.timeout_seconds) == ({"A": "1"}, 10)
+    assert (start.terminal.cols, start.terminal.rows) == (132, 43)
+    await process.send_input.aio("héllo\n")
+    assert socket.sent[1].stdin == "héllo\n".encode()
+    await process.resize.aio(cols=100, rows=40)
+    resize = next(frame.resize for frame in socket.sent if frame.WhichOneof("body") == "resize")
+    assert (resize.process_id, resize.terminal.cols, resize.terminal.rows) == ("process_1", 100, 40)
+    socket.exit(1)
+    await process.wait.aio()
+
+
+@pytest.mark.asyncio
+async def test_the_deprecated_processes_start_and_connect_forward_to_run_and_attach(archil, runtime):
+    sandbox = await archil.sandboxes.get.aio("sbx-1")
+    started = await sandbox.processes.start.aio("one", cwd="/w")
+    attached = await sandbox.processes.connect.aio("process_9", offset=5)
+    socket = RuntimeSocket.instances[0]
+    assert socket.sent[0].start.cwd == "/w"
+    assert (socket.sent[1].attach.process_id, socket.sent[1].attach.offset) == ("process_9", 5)
+    socket.exit(1)
+    socket.exit(2)
+    await started.wait.aio()
+    await attached.wait.aio()
+
+
+@pytest.mark.asyncio
+async def test_a_process_taken_over_by_another_attach_fails_with_superseded(archil, runtime):
+    sandbox = await archil.sandboxes.get.aio("sbx-1")
+    process = await sandbox.attach.aio("process_7")
+    socket = RuntimeSocket.instances[0]
+    socket.emit(1, error=pb.Error(code="superseded", message="another channel took over this process"))
+    with pytest.raises(RuntimeError, match="superseded: another channel took over this process"):
+        await process.wait.aio()
+    assert not process.connected

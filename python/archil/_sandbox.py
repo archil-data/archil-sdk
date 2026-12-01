@@ -187,10 +187,10 @@ class _Sandbox:
     ) -> "_SandboxProcess":
         """Reattach to a process, optionally resuming output from a cursor.
 
-        Attaching takes the process over: the runtime closes the connection
-        that held it. With ``shared``, watch alongside that connection instead;
-        a shared connection is closed when the owner's closes. ``on_output`` is
-        deprecated, as for :meth:`run`.
+        Attaching takes the process over: the handle that held it fails with a
+        ``superseded`` error. With ``shared``, watch alongside that handle
+        instead; a shared handle fails with ``owner_disconnected`` when the
+        owner's goes away. ``on_output`` is deprecated, as for :meth:`run`.
         """
         request: dict[str, object] = {"type": "attach", "process_id": process_id, "offset": offset}
         if shared:

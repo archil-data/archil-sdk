@@ -350,7 +350,9 @@ non-terminal process. `send_input()` returns once the runtime has accepted the
 input, waiting while the process is not reading it. `disconnect()` only closes
 the client connection; `kill()` terminates the process. Set
 `collect_output=False` to stream through `output()` without retaining decoded
-output in the process handle or result. The `on_output` option is deprecated;
+output in the process handle or result. The handle's `stdout`, `stderr` and
+`status` update as `output()`, `wait()`, or `on_output` takes the output; a
+process whose output nobody reads pauses once 256 KiB is waiting. The `on_output` option is deprecated;
 iterate `output()` instead. Resize and kill use separate one-shot
 process controls, so they do not wait behind stdin. `kill()` returns after the
 control is acknowledged; `wait()` observes exit. `max_concurrent_execs`
