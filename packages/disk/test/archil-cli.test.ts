@@ -47,6 +47,16 @@ test("commands this CLI doesn't own go to the native client", () => {
   assert.equal(isNativeCommand([]), false);
   assert.equal(isNativeCommand(["mount", "dsk-1", "/mnt/data"]), true);
   assert.equal(isNativeCommand(["--region", "x", "unmount", "/mnt/data"]), true);
+  for (const flags of [
+    ["--quiet"], ["-q"], ["--verbose"], ["-v"], ["-qv"],
+    ["--help"], ["-h"], ["--version"], ["-V"],
+    ["--log-level", "debug"], ["--log-level=debug"],
+    ["--quiet", "--log-level", "debug", "--verbose"],
+  ]) {
+    assert.equal(firstCommand([...flags, "mount", "dsk-1", "/mnt/data"]), "mount");
+    assert.equal(isNativeCommand([...flags, "mount", "dsk-1", "/mnt/data"]), true);
+    assert.equal(isNativeCommand([...flags, "sandbox", "list"]), false);
+  }
 });
 
 test("the native client is found on PATH, skipping this CLI and other node copies of it", async () => {
@@ -68,6 +78,8 @@ test("forwarding runs the native client with the same arguments and exit code", 
   const native = await executable(join(directory, "native", "archil"), `#!/bin/sh\n[ -n "$ARCHIL_CLI_FORWARD_SKIP" ] || exit 9\n[ "$1 $2" = "mount dsk-1" ] && exit 3\nexit 1\n`);
   const env = { PATH: join(directory, "native") };
   assert.equal(await forwardToNativeClient(["mount", "dsk-1"], env, join(directory, "self.mjs")), 3);
+  await executable(native, `#!/bin/sh\n[ "$1 $2 $3 $4 $5 $6" = "--quiet --log-level debug mount dsk-1 /mnt/data" ] && exit 4\nexit 1\n`);
+  assert.equal(await forwardToNativeClient(["--quiet", "--log-level", "debug", "mount", "dsk-1", "/mnt/data"], env, join(directory, "self.mjs")), 4);
   await assert.rejects(forwardToNativeClient(["mount"], { PATH: "" }, join(directory, "self.mjs")), /curl https:\/\/archil\.com\/install \| sh/);
 });
 
