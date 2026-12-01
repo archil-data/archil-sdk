@@ -33,6 +33,7 @@ beforeEach(async () => {
   directory = await mkdtemp(join(tmpdir(), "cli-access-test-"));
   vi.stubEnv("ARCHIL_DISK_CONFIG_DIR", join(directory, "config"));
   vi.stubEnv("HOME", directory);
+  vi.stubEnv("ARCHIL_API_KEY", "key-test");
 });
 
 afterEach(async () => {
@@ -90,7 +91,7 @@ function program(sandbox: Sandbox, extra: { runSsh?: (args: string[], env: NodeJ
     selfCommand: ["/usr/bin/node", "/opt/archil.mjs", "sandbox"],
     runSsh: extra.runSsh,
   });
-  const run = (...args: string[]) => root.parseAsync(["node", "archil", "--api-key", "key-test", "--region", "aws-us-east-1", ...args]);
+  const run = (...args: string[]) => root.parseAsync(["node", "archil", "--region", "aws-us-east-1", ...args]);
   return { run, stdout, stderr, exitCodes, root };
 }
 
@@ -213,7 +214,7 @@ test("ssh-config --install includes the archil hosts ahead of the user's own con
 
 test("ssh-config never writes an API key; it references a saved profile or warns", async () => {
   const { sandbox } = sshSandbox();
-  // Key only from --api-key: the config gets the region but no key, plus a warning.
+  // Key only from ARCHIL_API_KEY: the config gets the region but no key, plus a warning.
   const envOnly = program(sandbox);
   await envOnly.run("sandbox", "ssh-config");
   const printed = envOnly.stdout.values.join("");
@@ -262,7 +263,7 @@ test("completion walks the command tree and fills in sandbox names and option va
 
 test("completion uses the account typed on the line and caches per account", async () => {
   assert.deepEqual(credentialOptions(["--profile", "prod", "sandbox", "desktop", ""]), { profile: "prod" });
-  assert.deepEqual(credentialOptions(["-r", "aws-us-east-1", "--api-key=key-1", "sandbox", "ssh", "d"]), { region: "aws-us-east-1", apiKey: "key-1" });
+  assert.deepEqual(credentialOptions(["-r", "aws-us-east-1", "sandbox", "ssh", "d"]), { region: "aws-us-east-1" });
   assert.deepEqual(credentialOptions(["sandbox", "run", "dev", "--", "--profile", "x"]), {});
 
   const listA = vi.fn(async () => ["a1", "a1", "a2"]);

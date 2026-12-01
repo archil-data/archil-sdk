@@ -23,7 +23,11 @@ import { addDiskCommands } from "./disk-command.js";
 import { addSandboxCommands, openInBrowser, type SandboxCliDependencies } from "./sandbox-command.js";
 
 const OWN_COMMANDS = new Set(["disk", "sandbox", "profile", "login", "logout", "whoami", "completion", "help", "__complete"]);
-const GLOBAL_OPTIONS_WITH_VALUES = new Set(["-k", "--api-key", "-r", "--region", "--base-url", "--profile"]);
+const GLOBAL_OPTIONS_WITH_VALUES = new Set(["-r", "--region", "--base-url", "--profile"]);
+// Native global options can precede the command; forward them unchanged.
+// https://docs.archil.com/reference/archil-cli#global-options
+const NATIVE_OPTIONS_WITH_VALUES = new Set(["--log-level"]);
+const NATIVE_FLAGS = new Set(["--quiet", "--verbose", "--help", "--version", "-q", "-v", "-h", "-V"]);
 const SKIP_ENV = "ARCHIL_CLI_FORWARD_SKIP";
 export const NATIVE_CLIENT_INSTALL = "curl https://archil.com/install | sh";
 
@@ -60,11 +64,17 @@ export function firstCommandIndex(args: string[]): number {
   for (let index = 0; index < args.length; index++) {
     const token = args[index]!;
     if (token === "--") return index + 1 < args.length ? index + 1 : -1;
-    if (GLOBAL_OPTIONS_WITH_VALUES.has(token)) {
+    if (GLOBAL_OPTIONS_WITH_VALUES.has(token) || NATIVE_OPTIONS_WITH_VALUES.has(token)) {
       index++;
       continue;
     }
     if (!token.startsWith("-")) return index;
+    const flag = token.split("=")[0]!;
+    if (GLOBAL_OPTIONS_WITH_VALUES.has(flag) || NATIVE_OPTIONS_WITH_VALUES.has(flag) || (token.startsWith("-r") && !token.startsWith("--"))) continue;
+    if (NATIVE_FLAGS.has(token) || /^-[qv]+$/.test(token)) continue;
+    // Let the parser diagnose unknown flags, rather than treating their values
+    // as native commands (which could print a credential in an error).
+    return -1;
   }
   return -1;
 }
@@ -283,7 +293,7 @@ console and run 'archil profile create', or set ARCHIL_API_KEY and ARCHIL_REGION
       const config = await loadProfiles();
       const credentials = await resolveCliCredentials(global, config);
       const profile = credentials.profile ? config.profiles[credentials.profile] : undefined;
-      const fromEnvironment = Boolean(global.apiKey ?? process.env.ARCHIL_API_KEY);
+      const fromEnvironment = Boolean(process.env.ARCHIL_API_KEY);
       await ui.step("Checking credentials", () => validate(credentials), "Credentials work");
       ui.blank();
       ui.details([

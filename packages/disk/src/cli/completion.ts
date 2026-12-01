@@ -85,15 +85,12 @@ export async function completeWords(root: Command, words: string[], lookup: Comp
 }
 
 export interface CompletionCredentials {
-  apiKey?: string;
   region?: string;
   baseUrl?: string;
   profile?: string;
 }
 
 const GLOBAL_OPTION_NAMES: Record<string, keyof CompletionCredentials> = {
-  "-k": "apiKey",
-  "--api-key": "apiKey",
   "-r": "region",
   "--region": "region",
   "--base-url": "baseUrl",

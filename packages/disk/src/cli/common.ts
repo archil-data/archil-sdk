@@ -22,7 +22,6 @@ export type ProfileCredentialValidator = (options: CredentialValidationOptions) 
 export function addGlobalOptions(program: Command): void {
   program
     .configureHelp({ showGlobalOptions: true })
-    .addOption(new Option("-k, --api-key <key>", "Archil API key (prefer profiles, environment variables, or stdin)").env("ARCHIL_API_KEY"))
     .addOption(new Option("-r, --region <region>", "Archil region").env("ARCHIL_REGION"))
     .addOption(new Option("--base-url <url>", "Override control-plane base URL").env("ARCHIL_BASE_URL"))
     .addOption(new Option("--profile <name>", "Named Archil profile").env("ARCHIL_PROFILE"));
@@ -58,7 +57,7 @@ export function addProfileCommands(
       if (global.profile && config.profiles[global.profile]) {
         throw new Error(`Profile '${global.profile}' already exists`);
       }
-      const apiKey = validateApiKey(global.apiKey ?? await promptSecret());
+      const apiKey = validateApiKey(process.env.ARCHIL_API_KEY ?? await promptSecret());
       const progress = !global.region && !global.baseUrl && process.stderr.isTTY
         ? spinner(process.stderr)
         : undefined;
