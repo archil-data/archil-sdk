@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import hmac
@@ -506,3 +507,38 @@ async def test_archil_close_closes_git_connections(router):
     await client.close.aio()
     assert all(c.is_closed for c in opened)
     assert len(git_http._clients) == 0
+
+
+async def test_git_close_hands_other_loops_clients_back_without_blocking():
+    import threading
+
+    from archil.git._client import _Http
+
+    http = _Http(KEY, 5.0, httpx.MockTransport(lambda req: httpx.Response(200)))
+    other = asyncio.new_event_loop()
+    thread = threading.Thread(target=other.run_forever, daemon=True)
+    thread.start()
+    try:
+        other_client = asyncio.run_coroutine_threadsafe(_make_client(http), other).result(5)
+        own = http.client()
+        # The other loop is busy (as if its thread were blocked on this close): close must not wait for it.
+        gate = threading.Event()
+        other.call_soon_threadsafe(gate.wait)
+        await asyncio.wait_for(http.aclose(), 2)
+        assert own.is_closed
+        gate.set()
+        for _ in range(50):
+            if other_client.is_closed:
+                break
+            await asyncio.sleep(0.02)
+        assert other_client.is_closed
+        assert http.client() is not own
+        await http.aclose()
+    finally:
+        other.call_soon_threadsafe(other.stop)
+        thread.join(5)
+        other.close()
+
+
+async def _make_client(http):
+    return http.client()

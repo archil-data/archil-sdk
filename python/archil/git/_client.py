@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import os
+import threading
 import weakref
 from datetime import datetime
 from typing import Any, AsyncIterator, Mapping, Optional, Sequence, Union
@@ -79,28 +80,33 @@ class _Http:
         self._api_key = api_key
         self._timeout = timeout
         self._transport = transport
+        # Loops run on different threads, so every access to the map holds the lock.
+        self._lock = threading.Lock()
         self._clients: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient] = (
             weakref.WeakKeyDictionary()
         )
 
     def client(self) -> httpx.AsyncClient:
         loop = asyncio.get_running_loop()
-        client = self._clients.get(loop)
-        if client is None:
-            client = httpx.AsyncClient(transport=self._transport, timeout=self._timeout)
-            self._clients[loop] = client
+        with self._lock:
+            client = self._clients.get(loop)
+            if client is None:
+                client = httpx.AsyncClient(transport=self._transport, timeout=self._timeout)
+                self._clients[loop] = client
         return client
 
     async def aclose(self) -> None:
-        """Closes every client. Each is closed on its own loop when that loop is
-        still running elsewhere; clients of closed loops have nothing left to close."""
-        clients, self._clients = list(self._clients.items()), weakref.WeakKeyDictionary()
+        """Closes every client. The current loop's is awaited. Another running
+        loop's is handed to that loop without waiting, since its thread may be the
+        one blocked on this close. A closed loop's has nothing left to close."""
+        with self._lock:
+            clients, self._clients = list(self._clients.items()), weakref.WeakKeyDictionary()
         current = asyncio.get_running_loop()
         for loop, client in clients:
             if loop is current:
                 await client.aclose()
-            elif loop.is_running():
-                await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(client.aclose(), loop))
+            elif not loop.is_closed():
+                asyncio.run_coroutine_threadsafe(client.aclose(), loop)
 
     def _request_args(self, base: str, method: str, path: str, params: Optional[Params], json: Any) -> dict:
         args: dict = {
