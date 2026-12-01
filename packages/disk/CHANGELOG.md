@@ -1,5 +1,23 @@
 # disk
 
+## 1.16.0
+
+### Minor Changes
+
+- 83a5af3: Control-plane calls come from the same list as the Python SDK's, with the same retry policy for each:
+  
+  - Sandbox create, start, resume and fork keep retrying while the region has no capacity or rate-limits (429, or 503 `no_capacity` / `runtime_retryable`), honoring `Retry-After` and logging a warning once a minute, for up to `maxThrottleWait` seconds before throwing. The new `maxThrottleWait` option falls back to `ARCHIL_MAX_THROTTLE_WAIT`, then 10. A fork that paused a running source does not wait, so the source is not left paused.
+  - `disk.share()` is typed against the API.
+- dc0c275: `archil.exec({ ..., stream: true })` runs a command in a fresh VM and streams its stdin, stdout and stderr while it runs, returning the same process handle as `sandbox.run()`. It takes the same options as a waiting exec, plus `cwd`, `env`, `terminal` and `timeoutSeconds`. Concurrent streamed execs share one connection, up to 32 at a time. Node.js and Bun only. `disks` is now optional for every exec, as the API allows: running without any takes the `workspace:exec` permission.
+
+### Patch Changes
+
+- 276acbf: Both SDKs move to api-types 0.0.111, whose request types leave fields the server defaults optional (such as `timeoutSeconds` on `ExecRequest` and the tuning fields on `GrepDiskRequest`), and whose `SandboxMount` response type marks `read_only` and `conditional` optional, as the API omits them when false.
+- 83a5af3: Sandbox process handling moved into a core shared line for line with the Python SDK. A process that fails on output it cannot represent now detaches once rather than twice, and a lost connection reports `connection_closed: Process connection closed before exit` without an `Error:` prefix in the message.
+  
+  `@archildata/api-types` moves to the release the Python SDK pins. With it, `disk.lastMountedAt` is the latest recorded time a client mounted the disk or refreshed its mount, and `disk.lastAccessed` is deprecated, since the API no longer returns it. `disk info` shows "last mounted" in place of "last accessed".
+- b707a80: Processes started after `start()`, `stop()`, `pause()`, `resume()` or `fork()` open a fresh process connection. The shared connection from 1.13.0 stayed bound to the host the sandbox ran on before, so after a pause and resume every command failed with `session_rejected: Container not found`. A process the runtime rejects that way, for example after another client paused and resumed the sandbox, is retried once on a fresh connection.
+
 ## 1.15.1
 
 ### Patch Changes
