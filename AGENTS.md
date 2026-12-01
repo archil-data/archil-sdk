@@ -12,3 +12,10 @@ naming both packages.
 - Retry decisions: `http-core.ts` and `_http_core.py`, line for line.
 - The sandbox process protocol: `process-core.ts` and `_process_core.py`, line
   for line.
+
+This repository is public. Don't reveal anything about Archil's internal
+codebase or services anywhere on GitHub: code, comments, commit messages, PR
+titles and descriptions, review replies, or issues. That includes private repo
+names and links, internal file paths, function and struct names, service
+internals, hostnames, and incidents. Describe behavior through the public API
+instead.
