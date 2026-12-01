@@ -8,30 +8,40 @@ import {
   type ExecResult,
 } from "disk";
 import {
+  defineSandboxProvider,
+  SANDBOX_AGENT_ENV,
+  SandboxSessionGoneError,
   SandboxTemplateNotProvisionedError,
-  type SandboxBackend,
-  type SandboxBackendCreateInput,
-  type SandboxBackendHandle,
-  type SandboxBackendPrewarmInput,
-  type SandboxNetworkPolicy,
-  type SandboxProcess,
-  type SandboxSeedFile,
-  type SandboxSession,
+  type SandboxConnection,
+  type SandboxPrepareContext,
+  type SandboxSessionContext,
+} from "eve/sandbox/provider";
+import type {
+  SandboxProcess,
+  SandboxRemovePathOptions,
+  SandboxWriteFilesOptions,
 } from "eve/sandbox";
 
-const BACKEND_NAME = "archil";
+const PROVIDER_NAME = "archil";
 const DEFAULT_ROOT_PREFIX = ".eve/sandbox";
 const CONTROL_MOUNT = "store";
 const WORKSPACE_MOUNT = "workspace";
 const CONTROL_ROOT = `/mnt/archil/${CONTROL_MOUNT}`;
 const WORKSPACE_ROOT = "/workspace";
 const WORKSPACE_MOUNT_ROOT = `/mnt/archil/${WORKSPACE_MOUNT}`;
+// Each command runs in a fresh container, so only files under the workspace
+// persist. HOME lives there too, which keeps the skills eve installs under
+// $HOME/.agents/skills, and anything else written to HOME, between commands.
+const HOME_DIRECTORY = `${WORKSPACE_ROOT}/.home`;
 const TEMPLATE_READY_FILE = ".archil-eve-template-ready";
 const SESSION_READY_FILE = ".archil-eve-session-ready";
 const MISSING_TEMPLATE_EXIT_CODE = 67;
 const DEFAULT_WRITE_QUEUE_MS = 5000;
+// Raise when the template layout on the disk changes, so new builds stop
+// reusing templates written by older versions.
+const TEMPLATE_LAYOUT_VERSION = 1;
 
-export interface ArchilBackendOptions {
+export interface ArchilSandboxOptions {
   /** Disk that stores sandbox templates and durable session workspaces. */
   readonly disk: Disk | string;
   /** Existing Archil client. When omitted, one is created from environment config. */
@@ -42,10 +52,59 @@ export interface ArchilBackendOptions {
   readonly queueMs?: number;
 }
 
-export function archilBackend(
-  options: ArchilBackendOptions,
-): SandboxBackend {
-  return new ArchilBackend(options);
+/** Template the build prepared, or `null` when the agent has nothing to seed. */
+type ArchilSandboxArtifact = { readonly templateKey: string | null };
+type ArchilSandboxState = { readonly sessionSubdirectory: string };
+
+/**
+ * eve sandbox provider backed by an Archil disk. Templates and session
+ * workspaces are directories on the disk, and commands run with Archil exec.
+ *
+ * ```ts
+ * export const environment = ArchilSandbox.environment({ disk: process.env.ARCHIL_DISK_ID! });
+ * export default defineSandbox(() => environment.open());
+ * ```
+ */
+export const ArchilSandbox = defineSandboxProvider({
+  name: PROVIDER_NAME,
+  environment: archilSandboxImplementation,
+});
+
+/** The provider lifecycle behind {@link ArchilSandbox}. */
+export function archilSandboxImplementation(options: ArchilSandboxOptions) {
+  const store = new ArchilSandboxStore(options);
+  return {
+    prepare: (ctx: SandboxPrepareContext) => store.prepare(ctx),
+    async start(
+      ctx: SandboxSessionContext,
+      _open: undefined,
+      artifact: Readonly<ArchilSandboxArtifact>,
+    ): Promise<{ connection: SandboxConnection; state: ArchilSandboxState }> {
+      const sessionSubdirectory = store.sessionSubdirectory(ctx.session.id);
+      await store.ensureSession(ctx.session.id, sessionSubdirectory, artifact.templateKey);
+      return { connection: store.connect(sessionSubdirectory), state: { sessionSubdirectory } };
+    },
+    async resume(
+      _ctx: SandboxSessionContext,
+      _artifact: Readonly<ArchilSandboxArtifact>,
+      state: Readonly<ArchilSandboxState>,
+    ): Promise<SandboxConnection> {
+      if (typeof state?.sessionSubdirectory !== "string") {
+        throw new SandboxSessionGoneError("Archil sandbox state has no session directory.");
+      }
+      await store.assertSessionExists(state.sessionSubdirectory);
+      return store.connect(state.sessionSubdirectory);
+    },
+    async onSessionEnd(
+      ctx: SandboxSessionContext,
+      state: Readonly<ArchilSandboxState> | null,
+    ): Promise<void> {
+      await store.deleteSession(
+        ctx.session.id,
+        state?.sessionSubdirectory ?? store.sessionSubdirectory(ctx.session.id),
+      );
+    },
+  };
 }
 
 interface ExecWorkspaceOptions {
@@ -53,7 +112,7 @@ interface ExecWorkspaceOptions {
   readonly readOnly?: boolean;
 }
 
-class ArchilBackend implements SandboxBackend {
+class ArchilSandboxStore {
   private readonly client: Archil;
   private readonly disk: Disk | string;
   private readonly rootPrefix: string;
@@ -61,22 +120,23 @@ class ArchilBackend implements SandboxBackend {
   private controlParentsReady: Promise<void> | undefined;
   private diskReady: Promise<Disk> | undefined;
 
-  readonly name: string = BACKEND_NAME;
-
-  constructor(options: ArchilBackendOptions) {
+  constructor(options: ArchilSandboxOptions) {
     this.client = options.client ?? new Archil();
     this.disk = options.disk;
     this.rootPrefix = normalizeDiskPath(options.rootPrefix ?? DEFAULT_ROOT_PREFIX);
     this.queueMs = options.queueMs ?? DEFAULT_WRITE_QUEUE_MS;
   }
 
-  async prewarm(
-    input: SandboxBackendPrewarmInput,
-  ): Promise<{ reused: boolean }> {
+  async prepare(ctx: SandboxPrepareContext): Promise<ArchilSandboxArtifact> {
+    if (ctx.isEmpty) return { templateKey: null };
+    const templateKey = ctx.templateKey({
+      provider: PROVIDER_NAME,
+      layout: TEMPLATE_LAYOUT_VERSION,
+    });
     await this.ensureControlParents();
-    const templateSubdirectory = this.templateSubdirectory(input.templateKey);
+    const templateSubdirectory = this.templateSubdirectory(templateKey);
     const templateReadyPath = joinDiskPath(templateSubdirectory, TEMPLATE_READY_FILE);
-    const tempSubdirectory = this.tempSubdirectory("template", input.templateKey);
+    const tempSubdirectory = this.tempSubdirectory("template", templateKey);
     const templateParentSubdirectory = this.templateParentSubdirectory();
     const prepareCommands = [
       "set -e",
@@ -90,14 +150,12 @@ class ArchilBackend implements SandboxBackend {
       [templateParentSubdirectory],
     );
     expectSuccess(prepareResult, "prepare sandbox template directory");
-    if (prepareResult.stdout === "reused") return { reused: true };
-
-    if (input.bootstrap !== undefined) {
-      const session = this.createSession(input.templateKey, tempSubdirectory);
-      await input.bootstrap({ use: async () => session });
+    if (prepareResult.stdout === "reused") {
+      ctx.log("reusing template from the Archil disk");
+      return { templateKey };
     }
 
-    await this.writeSeedFiles(input.seedFiles, tempSubdirectory);
+    await ctx.populate(this.connect(tempSubdirectory));
 
     const publishResult = await this.execControl(
       publishDirectoryCommands(tempSubdirectory, templateSubdirectory, TEMPLATE_READY_FILE).join("\n"),
@@ -105,45 +163,25 @@ class ArchilBackend implements SandboxBackend {
     );
     expectSuccess(publishResult, "publish sandbox template");
 
-    return { reused: false };
+    return { templateKey };
   }
 
-  async create(
-    input: SandboxBackendCreateInput,
-  ): Promise<SandboxBackendHandle> {
-    const sessionSubdirectory = this.sessionSubdirectory(input.sessionKey);
-    await this.ensureSession(input, sessionSubdirectory);
-    const session = this.createSession(input.sessionKey, sessionSubdirectory);
-    return {
-      session,
-      useSessionFn: async () => session,
-      captureState: async () => ({
-        backendName: BACKEND_NAME,
-        metadata: {
-          rootPrefix: this.rootPrefix,
-          sessionSubdirectory,
-        },
-        sessionKey: input.sessionKey,
-      }),
-      shutdown: async () => {},
-    };
-  }
-
-  private async ensureSession(
-    input: SandboxBackendCreateInput,
+  async ensureSession(
+    sessionId: string,
     sessionSubdirectory: string,
+    templateKey: string | null,
   ): Promise<void> {
     await this.ensureControlParents();
     const sessionReadyPath = joinDiskPath(sessionSubdirectory, SESSION_READY_FILE);
-    const tempSubdirectory = this.tempSubdirectory("session", input.sessionKey);
+    const tempSubdirectory = this.tempSubdirectory("session", sessionId);
     const sessionParentSubdirectory = this.sessionParentSubdirectory();
     const commands = [
       "set -e",
       `if [ -e ${shellQuote(controlPath(sessionReadyPath))} ]; then exit 0; fi`,
     ];
 
-    if (input.templateKey !== null) {
-      const templateSubdirectory = this.templateSubdirectory(input.templateKey);
+    if (templateKey !== null) {
+      const templateSubdirectory = this.templateSubdirectory(templateKey);
       const templateReadyPath = joinDiskPath(templateSubdirectory, TEMPLATE_READY_FILE);
       commands.push(
         `if [ ! -e ${shellQuote(controlPath(templateReadyPath))} ]; then exit ${MISSING_TEMPLATE_EXIT_CODE}; fi`,
@@ -155,8 +193,8 @@ class ArchilBackend implements SandboxBackend {
       `mkdir -p ${shellQuote(controlPath(tempSubdirectory))}`,
     );
 
-    if (input.templateKey !== null) {
-      const templateSubdirectory = this.templateSubdirectory(input.templateKey);
+    if (templateKey !== null) {
+      const templateSubdirectory = this.templateSubdirectory(templateKey);
       commands.push(
         `cp -a ${shellQuote(`${controlPath(templateSubdirectory)}/.`)} ${shellQuote(controlPath(tempSubdirectory))}`,
       );
@@ -170,22 +208,57 @@ class ArchilBackend implements SandboxBackend {
       commands.join("\n"),
       [sessionParentSubdirectory],
     );
-    if (createResult.exitCode === MISSING_TEMPLATE_EXIT_CODE && input.templateKey !== null) {
+    if (createResult.exitCode === MISSING_TEMPLATE_EXIT_CODE && templateKey !== null) {
       throw new SandboxTemplateNotProvisionedError({
-        backendName: BACKEND_NAME,
-        templateKey: input.templateKey,
+        providerName: PROVIDER_NAME,
+        reason: "The template directory is missing from the Archil disk.",
+        templateKey,
       });
     }
     expectSuccess(createResult, "create sandbox session");
   }
 
-  private createSession(id: string, subdirectory: string): SandboxSession {
-    return new ArchilSession({
-      getObject: (path) => this.readSessionObject(subdirectory, path),
-      exec: (command, options) => this.execWorkspace(subdirectory, command, options),
-      id,
-      putObject: (path, content) => this.writeSessionObject(subdirectory, path, content),
-    });
+  async assertSessionExists(sessionSubdirectory: string): Promise<void> {
+    const ready = await this.readObject(joinDiskPath(sessionSubdirectory, SESSION_READY_FILE));
+    if (ready === null) {
+      throw new SandboxSessionGoneError(
+        `Archil sandbox session directory "${sessionSubdirectory}" is gone.`,
+      );
+    }
+  }
+
+  async deleteSession(sessionId: string, sessionSubdirectory: string): Promise<void> {
+    await this.ensureControlParents();
+    const result = await this.execControl(
+      [
+        "set -e",
+        `rm -rf ${shellQuote(controlPath(sessionSubdirectory))} ${shellQuote(controlPath(this.tempSubdirectory("session", sessionId)))}`,
+      ].join("\n"),
+      [this.sessionParentSubdirectory()],
+    );
+    expectSuccess(result, "delete sandbox session");
+  }
+
+  connect(subdirectory: string): SandboxConnection {
+    const exec = (command: string, options?: ExecWorkspaceOptions) =>
+      this.execWorkspace(subdirectory, command, options);
+    return {
+      workspaceRoot: WORKSPACE_ROOT,
+      spawn: async (options) => {
+        if (options.stdin === true) {
+          throw new Error("spawn() with stdin is not supported by the Archil sandbox.");
+        }
+        throwIfAborted(options.signal);
+        return processFromExecResult(exec(buildRunCommand(options)));
+      },
+      readFile: async ({ path, signal }) => {
+        throwIfAborted(signal);
+        return this.readObject(sessionObjectKey(subdirectory, path));
+      },
+      writeFiles: (options) => this.writeObjects(subdirectory, options),
+      removePath: (options) => removePath(exec, options),
+      stop: async () => {},
+    };
   }
 
   private async execControl(
@@ -230,34 +303,24 @@ class ArchilBackend implements SandboxBackend {
     return this.diskReady;
   }
 
-  private async readSessionObject(
-    subdirectory: string,
-    path: string,
-  ): Promise<Uint8Array | null> {
+  private async readObject(key: string): Promise<Uint8Array | null> {
     try {
-      return await (await this.dataDisk()).getObject(sessionObjectKey(subdirectory, path));
+      return await (await this.dataDisk()).getObject(key);
     } catch (error) {
       if (isMissingObjectError(error)) return null;
       throw error;
     }
   }
 
-  private async writeSessionObject(
+  private async writeObjects(
     subdirectory: string,
-    path: string,
-    content: Uint8Array,
+    options: SandboxWriteFilesOptions,
   ): Promise<void> {
-    await (await this.dataDisk()).putObject(sessionObjectKey(subdirectory, path), content);
-  }
-
-  private async writeSeedFiles(
-    seedFiles: ReadonlyArray<SandboxSeedFile>,
-    subdirectory: string,
-  ): Promise<void> {
-    if (seedFiles.length === 0) return;
+    throwIfAborted(options.signal);
+    if (options.files.length === 0) return;
     const disk = await this.dataDisk();
-    await Promise.all(seedFiles.map((seed) =>
-      disk.putObject(seedObjectKey(subdirectory, seed.path), Buffer.from(seed.content)),
+    await Promise.all(options.files.map((file) =>
+      disk.putObject(sessionObjectKey(subdirectory, file.path), file.content),
     ));
   }
 
@@ -298,8 +361,8 @@ class ArchilBackend implements SandboxBackend {
     return joinDiskPath(this.rootPrefix, "templates");
   }
 
-  private sessionSubdirectory(sessionKey: string): string {
-    return joinDiskPath(this.rootPrefix, "sessions", stablePathSegment(sessionKey));
+  sessionSubdirectory(sessionId: string): string {
+    return joinDiskPath(this.rootPrefix, "sessions", stablePathSegment(sessionId));
   }
 
   private sessionParentSubdirectory(): string {
@@ -334,144 +397,41 @@ class ArchilBackend implements SandboxBackend {
   }
 }
 
-class ArchilSession implements SandboxSession {
-  private readonly exec: (
-    command: string,
-    options?: ExecWorkspaceOptions,
-  ) => Promise<ExecResult>;
-  private readonly getObject: (path: string) => Promise<Uint8Array | null>;
-  private readonly putObject: (path: string, content: Uint8Array) => Promise<void>;
-
-  readonly id: string;
-
-  constructor(input: {
-    readonly exec: (
-      command: string,
-      options?: ExecWorkspaceOptions,
-    ) => Promise<ExecResult>;
-    readonly getObject: (path: string) => Promise<Uint8Array | null>;
-    readonly id: string;
-    readonly putObject: (path: string, content: Uint8Array) => Promise<void>;
-  }) {
-    this.exec = input.exec;
-    this.getObject = input.getObject;
-    this.id = input.id;
-    this.putObject = input.putObject;
+async function removePath(
+  exec: (command: string, options?: ExecWorkspaceOptions) => Promise<ExecResult>,
+  options: SandboxRemovePathOptions,
+): Promise<void> {
+  throwIfAborted(options.signal);
+  const path = workspacePath(options.path);
+  // The workspace root is a link to the session's directory on the disk, and
+  // removing the link would leave the files in place.
+  if (path === WORKSPACE_ROOT) {
+    throw new Error(`The Archil sandbox can only remove paths inside ${WORKSPACE_ROOT}, not ${WORKSPACE_ROOT} itself.`);
   }
-
-  resolvePath(path: string): string {
-    return resolvePath(path);
-  }
-
-  setNetworkPolicy(policy: SandboxNetworkPolicy): Promise<void> {
-    return unsupportedNetworkPolicy(policy);
-  }
-
-  async run(
-    options: Parameters<SandboxSession["run"]>[0],
-  ): Promise<Awaited<ReturnType<SandboxSession["run"]>>> {
-    throwIfAborted(options.abortSignal);
-    return this.exec(buildRunCommand(options));
-  }
-
-  spawn(options: Parameters<SandboxSession["spawn"]>[0] & { stdin: true }): Promise<never>;
-  spawn(options: Parameters<SandboxSession["spawn"]>[0]): Promise<SandboxProcess>;
-  async spawn(
-    options: Parameters<SandboxSession["spawn"]>[0],
-  ): Promise<SandboxProcess> {
-    if (options.stdin === true) {
-      throw new Error("spawn() with stdin is not supported by archil().");
-    }
-    throwIfAborted(options.abortSignal);
-    const result = this.exec(buildRunCommand(options));
-    return {
-      stdout: streamFromExecResult(result, "stdout"),
-      stderr: streamFromExecResult(result, "stderr"),
-      wait: async () => ({ exitCode: (await result).exitCode }),
-      kill: async () => {},
-    };
-  }
-
-  async readFile(
-    options: Parameters<SandboxSession["readFile"]>[0],
-  ): Promise<ReadableStream<Uint8Array> | null> {
-    const content = await this.readBinaryFile(options);
-    return content === null ? null : bufferToStream(content);
-  }
-
-  async readBinaryFile(
-    options: Parameters<SandboxSession["readBinaryFile"]>[0],
-  ): Promise<Uint8Array | null> {
-    throwIfAborted(options.abortSignal);
-    return this.getObject(options.path);
-  }
-
-  async readTextFile(
-    options: Parameters<SandboxSession["readTextFile"]>[0],
-  ): Promise<string | null> {
-    const content = await this.readBinaryFile(options);
-    if (content === null) return null;
-    const text = Buffer.from(content).toString((options.encoding ?? "utf-8") as BufferEncoding);
-    return applyLineRange(text, options.startLine, options.endLine);
-  }
-
-  async writeFile(
-    options: Parameters<SandboxSession["writeFile"]>[0],
-  ): Promise<void> {
-    const content = await streamToBuffer(options.content);
-    await this.writeBinaryFile({
-      abortSignal: options.abortSignal,
-      path: options.path,
-      content,
-    });
-  }
-
-  async writeBinaryFile(
-    options: Parameters<SandboxSession["writeBinaryFile"]>[0],
-  ): Promise<void> {
-    throwIfAborted(options.abortSignal);
-    await this.putObject(options.path, options.content);
-  }
-
-  async writeTextFile(
-    options: Parameters<SandboxSession["writeTextFile"]>[0],
-  ): Promise<void> {
-    await this.writeBinaryFile({
-      abortSignal: options.abortSignal,
-      path: options.path,
-      content: Buffer.from(options.content, (options.encoding ?? "utf-8") as BufferEncoding),
-    });
-  }
-
-  async removePath(
-    options: Parameters<SandboxSession["removePath"]>[0],
-  ): Promise<void> {
-    throwIfAborted(options.abortSignal);
-    const path = resolvePath(options.path);
-    const flags = `${options.recursive === true ? "r" : ""}${options.force === true ? "f" : ""}`;
-    const result = await this.exec(
-      [
-        ensureWorkspaceCommand(),
-        `rm ${flags.length > 0 ? `-${flags} ` : ""}-- ${shellQuote(path)}`,
-      ].join(" && "),
-      { checkoutPaths: checkoutPaths(workspaceRelativePath(posix.dirname(path))) },
-    );
-    expectSuccess(result, `remove ${path}`);
-  }
+  const flags = `${options.recursive === true ? "r" : ""}${options.force === true ? "f" : ""}`;
+  const result = await exec(
+    [
+      ensureWorkspaceCommand(),
+      `rm ${flags.length > 0 ? `-${flags} ` : ""}-- ${shellQuote(path)}`,
+    ].join(" && "),
+    { checkoutPaths: checkoutPaths(workspaceRelativePath(posix.dirname(path))) },
+  );
+  expectSuccess(result, `remove ${path}`);
 }
 
-function buildRunCommand(options: Parameters<SandboxSession["run"]>[0]): string {
-  const cwd = resolvePath(options.workingDirectory ?? WORKSPACE_ROOT);
-  const env = Object.entries(options.env ?? {})
+function buildRunCommand(options: {
+  readonly command: string;
+  readonly env: Readonly<Record<string, string>>;
+  readonly workingDirectory: string;
+}): string {
+  const env = Object.entries({ ...SANDBOX_AGENT_ENV, HOME: HOME_DIRECTORY, ...options.env })
     .map(([key, value]) => shellQuote(`${key}=${value}`))
     .join(" ");
-  const command = env.length > 0
-    ? `env ${env} bash -lc ${shellQuote(options.command)}`
-    : `bash -lc ${shellQuote(options.command)}`;
   return [
     ensureWorkspaceCommand(),
-    `cd ${shellQuote(cwd)}`,
-    command,
+    `mkdir -p ${shellQuote(HOME_DIRECTORY)}`,
+    `cd ${shellQuote(options.workingDirectory)}`,
+    `env ${env} bash -lc ${shellQuote(options.command)}`,
   ].join(" && ");
 }
 
@@ -482,16 +442,24 @@ function ensureWorkspaceCommand(): string {
   ].join(" && ");
 }
 
-function resolvePath(path: string): string {
-  if (path === WORKSPACE_ROOT || path.startsWith(`${WORKSPACE_ROOT}/`)) return path;
-  const relativePath = path.replace(/^\/+/, "");
-  return relativePath.length === 0 ? WORKSPACE_ROOT : `${WORKSPACE_ROOT}/${relativePath}`;
+/** eve passes absolute paths; only those under the workspace live on the disk. */
+function workspacePath(path: string): string {
+  const normalized = posix.normalize(path);
+  if (normalized === WORKSPACE_ROOT || normalized.startsWith(`${WORKSPACE_ROOT}/`)) {
+    return normalized.replace(/\/+$/, "");
+  }
+  throw new Error(
+    `The Archil sandbox only stores files under ${WORKSPACE_ROOT}, but received "${path}".`,
+  );
 }
 
-async function unsupportedNetworkPolicy(_policy: SandboxNetworkPolicy): Promise<void> {
-  throw new Error(
-    "setNetworkPolicy() is not supported by archil(); Archil does not expose per-session network policy controls.",
-  );
+function processFromExecResult(result: Promise<ExecResult>): SandboxProcess {
+  return {
+    stdout: streamFromExecResult(result, "stdout"),
+    stderr: streamFromExecResult(result, "stderr"),
+    wait: async () => ({ exitCode: (await result).exitCode }),
+    kill: async () => {},
+  };
 }
 
 function streamFromExecResult(
@@ -511,40 +479,6 @@ function streamFromExecResult(
       }
     },
   });
-}
-
-function bufferToStream(content: Uint8Array): ReadableStream<Uint8Array> {
-  return new ReadableStream({
-    start(controller) {
-      controller.enqueue(content);
-      controller.close();
-    },
-  });
-}
-
-async function streamToBuffer(stream: ReadableStream<Uint8Array>): Promise<Buffer> {
-  const reader = stream.getReader();
-  const chunks: Uint8Array[] = [];
-  let byteLength = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    chunks.push(value);
-    byteLength += value.byteLength;
-  }
-  return Buffer.concat(chunks, byteLength);
-}
-
-function applyLineRange(
-  text: string,
-  startLine: number | undefined,
-  endLine: number | undefined,
-): string {
-  if (startLine === undefined && endLine === undefined) return text;
-  const lines = text.split(/(?<=\n)/);
-  const start = Math.max((startLine ?? 1) - 1, 0);
-  const end = endLine === undefined ? lines.length : endLine;
-  return lines.slice(start, end).join("");
 }
 
 function throwIfAborted(signal: AbortSignal | undefined): void {
@@ -573,16 +507,12 @@ function publishDirectoryCommands(
   ];
 }
 
-function seedObjectKey(subdirectory: string, path: string): string {
-  return joinDiskPath(subdirectory, workspaceRelativePath(path));
-}
-
 function sessionObjectKey(subdirectory: string, path: string): string {
   return joinDiskPath(subdirectory, workspaceRelativePath(path));
 }
 
 function workspaceRelativePath(path: string): string {
-  return normalizeDiskPath(resolvePath(path).slice(WORKSPACE_ROOT.length));
+  return normalizeDiskPath(workspacePath(path).slice(WORKSPACE_ROOT.length));
 }
 
 function isMissingObjectError(error: unknown): boolean {
