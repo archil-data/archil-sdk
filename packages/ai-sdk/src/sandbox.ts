@@ -105,13 +105,28 @@ fi
 rm -f -- "$p"
 `;
 
-// The file a write replaces: a symlink's final target, or the path itself
-// when it does not resolve (a new file, possibly in a new directory). The
-// temporary file goes beside it, so the rename that finishes the write stays
-// on one filesystem and is atomic. Sets $real and $tmp.
+// The file a write replaces: the path with its symlinks followed one link at a
+// time, so the result is never a symlink the rename could replace. A dangling
+// link resolves to the file it names, which the write creates. Plain
+// `readlink` is used because `readlink -f` fails on dangling links in some
+// implementations. The temporary file goes beside the result, so the rename
+// that finishes the write stays on one filesystem and is atomic. Sets $real
+// and $tmp.
 const WRITE_TARGET = `
-real=$(readlink -f -- "$${PATH_ENV}" 2>/dev/null) || real=$${PATH_ENV}
-[ -n "$real" ] || real=$${PATH_ENV}
+real=$${PATH_ENV}
+hops=0
+while [ -L "$real" ]; do
+  hops=$((hops + 1))
+  if [ "$hops" -gt 40 ]; then
+    echo "Too many levels of symbolic links" >&2
+    exit 1
+  fi
+  link=$(readlink -- "$real")
+  case $link in
+    /*) real=$link ;;
+    *) real="$(dirname -- "$real")/$link" ;;
+  esac
+done
 tmp="$(dirname -- "$real")/$${TEMP_ENV}"
 `;
 

@@ -210,3 +210,22 @@ test("a write through a symlink into another directory replaces the real file an
   assert.deepEqual(readdirSync(join(root, "real")), ["config.json"]);
   assert.deepEqual(readdirSync(root).sort(), ["config.json", "real"]);
 });
+
+test("a write through a dangling symlink creates its target and keeps the link", async () => {
+  symlinkSync("later/out.txt", join(root, "out.txt"));
+
+  await session.writeTextFile({ path: "out.txt", content: "made" });
+
+  assert.equal(lstatSync(join(root, "out.txt")).isSymbolicLink(), true);
+  assert.equal(readFileSync(join(root, "later/out.txt"), "utf8"), "made");
+});
+
+test("a write through a symlink loop is rejected and leaves the links", async () => {
+  symlinkSync("b", join(root, "a"));
+  symlinkSync("a", join(root, "b"));
+
+  await assert.rejects(session.writeTextFile({ path: "a", content: "x" }), /symbolic links/);
+
+  assert.equal(lstatSync(join(root, "a")).isSymbolicLink(), true);
+  assert.equal(lstatSync(join(root, "b")).isSymbolicLink(), true);
+});
