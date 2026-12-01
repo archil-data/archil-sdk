@@ -1,5 +1,5 @@
 ---
-"archil": minor
+"disk": minor
 "@archildata/python": minor
 ---
 

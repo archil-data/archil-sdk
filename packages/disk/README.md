@@ -890,7 +890,7 @@ ws.addDisk("scratch", diskTmp); // mount another disk live; ws.removeDisk("scrat
 
 ## Git hosting
 
-`archil.git` is git hosting where every repo is a disk in your own account: repos, scoped tokens for `git`, push webhooks (`disk/webhooks`) and a read API. It shares the client's API key, region and sandboxes. It is a preview.
+`archil.git` is git hosting where every repo is a disk in your own account: repos, scoped tokens for `git`, commits without git, instant forks, push webhooks (`disk/webhooks`) and a read API. It shares the client's API key, region and sandboxes. It is a preview.
 
 ```ts
 import { Archil } from "disk";
