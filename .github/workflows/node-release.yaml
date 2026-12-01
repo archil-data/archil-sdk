@@ -75,5 +75,22 @@ jobs:
       - name: Install Dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Publish prereleases
-        run: bash .github/scripts/publish-snapshot.sh
+      # Each package with unreleased changesets gets the next release's version
+      # plus a timestamp, like 1.16.0-next.20261201194134. Nothing is committed.
+      - id: snapshot
+        name: Version
+        run: |
+          pnpm changeset version --snapshot next
+          if [ -z "$(git status --porcelain -- '*package.json')" ]; then
+            echo "No unreleased changesets; nothing to publish."
+            exit 0
+          fi
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+
+      - name: Build
+        if: steps.snapshot.outputs.changed == 'true'
+        run: pnpm build
+
+      - name: Publish
+        if: steps.snapshot.outputs.changed == 'true'
+        run: pnpm changeset publish --tag next --no-git-tag
