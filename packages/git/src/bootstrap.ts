@@ -26,14 +26,14 @@ export const STATE_DISK_NAME = "archil-git-state";
 /** Where archil-git publishes its image (public, linux/amd64 and arm64). The tag is the version. */
 export const DEFAULT_IMAGE = "ghcr.io/archil-data/archil-git/dispatcher";
 /** The archil-git release `enable()` installs unless told otherwise. */
-export const DEFAULT_VERSION = "v0.1.1";
+export const DEFAULT_VERSION = "v0.1.2";
 const INSTALL_COMMAND = "/usr/local/bin/archil-git install front";
 const MAX_SHARDS = 64;
 const DISK_ID = /^dsk-[0-9a-f]{16}$/;
 const SKIP_CHECK_MS = 20_000;
 
 export interface BootstrapOptions extends CredentialOptions {
-  /** The archil-git version to run: an image tag such as `v0.1.1`. Defaults to {@link DEFAULT_VERSION}. */
+  /** The archil-git version to run: an image tag such as `v0.1.2`. Defaults to {@link DEFAULT_VERSION}. */
   version?: string;
   /** The image repository, without a tag. Defaults to {@link DEFAULT_IMAGE}. */
   image?: string;

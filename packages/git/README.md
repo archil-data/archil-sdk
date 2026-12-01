@@ -19,7 +19,7 @@ import { Archil } from "archil";
 
 const archil = new Archil({ region: "aws-us-west-2" }); // API key from ARCHIL_API_KEY
 const install = await archil.git.enable({ onProgress: console.error });
-// { accountId, endpoint: "https://8080-....archil.app", frontSandboxId, stateDiskId, version: "v0.1.1", changed: true }
+// { accountId, endpoint: "https://8080-....archil.app", frontSandboxId, stateDiskId, version: "v0.1.2", changed: true }
 ```
 
 `archil.git` shares the client's API key, region and control plane. Commands that run in sandboxes go through the client's own process API.
@@ -27,7 +27,7 @@ const install = await archil.git.enable({ onProgress: console.error });
 `enable()` follows archil-git's [bootstrap contract](https://github.com/archil-data/archil-git/blob/main/docs/bootstrap.md). It finds or creates a disk named `archil-git-state` and a sandbox labelled `app=archil-git, role=front`, created from the public image `ghcr.io/archil-data/archil-git/dispatcher:<version>`. Then it runs `archil-git install front` in that sandbox and waits until `/healthz` reports the version. The first run takes a minute or two.
 
 - **Idempotent.** If the front already runs the requested version, `enable()` changes and restarts nothing (`changed: false`), so it is safe to call at startup.
-- **Upgrades.** `enable({ version: "v0.2.0" })` swaps the binary in place. The sandbox and the endpoint stay the same, and the dispatchers follow. The default is `v0.1.1`. `image` overrides the repository (no tag).
+- **Upgrades.** `enable({ version: "v0.2.0" })` swaps the binary in place. The sandbox and the endpoint stay the same, and the dispatchers follow. The default is `v0.1.2`. `image` overrides the repository (no tag).
 - **Options.** `shards` (1 to 64) and `idlePauseSeconds` apply only when the front first starts. Use `archil.git.setShardCount()` later. `onProgress` gets one line per step, never a secret.
 
 Only one place needs to call `enable()`. After that, `archil.git` on any client for the account finds the front by itself. You can also pass the returned endpoint as `new Archil({ git: { endpoint } })`.
@@ -146,7 +146,7 @@ const archil = new Archil({ apiKey: env.ARCHIL_API_KEY, region: "aws-us-west-2",
 | | |
 |---|---|
 | `new Archil({ apiKey?, region?, baseUrl?, git?: { endpoint? } })` | `archil.git` uses the client's key, region and `baseUrl`. `git.endpoint` falls back to `ARCHIL_GIT_URL`. Without it, `archil.git` finds and verifies the account's front, then caches it. |
-| `archil.git.enable(options?)` | Installs or upgrades archil-git and returns `{ accountId, endpoint, frontSandboxId, stateDiskId, version, changed }`. Options: `version` (default `v0.1.1`), `image`, `shards`, `idlePauseSeconds`, `trustFront`, `healthTimeoutMs`, `onProgress`. |
+| `archil.git.enable(options?)` | Installs or upgrades archil-git and returns `{ accountId, endpoint, frontSandboxId, stateDiskId, version, changed }`. Options: `version` (default `v0.1.2`), `image`, `shards`, `idlePauseSeconds`, `trustFront`, `healthTimeoutMs`, `onProgress`. |
 | `archil.git.endpoint({ refresh? })` | The endpoint in use. Use `refresh` after the front sandbox was replaced: it finds and verifies the front again, and `repo.remoteUrl` on `Repo`s you already hold follows. |
 | `archil.git.repos.create / get / delete` | `create({ name, defaultBranch? })`. `delete` removes the disk, LFS objects included. |
 | `archil.git.repos.list({ limit? })` | Async iterator over every repo: `for await (const repo of archil.git.repos.list())`. |
