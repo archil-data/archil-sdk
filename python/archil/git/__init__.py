@@ -33,14 +33,13 @@ from ._models import (
     Ref,
     Refs,
     RefUpdate,
-    RepoMountSpec,
     RepoPage,
     Scope,
     Signature,
     Tree,
     TreeEntry,
 )
-from ._remotes import TOKEN_ENV, authenticated_remote_url, credential_helper, git_env, repo_mount
+from ._remotes import TOKEN_ENV, authenticated_remote_url, credential_helper, git_env
 from ._wrapped import ArchilGit, Repo, Repos, Tokens, Webhook
 from .webhooks import verify_signature, verify_webhook
 
@@ -57,7 +56,6 @@ __all__ = [
     "git_env",
     "authenticated_remote_url",
     "credential_helper",
-    "repo_mount",
     "TOKEN_ENV",
     "ChangedFile",
     "Commit",
@@ -74,7 +72,6 @@ __all__ = [
     "Ref",
     "Refs",
     "RefUpdate",
-    "RepoMountSpec",
     "RepoPage",
     "Scope",
     "Signature",

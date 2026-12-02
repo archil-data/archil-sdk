@@ -176,13 +176,6 @@ class CommitResult:
     """None for a root commit."""
 
 
-@dataclass(frozen=True)
-class RepoMountSpec:
-    """The shape of ``archil.SandboxMountSpec`` for a repo's disk."""
-
-    disk: str
-    read_only: bool = True
-    path: Optional[str] = None
 
 
 @dataclass

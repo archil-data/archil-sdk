@@ -2,10 +2,8 @@ from __future__ import annotations
 
 import base64
 import re
-from typing import Optional, Protocol
 from urllib.parse import urlsplit, urlunsplit
 
-from ._models import RepoMountSpec
 
 _TOKEN_USERNAME = "t"
 TOKEN_ENV = "ARCHIL_GIT_TOKEN"
@@ -61,16 +59,3 @@ def credential_helper(remote_url: str, *, token_env: str = TOKEN_ENV) -> dict[st
             f'!f() {{ test "$1" = get && echo username={_TOKEN_USERNAME} && echo "password=${token_env}"; }}; f'
         )
     }
-
-
-class _HasDiskId(Protocol):
-    @property
-    def disk_id(self) -> str: ...
-
-
-def repo_mount(repo: _HasDiskId, *, path: Optional[str] = None) -> RepoMountSpec:
-    """A read-only sandbox mount of a repo's disk. Experimental: a read-only mount
-    beside the service's own read-write one isn't covered by tests yet."""
-    if not repo.disk_id:
-        raise ValueError("repo_mount: the repo has no disk_id")
-    return RepoMountSpec(disk=repo.disk_id, read_only=True, path=path)

@@ -1,6 +1,6 @@
 import { type CredentialOptions, envVar, resolveCredentials } from "@archildata/core";
 import { ArchilGitError } from "./errors.js";
-import { type Gateway, type RequestOptions, send } from "./http.js";
+import { type Gateway, type RequestOptions, type Transport, send, sleep } from "./http.js";
 import { authenticatedRemoteUrl, gitEnv } from "./remotes.js";
 import { Repo, Repos } from "./repos.js";
 import type { MintedToken, Scope } from "./types.js";
@@ -11,6 +11,8 @@ export interface ArchilGitOptions extends CredentialOptions {
   endpoint?: string;
   /** Defaults to the global fetch, looked up on each call. */
   fetch?: typeof fetch;
+  /** @internal How retries wait; tests replace it. */
+  sleep?: (ms: number) => Promise<void>;
 }
 
 export const NOT_CONFIGURED_MESSAGE =
@@ -45,12 +47,15 @@ export class ArchilGit implements Gateway {
   readonly tokens: Tokens;
   readonly webhook: Webhook;
   readonly #apiKey: string;
-  readonly #fetch: typeof fetch;
+  readonly #transport: Transport;
   readonly #endpoint: string | undefined;
 
   constructor(options: ArchilGitOptions = {}) {
     this.#apiKey = resolveCredentials(options).apiKey;
-    this.#fetch = options.fetch ?? ((input, init) => globalThis.fetch(input, init));
+    this.#transport = {
+      fetch: options.fetch ?? ((input, init) => globalThis.fetch(input, init)),
+      sleep: options.sleep ?? sleep,
+    };
     const endpoint = options.endpoint ?? envVar("ARCHIL_GIT_URL");
     this.#endpoint = endpoint ? endpoint.replace(/\/+$/, "") : undefined;
     this.repos = new Repos(this);
@@ -69,7 +74,7 @@ export class ArchilGit implements Gateway {
   /** @internal */
   async request(method: string, path: string, options?: RequestOptions): Promise<Response> {
     if (!this.#endpoint) throw new ArchilGitError(NOT_CONFIGURED_MESSAGE, 0, "not_configured");
-    return send(this.#fetch, this.#endpoint, this.#apiKey, method, path, options);
+    return send(this.#transport, this.#endpoint, this.#apiKey, method, path, options);
   }
 
   /** @internal */
@@ -97,8 +102,10 @@ export class Tokens {
    */
   async mint(options: MintOptions): Promise<MintedToken> {
     const repos = options.repos.map((r) => (typeof r === "string" ? r : r.id));
+    // Minting again is harmless: an unused token just expires.
     const res = await this.gateway.json<{ token: string; expires_at: string }>("POST", "/v1/tokens", {
       body: { repos, scope: options.scope, ttl_seconds: options.ttlSeconds },
+      retry: "idempotent",
     });
     return { token: res.token, expiresAt: new Date(res.expires_at) };
   }

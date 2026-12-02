@@ -6,13 +6,14 @@ import os
 import threading
 import weakref
 from datetime import datetime
-from typing import Any, AsyncIterator, Mapping, Optional, Sequence, Union
+from email.utils import parsedate_to_datetime
+from typing import Any, AsyncIterator, Literal, Mapping, Optional, Sequence, Union
 from urllib.parse import quote
 
 import httpx
 
 from .._synchronizer import translate_out
-from ._errors import ArchilGitError, error_from_response
+from ._errors import ArchilGitError, parse_error_response
 from ._models import (
     ChangedFile,
     Commit,
@@ -67,6 +68,37 @@ def _wire_file(change: FileChange) -> dict[str, str]:
     return wire
 
 
+# When a failed request is sent again. "idempotent" (the default for GET) retries
+# a dropped connection and a 502, 503 or 504, as the git service answers while it
+# wakes from a pause. "if_not_applied" retries only a 503 whose body says
+# "unavailable", the server's word that nothing was applied. "never" is the
+# default for every other method. Same policy as the TypeScript SDK.
+RetryPolicy = Literal["idempotent", "if_not_applied", "never"]
+MAX_ATTEMPTS = 3
+_BACKOFF_SECONDS = (0.25, 1.0)
+_MAX_RETRY_AFTER_SECONDS = 10.0
+_WAKING = frozenset({502, 503, 504})
+
+
+def _retry_after(resp: httpx.Response) -> Optional[float]:
+    """``Retry-After`` in seconds or as an HTTP date, capped; None when absent or unparsable."""
+    value = resp.headers.get("retry-after")
+    if not value:
+        return None
+    try:
+        seconds = float(value)
+    except ValueError:
+        try:
+            seconds = parsedate_to_datetime(value).timestamp() - datetime.now().timestamp()
+        except (TypeError, ValueError):
+            return None
+    return min(max(seconds, 0.0), _MAX_RETRY_AFTER_SECONDS)
+
+
+def _default_policy(method: str) -> RetryPolicy:
+    return "idempotent" if method in ("GET", "HEAD") else "never"
+
+
 def _clean(params: Optional[Params]) -> list[tuple[str, Any]]:
     pairs = params.items() if isinstance(params, dict) else (params or [])
     return [(k, v) for k, v in pairs if v is not None and v != ""]
@@ -80,6 +112,7 @@ class _Http:
         self._api_key = api_key
         self._timeout = timeout
         self._transport = transport
+        self._sleep = asyncio.sleep
         # Loops run on different threads, so every access to the map holds the lock.
         self._lock = threading.Lock()
         self._clients: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient] = (
@@ -119,27 +152,80 @@ class _Http:
             args["json"] = json
         return args
 
+    async def _retry_wait(
+        self, policy: RetryPolicy, attempt: int, resp: Optional[httpx.Response], method: str, path: str
+    ) -> Optional[ArchilGitError]:
+        """For a failed attempt (``resp`` None: no response), returns the error to raise,
+        or None after waiting when the request should be sent again."""
+        last = attempt >= MAX_ATTEMPTS
+        if resp is None:
+            if policy == "idempotent" and not last:
+                await self._sleep(_BACKOFF_SECONDS[attempt - 1])
+                return None
+            return ArchilGitError("no response", 0, "network_error")
+        error, server_code = parse_error_response(resp, method, path)
+        retryable = (policy == "idempotent" and resp.status_code in _WAKING) or (
+            policy == "if_not_applied" and resp.status_code == 503 and server_code == "unavailable"
+        )
+        if not retryable or last:
+            return error
+        wait = _retry_after(resp)
+        await self._sleep(wait if wait is not None else _BACKOFF_SECONDS[attempt - 1])
+        return None
+
     async def send(
-        self, base: str, method: str, path: str, *, params: Optional[Params] = None, json: Any = None
+        self,
+        base: str,
+        method: str,
+        path: str,
+        *,
+        params: Optional[Params] = None,
+        json: Any = None,
+        retry: Optional[RetryPolicy] = None,
     ) -> httpx.Response:
-        try:
-            resp = await self.client().request(**self._request_args(base, method, path, params, json))
-        except httpx.HTTPError as err:
-            raise ArchilGitError(f"{method} {path}: {err}", 0, "network_error") from err
-        if resp.status_code >= 300:
-            raise error_from_response(resp, method, path)
-        return resp
+        """Sends a request, up to ``MAX_ATTEMPTS`` times as ``retry`` allows, waiting
+        ``Retry-After`` when the server sends it and a short backoff otherwise."""
+        policy = retry or _default_policy(method)
+        attempt = 0
+        while True:
+            attempt += 1
+            try:
+                resp = await self.client().request(**self._request_args(base, method, path, params, json))
+            except httpx.HTTPError as err:
+                if await self._retry_wait(policy, attempt, None, method, path) is None:
+                    continue
+                raise ArchilGitError(f"{method} {path}: {err}", 0, "network_error") from err
+            if resp.status_code < 300:
+                return resp
+            error = await self._retry_wait(policy, attempt, resp, method, path)
+            if error is not None:
+                raise error
 
     async def stream(self, base: str, method: str, path: str, *, params: Optional[Params] = None) -> AsyncIterator[bytes]:
-        try:
-            async with self.client().stream(**self._request_args(base, method, path, params, None)) as resp:
-                if resp.status_code >= 300:
-                    await resp.aread()
-                    raise error_from_response(resp, method, path)
-                async for chunk in resp.aiter_bytes():
-                    yield chunk
-        except httpx.HTTPError as err:
-            raise ArchilGitError(f"{method} {path}: {err}", 0, "network_error") from err
+        """Streams a GET body. Opening it is retried like ``send``; once bytes flow,
+        a failure is raised as is."""
+        policy = _default_policy(method)
+        attempt = 0
+        started = False
+        while True:
+            attempt += 1
+            try:
+                async with self.client().stream(**self._request_args(base, method, path, params, None)) as resp:
+                    if resp.status_code >= 300:
+                        await resp.aread()
+                        error = await self._retry_wait(policy, attempt, resp, method, path)
+                        if error is not None:
+                            raise error
+                        continue
+                    started = True
+                    async for chunk in resp.aiter_bytes():
+                        yield chunk
+                    return
+            except httpx.HTTPError as err:
+                # Once the body has started, a resend would yield the file again into the same iterator.
+                if not started and await self._retry_wait(policy, attempt, None, method, path) is None:
+                    continue
+                raise ArchilGitError(f"{method} {path}: {err}", 0, "network_error") from err
 
 
 
@@ -203,11 +289,27 @@ class _ArchilGit:
         data = await self._json("PUT", "/v1/shards", json={"count": count})
         return int(data["count"])
 
-    async def _send(self, method: str, path: str, *, params: Optional[Params] = None, json: Any = None) -> httpx.Response:
-        return await self._http.send(self._require_endpoint(), method, path, params=params, json=json)
+    async def _send(
+        self,
+        method: str,
+        path: str,
+        *,
+        params: Optional[Params] = None,
+        json: Any = None,
+        retry: Optional[RetryPolicy] = None,
+    ) -> httpx.Response:
+        return await self._http.send(self._require_endpoint(), method, path, params=params, json=json, retry=retry)
 
-    async def _json(self, method: str, path: str, *, params: Optional[Params] = None, json: Any = None) -> Any:
-        return (await self._send(method, path, params=params, json=json)).json()
+    async def _json(
+        self,
+        method: str,
+        path: str,
+        *,
+        params: Optional[Params] = None,
+        json: Any = None,
+        retry: Optional[RetryPolicy] = None,
+    ) -> Any:
+        return (await self._send(method, path, params=params, json=json, retry=retry)).json()
 
     async def _stream(self, path: str, params: Optional[Params]) -> AsyncIterator[bytes]:
         async for chunk in self._http.stream(self._require_endpoint(), "GET", path, params=params):
@@ -251,6 +353,11 @@ class _Repo:
     def fork_of(self) -> Optional[str]:
         """The ID of the repo this one was forked from; None if it isn't a fork."""
         return self._data.get("fork_of") or None
+
+    @property
+    def disk_branch(self) -> Optional[str]:
+        """For a fork, the Archil branch of ``disk_id`` that holds it; None otherwise."""
+        return self._data.get("disk_branch") or None
 
     def __repr__(self) -> str:
         return f"Repo(id={self.id!r}, name={self.name!r})"
@@ -379,7 +486,13 @@ class _Repos:
 
         Fails with ``head_mismatch`` (and ``current_head``), ``branch_not_found``,
         ``base_ref_not_found``, ``path_not_found`` (a delete of a path that isn't a
-        file) or ``path_conflict`` (a file where a directory is, or the reverse)."""
+        file) or ``path_conflict`` (a file where a directory is, or the reverse).
+
+        The SDK resends a commit only when the server answers that nothing was
+        applied (503 ``unavailable``). After any other failure, such as a dropped
+        connection, it may or may not have landed. Resend it yourself only with
+        ``expected_head`` set: if the first attempt landed, the resend fails with
+        ``head_mismatch`` instead of committing twice."""
         body: dict[str, Any] = {"branch": branch}
         if base_ref is not None:
             body["base_ref"] = base_ref
@@ -390,14 +503,19 @@ class _Repos:
         if committer is not None:
             body["committer"] = _identity(committer)
         body["files"] = [_wire_file(f) for f in files]
-        data = await self._client._json("POST", f"{self._base(id)}/commits", json=body)
+        # Retried only when the server says nothing was applied: a resent commit could land twice.
+        data = await self._client._json("POST", f"{self._base(id)}/commits", json=body, retry="if_not_applied")
         return CommitResult(commit=data["commit"], branch=data["branch"], parent=data.get("parent"))
 
     async def fork(self, id: str, *, name: str, ref: Optional[str] = None) -> _Repo:
         """Forks a repo: a new repo whose disk is a copy-on-write Archil branch of
         the source's, ready in about half a second whatever its size. Writes to
         either never reach the other, and tokens for one don't open the other.
-        ``ref`` points the fork's default branch elsewhere."""
+        ``ref`` points the fork's default branch elsewhere.
+
+        A fork is never resent automatically. After a failure, ``repos.list()``
+        shows whether it was made; a resend with the same name fails with
+        ``conflict`` if it was."""
         body: dict[str, Any] = {"name": name}
         if ref is not None:
             body["ref"] = ref
@@ -482,8 +600,9 @@ class _Tokens:
         """Mints a scoped, expiring token for people or agents to clone or push the
         given repos (``Repo`` objects or IDs). Git and LFS accept only these tokens."""
         ids = [r if isinstance(r, str) else getattr(r, "id") for r in repos]
+        # Minting again is harmless: an unused token just expires.
         data = await self._client._json(
-            "POST", "/v1/tokens", json={"repos": ids, "scope": scope, "ttl_seconds": ttl_seconds}
+            "POST", "/v1/tokens", json={"repos": ids, "scope": scope, "ttl_seconds": ttl_seconds}, retry="idempotent"
         )
         return MintedToken(token=data["token"], expires_at=parse_time(data["expires_at"]))
 
