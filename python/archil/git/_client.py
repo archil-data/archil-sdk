@@ -206,6 +206,7 @@ class _Http:
         a failure is raised as is."""
         policy = _default_policy(method)
         attempt = 0
+        started = False
         while True:
             attempt += 1
             try:
@@ -216,11 +217,13 @@ class _Http:
                         if error is not None:
                             raise error
                         continue
+                    started = True
                     async for chunk in resp.aiter_bytes():
                         yield chunk
                     return
             except httpx.HTTPError as err:
-                if await self._retry_wait(policy, attempt, None, method, path) is None:
+                # Once the body has started, a resend would yield the file again into the same iterator.
+                if not started and await self._retry_wait(policy, attempt, None, method, path) is None:
                     continue
                 raise ArchilGitError(f"{method} {path}: {err}", 0, "network_error") from err
 

@@ -713,3 +713,19 @@ def test_commit_resent_only_when_nothing_was_applied(git, router, sleeps):
         with pytest.raises(ArchilGitError):
             git.repos.commit("r", branch="main", message="m", author=author, files=[], expected_head="a" * 40)
         assert len(router.requests) == 1
+
+
+def test_blob_stream_never_retries_once_the_body_started(git, router, sleeps):
+    class Dropping(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b"first-"
+            raise httpx.ReadError("connection reset mid-body")
+
+    router.set(lambda req: httpx.Response(200, stream=Dropping()))
+    received: list[bytes] = []
+    with pytest.raises(ArchilGitError) as info:
+        for chunk in git.repos.iter_blob("r", "main", "a"):
+            received.append(chunk)
+    assert info.value.code == "network_error"
+    assert received == [b"first-"]
+    assert (len(router.requests), sleeps) == (1, [])
