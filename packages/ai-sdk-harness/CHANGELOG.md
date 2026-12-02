@@ -1,5 +1,14 @@
 # @archildata/ai-sdk-harness
 
+## 0.0.3
+
+### Patch Changes
+
+- Updated dependencies [a8e4f57]
+- Updated dependencies [a8e4f57]
+  - disk@1.18.0
+  - @archildata/ai-sdk@0.0.32
+
 ## 0.0.2
 
 ### Patch Changes

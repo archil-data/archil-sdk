@@ -1,5 +1,12 @@
 # disk
 
+## 1.18.0
+
+### Minor Changes
+
+- a8e4f57: Add `archil.git` to the `Archil` client: git hosting on Archil disks in your own account (`import { Archil } from "disk"`). Enable git hosting in the Archil console and pass the endpoint it shows as `new Archil({ git: { endpoint } })` (or set `ARCHIL_GIT_URL`); without one, `archil.git` calls throw `ArchilGitError` with code `not_configured` before any request. `archil.git.repos`, `archil.git.tokens` (with `gitEnv` and `credentials` helpers), `archil.git.webhook` and `archil.git.setShardCount` cover repos, scoped tokens, push webhooks and sharding, and `disk/webhooks` verifies webhook signatures. `ArchilGitError` is an `ArchilError`. The `archil` alias gets all of this from `disk`, and `archil/webhooks` mirrors `disk/webhooks`.
+- a8e4f57: `archil.git` adds commits without git and instant forks. `repo.commit({ branch, message, author, files, expectedHead? })` (Python: `repo.commit(branch=..., ...)`) commits a list of file changes, with strings sent as UTF-8 and bytes as base64, and maps its errors: `head_mismatch` carries `currentHead` (`current_head`), plus `path_conflict`, `path_not_found`, `branch_not_found` and `base_ref_not_found`. `repo.fork({ name, ref? })` returns a new `Repo` on a copy-on-write branch of the source's disk, with `forkOf` (`fork_of`). `delete({ cascade: true })` (`delete(cascade=True)`) deletes a repo together with its forks; without it, deleting a repo that has live forks fails with 409 `has_forks` and lists them in `forks`.
+
 ## 1.17.0
 
 ### Minor Changes
