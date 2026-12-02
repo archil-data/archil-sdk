@@ -146,7 +146,7 @@ await repo.delete({ cascade: true }); // a repo with live forks needs cascade, w
 
 Deleting a fork is immediate for users; its storage is reclaimed when the family's root disk is deleted, since Archil can't delete a single branch yet. Deleting a repo that still has live forks throws `ArchilGitError` with status 409 and code `has_forks`, and `err.forks` lists them (`{ id, name }[]`). Pass `{ cascade: true }` to delete the forks first, then the disk.
 
-A fork can't be mounted in a sandbox yet. Sandbox mounts can't name a disk branch, so `repoMount(fork)` throws `ArchilGitError` with code `unsupported` instead of mounting the source repo's data. Clone the fork with a token instead. `fork.diskBranch` names its Archil branch.
+`fork.diskBranch` names the fork's Archil branch of the shared disk.
 
 ## Retries
 
@@ -179,7 +179,6 @@ const archil = new Archil({ apiKey: env.ARCHIL_API_KEY, region: "aws-us-west-2",
 | `archil.git.webhook.set({ url })` | Sets the account's single endpoint and returns a new signing secret. |
 | `archil.git.setShardCount(n)` | Spreads new repos over `n` shards, each its own sandbox (1 to 64). |
 | `gitEnv(token, remoteUrl)`, `authenticatedRemoteUrl`, `credentialHelper` | From `disk`: ways to hand a token to `git`, described above. |
-| `repoMount(repo)` | From `disk`: a read-only sandbox mount of the repo's disk, `archil.sandboxes.create({ mounts: [repoMount(repo)] })`. Not for forks (`unsupported`). Experimental. |
 | `disk/webhooks` | `verifySignature`, `verifyWebhook`, `SIGNATURE_HEADER`, `EVENT_ID_HEADER`, `WebhookVerificationError`. |
 
 Failed calls throw `ArchilGitError` (exported from `disk`, and an `ArchilError` like every other `disk` error) with `status`, `code` and `requestId`. Branch on `code`, which is one of:
@@ -203,7 +202,6 @@ Failed calls throw `ArchilGitError` (exported from `disk`, and an `ArchilError` 
 | `timeout` | 504 | A read took too long |
 | `network_error` | 0 | No response arrived |
 | `not_configured` | 0 | No endpoint; nothing was sent |
-| `unsupported` | 0 | Mounting a fork; nothing was sent |
 
 The service's routes report errors in different shapes. The SDK maps them all to this set: the commit API's `invalid_request` becomes the code for its status, `too_large` becomes `payload_too_large` and `internal_error` becomes `server_error`. A proxy's plain-text 502 or 503 is `unavailable`.
 

@@ -138,7 +138,6 @@ export {
   authenticatedRemoteUrl,
   credentialHelper,
   gitEnv,
-  repoMount,
 } from "@archildata/git";
 export type {
   ArchilGit,
@@ -162,7 +161,6 @@ export type {
   MintedToken,
   Refs,
   RepoData,
-  RepoMountSpec,
   Ref,
   RepoPage,
   Scope,

@@ -8,7 +8,6 @@ import {
   authenticatedRemoteUrl,
   credentialHelper,
   gitEnv,
-  repoMount,
 } from "../src/index.js";
 
 const ENDPOINT = "https://git.example.test";
@@ -535,23 +534,4 @@ test("authenticatedRemoteUrl and credentialHelper", () => {
       '!f() { test "$1" = get && echo username=t && echo "password=$ARCHIL_GIT_TOKEN"; }; f',
   });
   assert.throws(() => credentialHelper("https://git.example.test/o/d.git", { tokenEnv: "A;rm" }), /invalid variable/);
-});
-
-test("repoMount refuses a fork, whose disk is the source's", () => {
-  const fork = new Repo({ ...rawRepo("repo_2", "f"), fork_of: "repo_1", disk_branch: "fork-repo_2" } as never, new ArchilGit({ apiKey: KEY }).repos);
-  for (const target of [fork, { diskId: "dsk-1", forkOf: "repo_1" }, { diskId: "dsk-1", diskBranch: "fork-x" }]) {
-    assert.throws(
-      () => repoMount(target),
-      (err: unknown) => err instanceof ArchilGitError && err.code === "unsupported" && /mounting a fork isn't supported yet; clone it/.test(err.message),
-    );
-  }
-});
-
-test("repoMount mounts the repo's disk read-only", () => {
-  assert.deepEqual(repoMount({ diskId: "dsk-0000000000000001" }, { path: "/repo" }), {
-    disk: "dsk-0000000000000001",
-    readOnly: true,
-    path: "/repo",
-  });
-  assert.throws(() => repoMount({ diskId: "" }), /no diskId/);
 });

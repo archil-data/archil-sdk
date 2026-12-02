@@ -4,8 +4,6 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Literal, Optional, Union
 
-from .._models import SandboxMountSpec
-
 Scope = Literal["read", "write"]
 
 
@@ -178,8 +176,6 @@ class CommitResult:
     """None for a root commit."""
 
 
-RepoMountSpec = SandboxMountSpec
-"""What ``repo_mount`` returns: an ``archil.SandboxMountSpec``, ready for ``sandboxes.create(mounts=[...])``."""
 
 
 @dataclass

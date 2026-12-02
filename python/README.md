@@ -97,7 +97,7 @@ event = verify_webhook(raw_body, headers["X-Archil-Signature"], secret)  # raise
 repo = await archil.git.repos.get.aio(repo.id)
 ```
 
-Every method also has `.aio`. `verify_signature()` returns a bool instead of raising, and `git_env`, `authenticated_remote_url`, `credential_helper` and `repo_mount` are the same helpers as in the TypeScript package.
+Every method also has `.aio`. `verify_signature()` returns a bool instead of raising, and `git_env`, `authenticated_remote_url` and `credential_helper` are the same helpers as in the TypeScript package.
 
 ### Commit without git
 
@@ -144,7 +144,7 @@ repo.delete(cascade=True)      # a repo with live forks needs cascade, which del
 
 Deleting a fork is immediate for users; its storage is reclaimed when the family's root disk is deleted, since Archil can't delete a single branch yet. Deleting a repo that still has live forks raises `ArchilGitError` with status 409 and code `has_forks`, and `e.forks` lists them (`[{"id", "name"}]`). Pass `cascade=True` to delete the forks first, then the disk.
 
-A fork can't be mounted in a sandbox yet. Sandbox mounts can't name a disk branch, so `repo_mount(fork)` raises `ArchilGitError` with code `unsupported` instead of mounting the source repo's data; clone it instead. `fork.disk_branch` names its Archil branch. For other repos, `repo_mount(repo)` returns a `SandboxMountSpec` for `archil.sandboxes.create(mounts=[...])`.
+`fork.disk_branch` names the fork's Archil branch of the shared disk.
 
 ### Retries
 
@@ -175,7 +175,6 @@ Every `ArchilGitError` has a `code` from the same set as the TypeScript SDK:
 | `timeout` | 504 | A read took too long |
 | `network_error` | 0 | No response arrived |
 | `not_configured` | 0 | No endpoint; nothing was sent |
-| `unsupported` | 0 | Mounting a fork; nothing was sent |
 
 The service's routes report errors in different shapes. The SDK maps them all to this set: the commit API's `invalid_request` becomes the code for its status, `too_large` becomes `payload_too_large` and `internal_error` becomes `server_error`. A proxy's plain-text 502 or 503 is `unavailable`.
 

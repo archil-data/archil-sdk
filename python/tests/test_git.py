@@ -20,7 +20,6 @@ from archil.git import (
     authenticated_remote_url,
     credential_helper,
     git_env,
-    repo_mount,
     verify_signature,
     verify_webhook,
 )
@@ -323,38 +322,6 @@ def test_git_env_and_helpers():
     }
     with pytest.raises(ValueError, match="invalid variable"):
         credential_helper("https://git.example.test/o/d.git", token_env="A;rm")
-
-
-def test_repo_mount(git, router):
-    router.set(lambda req: httpx.Response(200, json=raw_repo()))
-    spec = repo_mount(git.repos.get("repo_1"), path="/repo")
-    assert isinstance(spec, archil.SandboxMountSpec)
-    assert (spec.disk, spec.read_only, spec.path) == ("dsk-0000000000000001", True, "/repo")
-
-
-def test_repo_mount_goes_through_sandboxes_create(router):
-    from test_sandboxes import sandbox_json
-
-    archil_client = archil.Archil(
-        api_key=KEY, region="aws-us-east-1", git_endpoint=ENDPOINT, _http_transport=httpx.MockTransport(router.handle)
-    )
-    router.set(lambda req: httpx.Response(200, json=raw_repo()))
-    repo = archil_client.git.repos.get("repo_1")
-    sandbox = sandbox_json(mounts=[{"disk_id": "dsk-0000000000000001", "path": "/repo", "read_only": True}])
-    router.set(lambda req: httpx.Response(200, json={"success": True, "data": sandbox}))
-    archil_client.sandboxes.create(mounts=[repo_mount(repo, path="/repo")])
-    assert router.requests[-1].json["mounts"] == [
-        {"disk_id": "dsk-0000000000000001", "path": "/repo", "read_only": True, "conditional": False}
-    ]
-
-
-def test_repo_mount_refuses_a_fork(git, router):
-    router.set(lambda req: httpx.Response(200, json={**raw_repo("repo_2"), "fork_of": "repo_1", "disk_branch": "fork-repo_2"}))
-    fork = git.repos.get("repo_2")
-    with pytest.raises(ArchilGitError) as info:
-        repo_mount(fork)
-    assert info.value.code == "unsupported"
-    assert "mounting a fork isn't supported yet; clone it" in str(info.value)
 
 
 SECRET = "whsec_test"

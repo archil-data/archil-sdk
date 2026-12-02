@@ -2,11 +2,8 @@ from __future__ import annotations
 
 import base64
 import re
-from typing import Optional, Protocol
 from urllib.parse import urlsplit, urlunsplit
 
-from ._errors import ArchilGitError
-from ._models import RepoMountSpec
 
 _TOKEN_USERNAME = "t"
 TOKEN_ENV = "ARCHIL_GIT_TOKEN"
@@ -62,23 +59,3 @@ def credential_helper(remote_url: str, *, token_env: str = TOKEN_ENV) -> dict[st
             f'!f() {{ test "$1" = get && echo username={_TOKEN_USERNAME} && echo "password=${token_env}"; }}; f'
         )
     }
-
-
-class _HasDiskId(Protocol):
-    @property
-    def disk_id(self) -> str: ...
-
-
-def repo_mount(repo: _HasDiskId, *, path: Optional[str] = None) -> RepoMountSpec:
-    """A read-only sandbox mount of a repo's disk, for
-    ``archil.sandboxes.create(mounts=[repo_mount(repo)])``. Forks can't be
-    mounted yet: it raises ``ArchilGitError`` with code ``unsupported``.
-    Experimental: a read-only mount beside the service's own read-write one
-    isn't covered by tests yet."""
-    if not repo.disk_id:
-        raise ValueError("repo_mount: the repo has no disk_id")
-    # A fork's disk_id is the family's root disk, and sandbox mounts can't name a
-    # branch yet, so mounting it would show the source repo's data.
-    if getattr(repo, "fork_of", None) or getattr(repo, "disk_branch", None):
-        raise ArchilGitError("repo_mount: mounting a fork isn't supported yet; clone it", 0, "unsupported")
-    return RepoMountSpec(disk=repo.disk_id, read_only=True, path=path)
