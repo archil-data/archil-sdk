@@ -1,6 +1,6 @@
 {
   "name": "@archildata/langchain",
-  "version": "0.0.29",
+  "version": "0.0.30",
   "description": "Archil filesystem adapter for LangChain",
   "keywords": [
     "archil",

@@ -4,7 +4,7 @@
 // environment fallbacks), a `preAction` hook, and generated help.
 //
 // Options of a command are also recognized after any of its subcommands, so
-// global flags like `--api-key` can appear anywhere on the line. `--` ends
+// global flags like `--region` can appear anywhere on the line. `--` ends
 // option parsing.
 
 /** A usage problem with the command line itself (unknown option, missing argument). */
@@ -276,7 +276,7 @@ export class Command {
           if (flag === "h") return this._printHelp();
           if (flag === "V" && this._root()._version) return this._printVersion();
           const found = this._findOption((option) => option.short === flag);
-          if (!found) throw new CliUsageError(`error: unknown option '${position === 1 ? token : `-${flag}`}'`);
+          if (!found) throw new CliUsageError(`error: unknown option '-${flag}'`);
           if (found.option.takesValue) {
             const rest = token.slice(position + 1);
             this._setOption(found.owner, found.option, takeValue(found.option, rest === "" ? undefined : rest));

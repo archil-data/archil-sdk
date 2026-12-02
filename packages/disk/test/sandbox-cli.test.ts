@@ -18,6 +18,7 @@ let configDirectory: string;
 beforeEach(async () => {
   configDirectory = await mkdtemp(join(tmpdir(), "sandbox-cli-test-"));
   vi.stubEnv("ARCHIL_DISK_CONFIG_DIR", configDirectory);
+  vi.stubEnv("ARCHIL_API_KEY", "key-test");
 });
 
 afterEach(async () => {
@@ -112,7 +113,7 @@ function harness(sandboxes: Sandbox[], options: { tty?: boolean; stdoutTty?: boo
     now: () => clock,
     sleep: async (milliseconds) => { clock += milliseconds; },
   });
-  const run = (...args: string[]) => program.parseAsync(["node", "sandbox", "--api-key", "key-test", "--region", "test", ...args]);
+  const run = (...args: string[]) => program.parseAsync(["node", "sandbox", "--region", "test", ...args]);
   return { stdout, stderr, stdin, signals, service, exitCodes, confirmations, forcedSignals, run };
 }
 

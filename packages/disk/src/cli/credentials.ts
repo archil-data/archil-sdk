@@ -57,7 +57,6 @@ export async function deleteProfileCredential(
 }
 
 export interface ResolveCredentialOptions {
-  apiKey?: string;
   region?: string;
   baseUrl?: string;
   profile?: string;
@@ -72,10 +71,10 @@ export async function resolveCliCredentials(
   const selected = options.profile ?? env.ARCHIL_PROFILE ?? profiles.currentProfile;
   const profile = selected ? profiles.profiles[selected] : undefined;
   if (selected && !profile) throw new Error(`Profile '${selected}' does not exist`);
-  const apiKey = options.apiKey ?? env.ARCHIL_API_KEY ?? (profile && selected ? await readCredential(selected, env) : undefined);
+  const apiKey = env.ARCHIL_API_KEY ?? (profile && selected ? await readCredential(selected, env) : undefined);
   const region = options.region ?? env.ARCHIL_REGION ?? profile?.region;
   const baseUrl = options.baseUrl ?? env.ARCHIL_BASE_URL ?? profile?.baseUrl;
-  if (!apiKey) throw new Error("Missing API key: pass --api-key, set ARCHIL_API_KEY, or run 'profile create'");
+  if (!apiKey) throw new Error("Missing API key: set ARCHIL_API_KEY or run 'profile create'");
   if (!region) throw new Error("Missing region: pass --region, set ARCHIL_REGION, or select a profile");
   return { apiKey: validateApiKey(apiKey), region, baseUrl, profile: selected };
 }

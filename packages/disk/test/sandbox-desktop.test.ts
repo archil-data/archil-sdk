@@ -15,6 +15,7 @@ let configDirectory: string;
 beforeEach(async () => {
   configDirectory = await mkdtemp(join(tmpdir(), "sandbox-desktop-test-"));
   vi.stubEnv("ARCHIL_DISK_CONFIG_DIR", configDirectory);
+  vi.stubEnv("ARCHIL_API_KEY", "key-test");
 });
 
 afterEach(async () => {
@@ -86,7 +87,7 @@ function harness(sandbox: Sandbox, options: { tty?: boolean } = {}) {
       return { port: options.localPort || 49_152, setPortToken: () => {}, close: closeTunnel };
     },
   });
-  const run = (...args: string[]) => program.parseAsync(["node", "sandbox", "--api-key", "key-test", "--region", "test", ...args]);
+  const run = (...args: string[]) => program.parseAsync(["node", "sandbox", "--region", "test", ...args]);
   return { stdout, stderr, signals, opened, tunnels, closeTunnel, service, run };
 }
 
@@ -185,7 +186,7 @@ test("desktop falls back to a free port only when the default one is taken", asy
       return { port: 51_000, setPortToken: () => {}, close: async () => {} };
     },
   });
-  const running = program.parseAsync(["node", "sandbox", "--api-key", "k", "--region", "r", "desktop", "desk", "--no-open"]);
+  const running = program.parseAsync(["node", "sandbox", "--region", "r", "desktop", "desk", "--no-open"]);
   await vi.waitFor(() => assert.match(stdout.values.join(""), /127.0.0.1:51000/));
   signals.emit("SIGTERM");
   await running;
@@ -199,7 +200,7 @@ test("desktop falls back to a free port only when the default one is taken", asy
     signals: signals as NodeJS.Process,
     openTunnel: async () => { throw Object.assign(new Error("in use"), { code: "EADDRINUSE" }); },
   });
-  await assert.rejects(pinned.parseAsync(["node", "sandbox", "--api-key", "k", "--region", "r", "desktop", "desk", "--port", "7000"]), /in use/);
+  await assert.rejects(pinned.parseAsync(["node", "sandbox", "--region", "r", "desktop", "desk", "--port", "7000"]), /in use/);
   assert.ok((sandbox.deletePortToken as ReturnType<typeof vi.fn>).mock.calls.length >= 1);
 });
 

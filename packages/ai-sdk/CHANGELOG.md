@@ -1,5 +1,14 @@
 # @archildata/ai-sdk
 
+## 0.0.31
+
+### Patch Changes
+
+- 1a202b9: Each package's README is now a short guide to install, credentials, and a working example, with links to the full documentation at docs.archil.com. The `createArchilNetworkSandboxSession` example in `@archildata/ai-sdk-harness` passes the session to `agent.createSession({ sandboxSession })`.
+- Updated dependencies [1a202b9]
+- Updated dependencies [056d841]
+  - disk@1.17.0
+
 ## 0.0.30
 
 ### Patch Changes

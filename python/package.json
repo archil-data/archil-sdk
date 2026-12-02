@@ -1,6 +1,6 @@
 {
   "name": "@archildata/python",
-  "version": "0.24.0",
+  "version": "0.24.1",
   "private": true,
   "scripts": {
     "version:sync": "sh ../scripts/release/pypi.sh sync",

@@ -124,10 +124,11 @@ test("nested profile help shows inherited credential and profile options", () =>
   assert.ok(create);
   assert.equal(profile?.commands.some((command) => ["login", "logout"].includes(command.name())), false);
   const help = create.helpInformation();
-  for (const option of ["--api-key", "--region", "--base-url", "--profile"]) {
+  for (const option of ["--region", "--base-url", "--profile"]) {
     assert.match(help, new RegExp(option));
   }
   assert.match(help, /Global Options:/);
+  assert.doesNotMatch(help, /--api-key|-k\b/);
 });
 
 test("profile create honors CLI and environment names without replacing secrets", async () => {
@@ -135,19 +136,22 @@ test("profile create honors CLI and environment names without replacing secrets"
   vi.stubEnv("ARCHIL_DISK_CONFIG_DIR", env.ARCHIL_DISK_CONFIG_DIR);
   vi.spyOn(console, "log").mockImplementation(() => {});
 
-  await runProfileCli("--profile", "named", "--region", "test", "--base-url", "https://test-one", "--api-key", "key-one", "profile", "create");
+  vi.stubEnv("ARCHIL_API_KEY", "key-one");
+  await runProfileCli("--profile", "named", "--region", "test", "--base-url", "https://test-one", "profile", "create");
   assert.deepEqual((await loadProfiles(env)).profiles.named, {
     region: "test",
     baseUrl: "https://test-one",
   });
+  vi.stubEnv("ARCHIL_API_KEY", "key-replacement");
   await assert.rejects(
-    runProfileCli("--profile", "named", "--region", "aws-us-east-1", "--api-key", "key-replacement", "profile", "create"),
+    runProfileCli("--profile", "named", "--region", "aws-us-east-1", "profile", "create"),
     /already exists/,
   );
   assert.equal(await readProfileCredential("named", env), "key-one");
 
   vi.stubEnv("ARCHIL_PROFILE", "from-env");
-  await runProfileCli("--region", "aws-us-west-2", "--api-key", "key-env", "profile", "create");
+  vi.stubEnv("ARCHIL_API_KEY", "key-env");
+  await runProfileCli("--region", "aws-us-west-2", "profile", "create");
   const config = await loadProfiles(env);
   assert.deepEqual(config.profiles["from-env"], { region: "aws-us-west-2" });
   assert.equal(config.currentProfile, "from-env");
@@ -159,8 +163,10 @@ test("unnamed profile creation allocates a fresh name for every credential", asy
   vi.stubEnv("ARCHIL_DISK_CONFIG_DIR", env.ARCHIL_DISK_CONFIG_DIR);
   vi.spyOn(console, "log").mockImplementation(() => {});
 
-  await runProfileCli("--region", "aws-us-east-1", "--api-key", "key-one", "profile", "create");
-  await runProfileCli("--region", "aws-us-east-1", "--api-key", "key-two", "profile", "create");
+  vi.stubEnv("ARCHIL_API_KEY", "key-one");
+  await runProfileCli("--region", "aws-us-east-1", "profile", "create");
+  vi.stubEnv("ARCHIL_API_KEY", "key-two");
+  await runProfileCli("--region", "aws-us-east-1", "profile", "create");
   const config = await loadProfiles(env);
   assert.deepEqual(config.profiles, {
     "aws-us-east-1": { region: "aws-us-east-1" },
@@ -176,8 +182,10 @@ test("profile list renders a table and delete removes metadata and credentials",
   const logs: string[] = [];
   vi.spyOn(console, "log").mockImplementation((value) => logs.push(String(value)));
 
-  await runProfileCli("--profile", "active", "--region", "aws-us-east-1", "--api-key", "key-active-secret", "profile", "create");
-  await runProfileCli("--profile", "other", "--region", "aws-us-west-2", "--api-key", "key-other-secret", "profile", "create");
+  vi.stubEnv("ARCHIL_API_KEY", "key-active-secret");
+  await runProfileCli("--profile", "active", "--region", "aws-us-east-1", "profile", "create");
+  vi.stubEnv("ARCHIL_API_KEY", "key-other-secret");
+  await runProfileCli("--profile", "other", "--region", "aws-us-west-2", "profile", "create");
   logs.length = 0;
   await runProfileCli("profile", "list");
 
@@ -192,7 +200,7 @@ test("profile list renders a table and delete removes metadata and credentials",
   await assert.rejects(readProfileCredential("other", env), /profile create/);
 });
 
-test("credential precedence is flags, environment, then selected profile file", async () => {
+test("API keys use environment then profile; region and URL flags still override environment", async () => {
   const config: ProfileConfig = {
     version: 1,
     currentProfile: "saved",
@@ -204,8 +212,8 @@ test("credential precedence is flags, environment, then selected profile file", 
   const requested: string[] = [];
   const readCredential = async (profile: string) => { requested.push(profile); return "stored"; };
   assert.deepEqual(
-    await resolveCliCredentials({ apiKey: "flag", region: "flag-region", baseUrl: "https://flag" }, config, { ARCHIL_API_KEY: "env", ARCHIL_REGION: "env-region" }, readCredential),
-    { apiKey: "flag", region: "flag-region", baseUrl: "https://flag", profile: "saved" },
+    await resolveCliCredentials({ region: "flag-region", baseUrl: "https://flag" }, config, { ARCHIL_API_KEY: "env", ARCHIL_REGION: "env-region" }, readCredential),
+    { apiKey: "env", region: "flag-region", baseUrl: "https://flag", profile: "saved" },
   );
   assert.deepEqual(
     await resolveCliCredentials({}, config, { ARCHIL_API_KEY: "key-env", ARCHIL_REGION: "env-region", ARCHIL_BASE_URL: "https://env", ARCHIL_PROFILE: "other" }, readCredential),
