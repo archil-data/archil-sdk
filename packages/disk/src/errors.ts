@@ -1,25 +1,15 @@
 import type { Image, ImageFailureReason } from "./images.js";
 import { parseXml } from "./s3xml.js";
 import type { Sandbox } from "./sandbox.js";
+import { ArchilError } from "@archildata/core";
 
 /**
- * Base class for every error the SDK throws. Catch with `instanceof ArchilError`
- * to handle control-plane and S3 failures uniformly; `status` is the HTTP status
- * code and `code` a machine-readable error code when the server provided one.
+ * Base class for every error the SDK throws, `archil.git`'s `ArchilGitError` included. Catch with
+ * `instanceof ArchilError` to handle control-plane, S3 and git failures uniformly; `status` is the HTTP
+ * status code and `code` a machine-readable error code when the server provided one. It is
+ * `@archildata/core`'s class, shared with `archil.git`, so one `instanceof` covers both.
  */
-export class ArchilError extends Error {
-  /** HTTP status code associated with the failure. */
-  readonly status: number;
-  /** Machine-readable error code (e.g. an S3 code like "NoSuchKey"), if known. */
-  readonly code?: string;
-
-  constructor(message: string, status: number, code?: string) {
-    super(message);
-    this.name = "ArchilError";
-    this.status = status;
-    this.code = code;
-  }
-}
+export { ArchilError };
 
 /** Error from the control-plane REST API. */
 export class ArchilApiError extends ArchilError {

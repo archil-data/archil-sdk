@@ -29,3 +29,16 @@ test("the built CJS entry re-exports disk's CJS entry", () => {
   assertSameExports(alias, canonical);
   assert.equal(typeof new alias.Archil({ apiKey: "key-test", region: "aws-us-east-1" }).disks.list, "function");
 });
+
+test("archil/webhooks re-exports disk/webhooks", async () => {
+  const canonical = await import("disk/webhooks");
+  assertSameExports(await import("../src/webhooks.js"), canonical);
+  assertSameExports(await import("../dist/webhooks.mjs"), canonical);
+  assertSameExports(require("../dist/webhooks.cjs"), require("disk/webhooks"));
+  assert.equal(typeof canonical.verifyWebhook, "function");
+});
+
+test("archil gets archil.git from disk's Archil", () => {
+  const client = new archil.Archil({ apiKey: "key-test", region: "aws-us-east-1" });
+  assert.equal(typeof client.git.repos.create, "function");
+});

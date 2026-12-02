@@ -11,5 +11,5 @@
     "noEmit": true,
     "types": ["node"]
   },
-  "include": ["src/**/*", "bin/**/*", "test/**/*", "tsdown.config.ts"]
+  "include": ["src/**/*", "bin/**/*", "test/**/*", "examples/**/*", "tsdown.config.ts"]
 }

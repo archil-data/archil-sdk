@@ -11,6 +11,7 @@ from websockets.exceptions import InvalidStatus
 
 from . import _operations as ops
 from ._disks import _Disks
+from .git._client import _ArchilGit
 from ._http import DEFAULT_MAX_THROTTLE_WAIT, _Transport
 from ._http_core import is_handshake_rejection
 from ._images import _Images
@@ -113,8 +114,13 @@ class _Archil:
         s3_base_url: Optional[str] = None,
         timeout: Optional[float] = 30.0,
         max_throttle_wait: Optional[float] = None,
+        git_endpoint: Optional[str] = None,
         _http_transport=None,
     ) -> None:
+        """``git_endpoint`` is the account's git hosting endpoint for ``archil.git``,
+        shown on the Archil console's Git hosting page (falls back to
+        ``ARCHIL_GIT_URL``). Without it, ``archil.git`` calls raise ``ArchilGitError``
+        with code ``not_configured``."""
         api_key = api_key or os.environ.get("ARCHIL_API_KEY")
         region = region or os.environ.get("ARCHIL_REGION")
         if max_throttle_wait is None:
@@ -147,6 +153,7 @@ class _Archil:
         self._images = _Images(self._transport)
         self._sandboxes = _Sandboxes(self._transport)
         self._tokens = _Tokens(self._transport)
+        self._git = _ArchilGit(api_key=api_key, endpoint=git_endpoint, timeout=timeout, _http_transport=_http_transport)
 
     @property
     def disks(self) -> "_Disks":
@@ -163,6 +170,13 @@ class _Archil:
     @property
     def sandboxes(self) -> "_Sandboxes":
         return self._sandboxes
+
+    @property
+    def git(self) -> "_ArchilGit":
+        """Git hosting in this account (``archil.git``): repos, commits, forks,
+        scoped tokens, webhooks and the read API, with this client's API key.
+        Needs ``git_endpoint`` (or ``ARCHIL_GIT_URL``) from the Archil console."""
+        return self._git
 
     @overload
     async def exec(
@@ -382,6 +396,7 @@ class _Archil:
         execs' connections, which stops any still running."""
         self._close_exec_connection()
         await self._transport.aclose()
+        await self._git._aclose()
 
     async def __aenter__(self) -> "_Archil":
         return self
@@ -389,6 +404,7 @@ class _Archil:
     async def __aexit__(self, exc_type, exc, tb) -> None:
         self._close_exec_connection()
         await self._transport.aclose()
+        await self._git._aclose()
 
     def _close_exec_connection(self) -> None:
         if self._exec_connection is not None:

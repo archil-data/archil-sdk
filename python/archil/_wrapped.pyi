@@ -4,6 +4,7 @@ import archil._models
 import archil._process_core
 import archil._workspace
 import archil.agent_tools._toolset
+import archil.git._wrapped
 import collections.abc
 import os
 import typing
@@ -24,7 +25,12 @@ class Archil:
     no capacity, for up to ``max_throttle_wait`` (or ``ARCHIL_MAX_THROTTLE_WAIT``)
     seconds, 10 by default; ``0`` raises at once and ``inf`` waits indefinitely.
     """
-    def __init__(self, *, api_key: str | None = None, region: str | None = None, base_url: str | None = None, s3_base_url: str | None = None, timeout: float | None = 30.0, max_throttle_wait: float | None = None, _http_transport=None) -> None:
+    def __init__(self, *, api_key: str | None = None, region: str | None = None, base_url: str | None = None, s3_base_url: str | None = None, timeout: float | None = 30.0, max_throttle_wait: float | None = None, git_endpoint: str | None = None, _http_transport=None) -> None:
+        """``git_endpoint`` is the account's git hosting endpoint for ``archil.git``,
+        shown on the Archil console's Git hosting page (falls back to
+        ``ARCHIL_GIT_URL``). Without it, ``archil.git`` calls raise ``ArchilGitError``
+        with code ``not_configured``.
+        """
         ...
 
     @property
@@ -41,6 +47,14 @@ class Archil:
 
     @property
     def sandboxes(self) -> Sandboxes:
+        ...
+
+    @property
+    def git(self) -> archil.git._wrapped.ArchilGit:
+        """Git hosting in this account (``archil.git``): repos, commits, forks,
+        scoped tokens, webhooks and the read API, with this client's API key.
+        Needs ``git_endpoint`` (or ``ARCHIL_GIT_URL``) from the Archil console.
+        """
         ...
 
     class __exec_spec(typing_extensions.Protocol):
@@ -273,10 +287,10 @@ class Images:
     build: __build_spec
 
     class ___request_spec(typing_extensions.Protocol):
-        def __call__(self, /, body: dict) -> archil._models.Image:
+        def __call__(self, /, body: typing.Any) -> archil._models.Image:
             ...
 
-        async def aio(self, /, body: dict) -> archil._models.Image:
+        async def aio(self, /, body: typing.Any) -> archil._models.Image:
             ...
 
     _request: ___request_spec
@@ -1515,20 +1529,20 @@ class Sandbox:
         def __call__(self, /, process_id: str, *, offset: int = 0, on_output: collections.abc.Callable[[archil._models.SandboxProcessOutput], None] | None = None, collect_output: bool = True, shared: bool = False) -> SandboxProcess:
             """Reattach to a process, optionally resuming output from a cursor.
 
-            Attaching takes the process over: the runtime closes the connection
-            that held it. With ``shared``, watch alongside that connection instead;
-            a shared connection is closed when the owner's closes. ``on_output`` is
-            deprecated, as for :meth:`run`.
+            Attaching takes the process over: the handle that held it fails with a
+            ``superseded`` error. With ``shared``, watch alongside that handle
+            instead; a shared handle fails with ``owner_disconnected`` when the
+            owner's goes away. ``on_output`` is deprecated, as for :meth:`run`.
             """
             ...
 
         async def aio(self, /, process_id: str, *, offset: int = 0, on_output: collections.abc.Callable[[archil._models.SandboxProcessOutput], typing.Awaitable[None] | None] | None = None, collect_output: bool = True, shared: bool = False) -> SandboxProcess:
             """Reattach to a process, optionally resuming output from a cursor.
 
-            Attaching takes the process over: the runtime closes the connection
-            that held it. With ``shared``, watch alongside that connection instead;
-            a shared connection is closed when the owner's closes. ``on_output`` is
-            deprecated, as for :meth:`run`.
+            Attaching takes the process over: the handle that held it fails with a
+            ``superseded`` error. With ``shared``, watch alongside that handle
+            instead; a shared handle fails with ``owner_disconnected`` when the
+            owner's goes away. ``on_output`` is deprecated, as for :meth:`run`.
             """
             ...
 

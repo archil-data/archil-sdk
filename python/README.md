@@ -54,6 +54,96 @@ print(sandbox.exec("uname -a").stdout)
 sandbox.delete()
 ```
 
+## Git hosting
+
+`archil.git` on the `Archil` client is git hosting where every repo is a disk in your own Archil account: repos, commits without git, forks, scoped tokens for `git`, push webhooks and a read API. It uses the client's API key. It is a preview and may change.
+
+### Set up
+
+1. **Enable git hosting in the [Archil console](https://console.archil.com)**, on the Git hosting page. It runs in your account and keeps itself up to date.
+2. **Copy the endpoint** that page shows.
+3. **Pass it as `Archil(git_endpoint=...)`** (or set `ARCHIL_GIT_URL`), with an API key from the same workspace.
+
+Without an endpoint, every `archil.git` call raises `ArchilGitError` with code `not_configured`, before any request.
+
+```python
+import os
+import subprocess
+
+from archil import Archil
+from archil.git import verify_webhook
+
+archil = Archil(region="aws-us-west-2", git_endpoint=os.environ["ARCHIL_GIT_URL"])  # key from ARCHIL_API_KEY
+repo = archil.git.repos.create(name="my-app")
+
+# git and LFS take scoped, expiring tokens, never the API key. creds.env hands the
+# token to git through its environment, so it never lands in .git/config.
+creds = archil.git.tokens.credentials(repo, scope="write", ttl_seconds=600)
+subprocess.run(["git", "clone", repo.remote_url], env={**os.environ, **creds.env}, check=True)
+
+for r in archil.git.repos.list():         # follows pages
+    print(r.name, r.disk_id)
+
+readme = repo.blob("main", "README.md")   # bytes, without cloning
+tree = repo.tree("main", "src")
+log = repo.log(ref="main", limit=20)
+
+secret = archil.git.webhook.set(url="https://example.com/hooks/git")  # store it
+
+# In your webhook handler, with the raw body as received:
+event = verify_webhook(raw_body, headers["X-Archil-Signature"], secret)  # raises if invalid
+
+# Async: every method has .aio
+repo = await archil.git.repos.get.aio(repo.id)
+```
+
+Every method also has `.aio`. `verify_signature()` returns a bool instead of raising, and `git_env`, `authenticated_remote_url`, `credential_helper` and `repo_mount` are the same helpers as in the TypeScript package.
+
+### Commit without git
+
+`repo.commit()` makes one commit from a list of file changes and moves a branch to it, without a clone. `str` content is sent as UTF-8 and `bytes` as base64. It serializes with pushes to the same branch.
+
+```python
+from archil.git import ArchilGitError, CommitFile, CommitIdentity
+
+result = repo.commit(
+    branch="main",
+    message="Update README",
+    author=CommitIdentity(name="Agent", email="agent@example.com"),  # or a {"name", "email"} dict
+    files=[
+        CommitFile(path="README.md", content="hello\n"),
+        CommitFile(path="bin/run.sh", content="#!/bin/sh\n", mode="100755"),
+        {"path": "logo.png", "content": png_bytes},                    # dicts work too
+        CommitFile(path="old.txt", delete=True),
+    ],
+    expected_head=previous.commit,  # optional: refuse unless main is still here
+)
+result.commit, result.parent  # parent is None for a root commit
+
+try:
+    repo.commit(branch="main", message="m", author=author, files=files, expected_head=stale_sha)
+except ArchilGitError as e:
+    if e.code == "head_mismatch":
+        print("main moved to", e.current_head)  # None if the branch doesn't exist
+```
+
+`committer` defaults to `author`. A branch that doesn't exist yet starts at `base_ref` (a branch, tag, full ref or commit); without it, the commit is a root commit, which is allowed only in an empty repo. `expected_head="0" * 40` asserts that the branch doesn't exist. Deletes apply before upserts. Other codes: `path_conflict` (a file where a directory is, or the reverse), `path_not_found` (a delete of a path that isn't a file), `branch_not_found` and `base_ref_not_found`. The limits are 10,000 files and 64 MiB per request.
+
+### Fork a repo
+
+`repo.fork()` makes a new repo whose disk is a copy-on-write Archil branch of the source's, so it is ready in about a second whatever the repo's size. Writes to either never reach the other, and a token for one doesn't open the other.
+
+```python
+fork = repo.fork(name="my-app-experiment")       # ref="v1.2" points its default branch elsewhere
+fork.fork_of                                     # repo.id
+fork.commit(branch="main", message="try it", author=author, files=[...])
+
+fork.delete()                  # immediate: the fork disappears and its tokens stop working
+repo.delete(cascade=True)      # a repo with live forks needs cascade, which deletes them too
+```
+
+Deleting a fork is immediate for users; its storage is reclaimed when the family's root disk is deleted, since Archil can't delete a single branch yet. Deleting a repo that still has live forks raises `ArchilGitError` with status 409 and code `has_forks`, and `e.forks` lists them (`[{"id", "name"}]`). Pass `cascade=True` to delete the forks first, then the disk.
+
 ## Agent tools
 
 `disk.agent_tools()` gives an agent a filesystem toolset over a disk:

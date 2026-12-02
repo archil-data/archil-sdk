@@ -16,6 +16,7 @@ const entries = {
   "internal/tools": "src/internal/tools.ts",
   // Node.js only: uses node:net and node:tls.
   tunnel: "src/tunnel.ts",
+  webhooks: "src/webhooks.ts",
 };
 
 export default defineConfig([

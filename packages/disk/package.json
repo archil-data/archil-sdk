@@ -1,13 +1,15 @@
 {
   "name": "disk",
   "version": "1.17.0",
-  "description": "Pure-JS client and CLIs for Archil disks and sandboxes",
+  "description": "Pure-JS client and CLIs for Archil disks and sandboxes, plus archil.git: git hosting in your own account",
   "keywords": [
     "archil",
     "disk",
     "filesystem",
     "sandbox",
-    "cli"
+    "cli",
+    "git",
+    "git-hosting"
   ],
   "homepage": "https://archil.com",
   "license": "MIT",
@@ -46,6 +48,15 @@
       "import": "./dist/tunnel.mjs",
       "require": "./dist/tunnel.cjs"
     },
+    "./webhooks": {
+      "types": "./dist/webhooks.d.mts",
+      "node": {
+        "import": "./dist/node/webhooks.mjs",
+        "require": "./dist/node/webhooks.cjs"
+      },
+      "import": "./dist/webhooks.mjs",
+      "require": "./dist/webhooks.cjs"
+    },
     "./archil-cli": "./dist/archil-cli.mjs"
   },
   "bin": {
@@ -67,6 +78,8 @@
   },
   "dependencies": {
     "@archildata/api-types": "^0.0.111",
+    "@archildata/core": "workspace:*",
+    "@archildata/git": "workspace:*",
     "@bufbuild/protobuf": "^2.16.0",
     "undici": "^8.12.3"
   },

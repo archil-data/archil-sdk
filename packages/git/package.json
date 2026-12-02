@@ -1,0 +1,55 @@
+{
+  "name": "@archildata/git",
+  "version": "0.1.0",
+  "description": "The implementation of archil.git (git hosting on Archil) for the disk package. Install disk, not this.",
+  "keywords": [
+    "archil",
+    "git",
+    "git-hosting"
+  ],
+  "homepage": "https://archil.com",
+  "license": "MIT",
+  "repository": {
+    "url": "https://github.com/archil-data/archil-sdk"
+  },
+  "type": "module",
+  "main": "dist/index.cjs",
+  "module": "dist/index.mjs",
+  "types": "dist/index.d.mts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.mts",
+      "import": "./dist/index.mjs",
+      "require": "./dist/index.cjs"
+    },
+    "./webhooks": {
+      "types": "./dist/webhooks.d.mts",
+      "import": "./dist/webhooks.mjs",
+      "require": "./dist/webhooks.cjs"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "tsdown",
+    "dev": "tsdown --watch",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "release": "sh ../../scripts/release/npm.sh"
+  },
+  "dependencies": {
+    "@archildata/core": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "^20.19.33",
+    "tsdown": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  },
+  "engines": {
+    "node": ">= 20"
+  }
+}
