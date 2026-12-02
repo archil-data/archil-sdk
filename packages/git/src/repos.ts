@@ -26,6 +26,7 @@ export interface RawRepo {
   disk_id?: string;
   created_at: string;
   fork_of?: string;
+  disk_branch?: string;
 }
 
 interface RawCommit {
@@ -113,6 +114,8 @@ export class Repo implements RepoData {
   readonly createdAt: Date;
   /** The ID of the repo this one was forked from; null if it isn't a fork. */
   readonly forkOf: string | null;
+  /** For a fork, the Archil branch of {@link diskId} that holds it; null otherwise. */
+  readonly diskBranch: string | null;
   /** The repo's git remote. Clone or push it with a token from `tokens.mint()`. */
   readonly remoteUrl: string;
   readonly #repos: Repos;
@@ -126,6 +129,7 @@ export class Repo implements RepoData {
     this.diskId = raw.disk_id ?? "";
     this.createdAt = new Date(raw.created_at);
     this.forkOf = raw.fork_of || null;
+    this.diskBranch = raw.disk_branch || null;
     this.#repos = repos;
   }
 
@@ -177,6 +181,7 @@ export class Repo implements RepoData {
       diskId: this.diskId,
       createdAt: this.createdAt,
       forkOf: this.forkOf,
+      diskBranch: this.diskBranch,
     };
   }
 }
@@ -234,6 +239,11 @@ export class Repos {
    * serializes with pushes to the same branch. Fails with `head_mismatch` (and `currentHead`) when
    * `expectedHead` is stale, `branch_not_found`, `base_ref_not_found`, `path_not_found` (a delete of a
    * path that isn't a file) or `path_conflict` (a file where a directory is, or the reverse).
+   *
+   * The SDK resends a commit only when the server answers that nothing was applied (503 `unavailable`).
+   * After any other failure, such as a dropped connection, the commit may or may not have landed. Resend
+   * it yourself only with `expectedHead` set: if the first attempt landed, the resend fails with
+   * `head_mismatch` instead of committing twice.
    */
   async commit(id: string, params: CommitParams): Promise<CommitResult> {
     const body = {
@@ -245,8 +255,10 @@ export class Repos {
       committer: params.committer ? { name: params.committer.name, email: params.committer.email } : undefined,
       files: params.files.map(toWireFile),
     };
+    // Retried only when the server says nothing was applied: a resent commit could land twice.
     const res = await this.gateway.json<{ commit: string; branch: string; parent: string | null }>("POST", `${this.base(id)}/commits`, {
       body,
+      retry: "if_not_applied",
     });
     return { commit: res.commit, branch: res.branch, parent: res.parent ?? null };
   }
@@ -255,6 +267,9 @@ export class Repos {
    * Forks a repo: a new repo whose disk is a copy-on-write Archil branch of the source's, ready in about
    * half a second whatever its size. Writes to either never reach the other, and tokens for one don't
    * open the other. `ref` points the fork's default branch elsewhere.
+   *
+   * A fork is never resent automatically. After a failure, `repos.list()` shows whether it was made; a
+   * resend with the same name fails with `conflict` if it was.
    */
   async fork(id: string, params: ForkParams): Promise<Repo> {
     const body = { name: params.name, ref: params.ref };

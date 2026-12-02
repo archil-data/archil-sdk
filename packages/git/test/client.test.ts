@@ -49,7 +49,11 @@ const rawRepo = (id = "repo_1", name = "demo") => ({
 
 function client(respond: (req: Recorded) => Response | Promise<Response>) {
   const m = mockFetch(respond);
-  return { ...m, git: new ArchilGit({ apiKey: KEY, endpoint: `${ENDPOINT}/`, fetch: m.fetch }) };
+  const sleeps: number[] = [];
+  const sleep = async (ms: number) => {
+    sleeps.push(ms);
+  };
+  return { ...m, sleeps, git: new ArchilGit({ apiKey: KEY, endpoint: `${ENDPOINT}/`, fetch: m.fetch, sleep }) };
 }
 
 const rawCommit = {
@@ -78,6 +82,7 @@ test("repos.create posts snake_case and returns a Repo handle", async () => {
     diskId: "dsk-0000000000000001",
     createdAt: new Date("2026-11-30T12:00:00Z"),
     forkOf: null,
+    diskBranch: null,
   });
 });
 
@@ -206,6 +211,7 @@ test("fork posts name and ref and returns a Repo with forkOf", async () => {
   assert.ok(fork instanceof Repo);
   assert.equal(fork.id, "repo_2");
   assert.equal(fork.forkOf, "repo_1");
+  assert.equal(fork.diskBranch, "fork-repo_2");
   assert.equal(fork.diskId, "dsk-0000000000000001");
 
   await git.repos.fork("repo_1", { name: "plain" });
@@ -336,23 +342,134 @@ test("webhook.set and setShardCount", async () => {
 });
 
 test("errors carry status, code and request ID across body shapes", async () => {
-  const shapes: [Response, string, string][] = [
-    [Response.json({ error: "repo not found" }, { status: 404, headers: { "x-request-id": "req-1" } }), "not_found", "repo not found"],
-    [Response.json({ error: { code: "name_taken", message: "exists" } }, { status: 409 }), "name_taken", "exists"],
-    [Response.json({ message: "slow down", code: "rate_limited" }, { status: 429 }), "rate_limited", "slow down"],
-    [new Response("bad gateway", { status: 502 }), "server_error", "bad gateway"],
+  const shapes: [() => Response, string, string][] = [
+    [() => Response.json({ error: "repo not found" }, { status: 404, headers: { "x-request-id": "req-1" } }), "not_found", "repo not found"],
+    [() => Response.json({ error: { code: "name_taken", message: "exists" } }, { status: 409 }), "name_taken", "exists"],
+    [() => Response.json({ message: "slow down", code: "rate_limited" }, { status: 429 }), "rate_limited", "slow down"],
+    [() => new Response("bad gateway", { status: 502 }), "unavailable", "bad gateway"],
   ];
-  for (const [res, code, message] of shapes) {
-    const { git } = client(() => res);
+  for (const [respond, code, message] of shapes) {
+    const { git } = client(respond);
     const err = await git.repos.get("x").catch((e: unknown) => e);
     assert.ok(err instanceof ArchilGitError);
     assert.ok(err instanceof ArchilError);
-    assert.equal(err.status, res.status);
+    assert.equal(err.status, respond().status);
     assert.equal(err.code, code);
     assert.match(err.message, new RegExp(message));
   }
   const { git } = client(() => Response.json({ error: "x" }, { status: 404, headers: { "x-request-id": "req-1" } }));
   assert.equal(((await git.repos.get("x").catch((e) => e)) as ArchilGitError).requestId, "req-1");
+});
+
+test("codes are normalized across routes: gateway, commit API, read API and proxy", async () => {
+  const cases: [number, unknown, string][] = [
+    [400, { error: "bad name" }, "bad_request"],
+    [400, { error: "unknown field", code: "invalid_request" }, "bad_request"],
+    [401, { error: "no credential", code: "invalid_request" }, "unauthorized"],
+    [403, { error: "read-only token", code: "invalid_request" }, "forbidden"],
+    [404, { error: "unknown repo", code: "invalid_request" }, "not_found"],
+    [404, { error: "repository not found" }, "not_found"],
+    [409, { error: "a repo with this name already exists" }, "conflict"],
+    [413, { error: "too many files", code: "too_large" }, "payload_too_large"],
+    [413, { error: "result too large" }, "payload_too_large"],
+    [422, { error: "ref names no commit in the source" }, "unprocessable"],
+    [422, { error: "no such ref", code: "base_ref_not_found" }, "base_ref_not_found"],
+    [500, { error: "boom", code: "internal_error" }, "server_error"],
+    [500, { error: "internal error" }, "server_error"],
+    [501, { error: "this account's disks can't be branched" }, "not_implemented"],
+    [502, "dispatcher unreachable", "unavailable"],
+    [503, { error: "no lease", code: "unavailable" }, "unavailable"],
+    [503, "waking", "unavailable"],
+    [504, { error: "git command timed out" }, "timeout"],
+  ];
+  for (const [status, body, code] of cases) {
+    const { git } = client(() => (typeof body === "string" ? new Response(body, { status }) : Response.json(body, { status })));
+    const err = (await git.repos.fork("r", { name: "f" }).catch((e) => e)) as ArchilGitError;
+    assert.equal(err.code, code, `${status} ${JSON.stringify(body)}`);
+    assert.equal(err.status, status);
+  }
+});
+
+test("GETs retry a waking service up to 3 attempts, honoring Retry-After", async () => {
+  let n = 0;
+  const { git, calls, sleeps } = client(() => {
+    n++;
+    if (n === 1) return new Response("waking", { status: 503, headers: { "retry-after": "2" } });
+    if (n === 2) throw new TypeError("socket hang up");
+    return Response.json(rawRepo());
+  });
+  const repo = await git.repos.get("repo_1");
+  assert.equal(repo.id, "repo_1");
+  assert.equal(calls.length, 3);
+  assert.deepEqual(sleeps, [2000, 1000]);
+
+  const always = client(() => Response.json({ error: "repository unavailable" }, { status: 503 }));
+  const err = (await always.git.repos.refs("r").catch((e) => e)) as ArchilGitError;
+  assert.equal(err.code, "unavailable");
+  assert.equal(always.calls.length, 3);
+  assert.deepEqual(always.sleeps, [250, 1000]);
+
+  const capped = client(() => new Response("", { status: 502, headers: { "retry-after": "3600" } }));
+  await capped.git.repos.listPage().catch(() => {});
+  assert.deepEqual(capped.sleeps, [10_000, 10_000]);
+});
+
+test("GETs don't retry client errors", async () => {
+  const { git, calls } = client(() => Response.json({ error: "repo not found" }, { status: 404 }));
+  await git.repos.get("x").catch(() => {});
+  assert.equal(calls.length, 1);
+});
+
+test("tokens.mint retries like a GET; create, fork, delete and webhook.set never do", async () => {
+  let n = 0;
+  const mint = client(() => (++n === 1 ? new Response("", { status: 502 }) : Response.json({ token: "t", expires_at: "2026-12-01T00:00:00Z" })));
+  assert.equal((await mint.git.tokens.mint({ repos: ["r"], scope: "read", ttlSeconds: 60 })).token, "t");
+  assert.equal(mint.calls.length, 2);
+
+  const calls = [
+    (g: ArchilGit) => g.repos.create({ name: "x" }),
+    (g: ArchilGit) => g.repos.fork("r", { name: "f" }),
+    (g: ArchilGit) => g.repos.delete("r"),
+    (g: ArchilGit) => g.webhook.set({ url: "https://example.test/h" }),
+  ];
+  for (const call of calls) {
+    const c = client(() => Response.json({ error: "x", code: "unavailable" }, { status: 503 }));
+    await call(c.git).catch(() => {});
+    assert.equal(c.calls.length, 1);
+  }
+  const dropped = client(() => {
+    throw new TypeError("socket hang up");
+  });
+  const err = (await dropped.git.repos.fork("r", { name: "f" }).catch((e) => e)) as ArchilGitError;
+  assert.equal(err.code, "network_error");
+  assert.equal(dropped.calls.length, 1);
+});
+
+test("a commit is resent only when the server says nothing was applied", async () => {
+  const params = { branch: "main", message: "m", author: { name: "A", email: "a@x" }, files: [] };
+  let n = 0;
+  const ok = client(() =>
+    ++n === 1
+      ? Response.json({ error: "no current lease", code: "unavailable" }, { status: 503, headers: { "retry-after": "1" } })
+      : Response.json({ commit: "c".repeat(40), branch: "main", parent: null }, { status: 201 }),
+  );
+  assert.equal((await ok.git.repos.commit("r", params)).commit, "c".repeat(40));
+  assert.equal(ok.calls.length, 2);
+  assert.deepEqual(ok.sleeps, [1000]);
+
+  const unsafe: (() => Response)[] = [
+    () => new Response("upstream reset", { status: 502 }),
+    () => new Response("waking", { status: 503 }),
+    () => Response.json({ error: "boom", code: "internal_error" }, { status: 500 }),
+    () => {
+      throw new TypeError("socket hang up");
+    },
+  ];
+  for (const respond of unsafe) {
+    const c = client(respond);
+    await c.git.repos.commit("r", { ...params, expectedHead: "a".repeat(40) }).catch(() => {});
+    assert.equal(c.calls.length, 1);
+  }
 });
 
 test("network failures become network_error", async () => {
@@ -418,6 +535,16 @@ test("authenticatedRemoteUrl and credentialHelper", () => {
       '!f() { test "$1" = get && echo username=t && echo "password=$ARCHIL_GIT_TOKEN"; }; f',
   });
   assert.throws(() => credentialHelper("https://git.example.test/o/d.git", { tokenEnv: "A;rm" }), /invalid variable/);
+});
+
+test("repoMount refuses a fork, whose disk is the source's", () => {
+  const fork = new Repo({ ...rawRepo("repo_2", "f"), fork_of: "repo_1", disk_branch: "fork-repo_2" } as never, new ArchilGit({ apiKey: KEY }).repos);
+  for (const target of [fork, { diskId: "dsk-1", forkOf: "repo_1" }, { diskId: "dsk-1", diskBranch: "fork-x" }]) {
+    assert.throws(
+      () => repoMount(target),
+      (err: unknown) => err instanceof ArchilGitError && err.code === "unsupported" && /mounting a fork isn't supported yet; clone it/.test(err.message),
+    );
+  }
 });
 
 test("repoMount mounts the repo's disk read-only", () => {

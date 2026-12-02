@@ -146,6 +146,14 @@ await repo.delete({ cascade: true }); // a repo with live forks needs cascade, w
 
 Deleting a fork is immediate for users; its storage is reclaimed when the family's root disk is deleted, since Archil can't delete a single branch yet. Deleting a repo that still has live forks throws `ArchilGitError` with status 409 and code `has_forks`, and `err.forks` lists them (`{ id, name }[]`). Pass `{ cascade: true }` to delete the forks first, then the disk.
 
+A fork can't be mounted in a sandbox yet. Sandbox mounts can't name a disk branch, so `repoMount(fork)` throws `ArchilGitError` with code `unsupported` instead of mounting the source repo's data. Clone the fork with a token instead. `fork.diskBranch` names its Archil branch.
+
+## Retries
+
+The git service pauses when idle and wakes on the next request, answering 502 or 503 meanwhile. The SDK makes up to 3 attempts for requests that are safe to repeat: every GET (the read API, `get`, `list`) and `tokens.mint`. It retries a dropped connection and a 502, 503 or 504, and waits as long as `Retry-After` says (at most 10 s), or 0.25 s and then 1 s.
+
+It never resends a request that could apply twice. `create`, `fork`, `delete` and `webhook.set` are sent once. A commit is resent only when the server answers 503 `unavailable`, which means nothing was applied. After any other failure, such as a dropped connection, a commit may or may not have landed. Resend it yourself only with `expectedHead` set: if the first attempt landed, the resend fails with `head_mismatch` instead of committing twice. After a failed fork, `repos.list()` shows whether it was made; resending the same name fails with `conflict` if it was.
+
 ## Edge runtimes
 
 `archil.git` runs in edge runtimes (Workers, Vercel Edge) as well as Node: it makes only HTTPS requests to your endpoint, with `fetch`, and verifies webhooks with Web Crypto.
@@ -171,10 +179,33 @@ const archil = new Archil({ apiKey: env.ARCHIL_API_KEY, region: "aws-us-west-2",
 | `archil.git.webhook.set({ url })` | Sets the account's single endpoint and returns a new signing secret. |
 | `archil.git.setShardCount(n)` | Spreads new repos over `n` shards, each its own sandbox (1 to 64). |
 | `gitEnv(token, remoteUrl)`, `authenticatedRemoteUrl`, `credentialHelper` | From `disk`: ways to hand a token to `git`, described above. |
-| `repoMount(repo)` | From `disk`: a read-only sandbox mount of the repo's disk, `archil.sandboxes.create({ mounts: [repoMount(repo)] })`. Experimental. |
+| `repoMount(repo)` | From `disk`: a read-only sandbox mount of the repo's disk, `archil.sandboxes.create({ mounts: [repoMount(repo)] })`. Not for forks (`unsupported`). Experimental. |
 | `disk/webhooks` | `verifySignature`, `verifyWebhook`, `SIGNATURE_HEADER`, `EVENT_ID_HEADER`, `WebhookVerificationError`. |
 
-Failed calls throw `ArchilGitError` (exported from `disk`, and an `ArchilError` like every other `disk` error) with `status`, `code` and `requestId`. Network failures have `status: 0` and `code: "network_error"`. Without an endpoint, the code is `"not_configured"` (see "Set up"). Commits add `head_mismatch` (with `currentHead`), `path_conflict`, `path_not_found`, `branch_not_found` and `base_ref_not_found`, and deleting a forked repo without `cascade` is `has_forks` (with `forks`).
+Failed calls throw `ArchilGitError` (exported from `disk`, and an `ArchilError` like every other `disk` error) with `status`, `code` and `requestId`. Branch on `code`, which is one of:
+
+| `code` | Status | When |
+|---|---|---|
+| `bad_request` | 400 | A malformed request or a field breaking the rules |
+| `unauthorized` | 401 | No credential, or one of another workspace |
+| `forbidden` | 403 | A read-only token used to write |
+| `not_found` | 404 | Unknown repo, ref or path, or a token that doesn't cover the repo |
+| `conflict` | 409 | The name is taken |
+| `head_mismatch` | 409 | A commit's `expectedHead` is stale; see `currentHead` |
+| `has_forks` | 409 | Deleting a repo with live forks without `cascade`; see `forks` |
+| `payload_too_large` | 413 | A request or result over the limits |
+| `branch_not_found`, `base_ref_not_found`, `path_not_found`, `path_conflict` | 422 | A commit that can't apply |
+| `unprocessable` | 422 | Any other request that can't apply, such as a fork `ref` that names no commit |
+| `rate_limited` | 429 | Too many requests |
+| `server_error` | 500 | An internal error |
+| `not_implemented` | 501 | The workspace's disks can't be branched, so it can't fork |
+| `unavailable` | 502, 503 | The service is waking from a pause or briefly unreachable |
+| `timeout` | 504 | A read took too long |
+| `network_error` | 0 | No response arrived |
+| `not_configured` | 0 | No endpoint; nothing was sent |
+| `unsupported` | 0 | Mounting a fork; nothing was sent |
+
+The service's routes report errors in different shapes. The SDK maps them all to this set: the commit API's `invalid_request` becomes the code for its status, `too_large` becomes `payload_too_large` and `internal_error` becomes `server_error`. A proxy's plain-text 502 or 503 is `unavailable`.
 
 ## Examples
 

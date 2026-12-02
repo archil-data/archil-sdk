@@ -34,6 +34,11 @@ export class WebhookVerificationError extends Error {
   }
 }
 
+/**
+ * The `code` for each status when the server sends none, or sends one that only restates the status.
+ * Different routes answer differently (some with a code, some with only a message, a proxy with plain
+ * text), so the SDK normalizes every error to this set plus the specific codes the commit API sends.
+ */
 const codeForStatus: Record<number, string> = {
   400: "bad_request",
   401: "unauthorized",
@@ -41,15 +46,39 @@ const codeForStatus: Record<number, string> = {
   404: "not_found",
   409: "conflict",
   413: "payload_too_large",
+  422: "unprocessable",
   429: "rate_limited",
+  500: "server_error",
+  501: "not_implemented",
+  502: "unavailable",
+  503: "unavailable",
+  504: "timeout",
 };
 
-/** Builds an error from `{"error":"msg","code":"x"}`, `{"error":{"code","message"}}`, `{"message"}` or plain text. */
-export async function errorFromResponse(res: Response, method: string, path: string): Promise<ArchilGitError> {
+/** Server codes that the SDK reports under its own name; `null` means "use the status's code". */
+const codeAliases: Record<string, string | null> = {
+  invalid_request: null,
+  too_large: "payload_too_large",
+  internal_error: "server_error",
+};
+
+function statusCode(status: number): string {
+  return codeForStatus[status] ?? (status >= 500 ? "server_error" : `http_${status}`);
+}
+
+/** @internal An error response, with the code the server itself sent, if any. */
+export interface ParsedError {
+  error: ArchilGitError;
+  serverCode?: string;
+}
+
+/** @internal Parses `{"error":"msg","code":"x"}`, `{"error":{"code","message"}}`, `{"message"}` or plain text. */
+export async function parseErrorResponse(res: Response, method: string, path: string): Promise<ParsedError> {
   const text = await res.text().catch(() => "");
-  let code = codeForStatus[res.status] ?? (res.status >= 500 ? "server_error" : `http_${res.status}`);
+  let serverCode: string | undefined;
   let message = text.trim() || res.statusText;
   const details: ArchilGitErrorDetails = {};
+  let hasForks = false;
   try {
     const body: unknown = JSON.parse(text);
     if (body && typeof body === "object") {
@@ -57,23 +86,31 @@ export async function errorFromResponse(res: Response, method: string, path: str
       const err = b.error;
       if (err && typeof err === "object") {
         const e = err as Record<string, unknown>;
-        if (typeof e.code === "string") code = e.code;
+        if (typeof e.code === "string") serverCode = e.code;
         if (typeof e.message === "string") message = e.message;
       } else {
         if (typeof err === "string") message = err;
         if (typeof b.message === "string") message = b.message;
-        if (typeof b.code === "string") code = b.code;
+        if (typeof b.code === "string") serverCode = b.code;
       }
-      if (code === "head_mismatch") details.currentHead = typeof b.current_head === "string" ? b.current_head : null;
+      if (serverCode === "head_mismatch") details.currentHead = typeof b.current_head === "string" ? b.current_head : null;
       // The 409 for a repo with live forks has no code of its own.
       if (res.status === 409 && Array.isArray(b.forks)) {
-        if (typeof b.code !== "string") code = "has_forks";
+        hasForks = serverCode === undefined;
         details.forks = (b.forks as ForkRef[]).map((f) => ({ id: f.id, name: f.name }));
       }
     }
   } catch {
     // Not JSON: keep the raw text.
   }
+  let code = statusCode(res.status);
+  if (hasForks) code = "has_forks";
+  else if (serverCode !== undefined) code = serverCode in codeAliases ? (codeAliases[serverCode] ?? code) : serverCode;
   const requestId = res.headers.get("x-request-id") ?? undefined;
-  return new ArchilGitError(`${method} ${path}: ${res.status} ${message}`, res.status, code, requestId, details);
+  const error = new ArchilGitError(`${method} ${path}: ${res.status} ${message}`, res.status, code, requestId, details);
+  return { error, serverCode };
+}
+
+export async function errorFromResponse(res: Response, method: string, path: string): Promise<ArchilGitError> {
+  return (await parseErrorResponse(res, method, path)).error;
 }

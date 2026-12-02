@@ -59,8 +59,21 @@ def router() -> Router:
 
 
 @pytest.fixture
-def git(router: Router) -> ArchilGit:
-    return ArchilGit(api_key=KEY, endpoint=ENDPOINT + "/", _http_transport=httpx.MockTransport(router.handle))
+def sleeps() -> list:
+    return []
+
+
+@pytest.fixture
+def git(router: Router, sleeps: list) -> ArchilGit:
+    from archil._synchronizer import translate_in
+
+    client = ArchilGit(api_key=KEY, endpoint=ENDPOINT + "/", _http_transport=httpx.MockTransport(router.handle))
+
+    async def record(seconds: float) -> None:
+        sleeps.append(seconds)
+
+    translate_in(client)._http._sleep = record
+    return client
 
 
 def test_create_repo(git, router):
@@ -190,7 +203,7 @@ def test_webhook_and_shards(git, router):
         (httpx.Response(404, json={"error": "repo not found"}, headers={"x-request-id": "req-1"}), "not_found", "repo not found"),
         (httpx.Response(409, json={"error": {"code": "name_taken", "message": "exists"}}), "name_taken", "exists"),
         (httpx.Response(429, json={"message": "slow down", "code": "rate_limited"}), "rate_limited", "slow down"),
-        (httpx.Response(502, text="bad gateway"), "server_error", "bad gateway"),
+        (httpx.Response(502, text="bad gateway"), "unavailable", "bad gateway"),
     ],
 )
 def test_errors(git, router, response, code, message):
@@ -315,7 +328,33 @@ def test_git_env_and_helpers():
 def test_repo_mount(git, router):
     router.set(lambda req: httpx.Response(200, json=raw_repo()))
     spec = repo_mount(git.repos.get("repo_1"), path="/repo")
+    assert isinstance(spec, archil.SandboxMountSpec)
     assert (spec.disk, spec.read_only, spec.path) == ("dsk-0000000000000001", True, "/repo")
+
+
+def test_repo_mount_goes_through_sandboxes_create(router):
+    from test_sandboxes import sandbox_json
+
+    archil_client = archil.Archil(
+        api_key=KEY, region="aws-us-east-1", git_endpoint=ENDPOINT, _http_transport=httpx.MockTransport(router.handle)
+    )
+    router.set(lambda req: httpx.Response(200, json=raw_repo()))
+    repo = archil_client.git.repos.get("repo_1")
+    sandbox = sandbox_json(mounts=[{"disk_id": "dsk-0000000000000001", "path": "/repo", "read_only": True}])
+    router.set(lambda req: httpx.Response(200, json={"success": True, "data": sandbox}))
+    archil_client.sandboxes.create(mounts=[repo_mount(repo, path="/repo")])
+    assert router.requests[-1].json["mounts"] == [
+        {"disk_id": "dsk-0000000000000001", "path": "/repo", "read_only": True, "conditional": False}
+    ]
+
+
+def test_repo_mount_refuses_a_fork(git, router):
+    router.set(lambda req: httpx.Response(200, json={**raw_repo("repo_2"), "fork_of": "repo_1", "disk_branch": "fork-repo_2"}))
+    fork = git.repos.get("repo_2")
+    with pytest.raises(ArchilGitError) as info:
+        repo_mount(fork)
+    assert info.value.code == "unsupported"
+    assert "mounting a fork isn't supported yet; clone it" in str(info.value)
 
 
 SECRET = "whsec_test"
@@ -449,6 +488,7 @@ def test_fork(git, router):
     assert (req.method, req.path, req.json) == ("POST", "/v1/repos/repo_1/fork", {"name": "my-fork", "ref": "v1.2"})
     assert isinstance(fork, Repo)
     assert (fork.id, fork.fork_of, fork.disk_id) == ("repo_2", "repo_1", "dsk-0000000000000001")
+    assert (source.disk_branch, fork.disk_branch) == (None, "fork-repo_2")
     git.repos.fork("repo_1", name="plain")
     assert router.requests[-1].json == {"name": "plain"}
 
@@ -542,3 +582,134 @@ async def test_git_close_hands_other_loops_clients_back_without_blocking():
 
 async def _make_client(http):
     return http.client()
+
+
+@pytest.mark.parametrize(
+    "status,body,code",
+    [
+        (400, {"error": "bad name"}, "bad_request"),
+        (400, {"error": "unknown field", "code": "invalid_request"}, "bad_request"),
+        (401, {"error": "no credential", "code": "invalid_request"}, "unauthorized"),
+        (403, {"error": "read-only token", "code": "invalid_request"}, "forbidden"),
+        (404, {"error": "unknown repo", "code": "invalid_request"}, "not_found"),
+        (404, {"error": "repository not found"}, "not_found"),
+        (409, {"error": "a repo with this name already exists"}, "conflict"),
+        (413, {"error": "too many files", "code": "too_large"}, "payload_too_large"),
+        (413, {"error": "result too large"}, "payload_too_large"),
+        (422, {"error": "ref names no commit in the source"}, "unprocessable"),
+        (422, {"error": "no such ref", "code": "base_ref_not_found"}, "base_ref_not_found"),
+        (500, {"error": "boom", "code": "internal_error"}, "server_error"),
+        (500, {"error": "internal error"}, "server_error"),
+        (501, {"error": "this account's disks can't be branched"}, "not_implemented"),
+        (502, "dispatcher unreachable", "unavailable"),
+        (503, {"error": "no lease", "code": "unavailable"}, "unavailable"),
+        (503, "waking", "unavailable"),
+        (504, {"error": "git command timed out"}, "timeout"),
+    ],
+)
+def test_codes_are_normalized_across_routes(git, router, status, body, code):
+    router.set(lambda req: httpx.Response(status, text=body) if isinstance(body, str) else httpx.Response(status, json=body))
+    with pytest.raises(ArchilGitError) as info:
+        git.repos.fork("r", name="f")
+    assert (info.value.status, info.value.code) == (status, code)
+
+
+def test_gets_retry_a_waking_service(git, router, sleeps):
+    n = {"calls": 0}
+
+    def handle(req):
+        n["calls"] += 1
+        if n["calls"] == 1:
+            return httpx.Response(503, text="waking", headers={"retry-after": "2"})
+        if n["calls"] == 2:
+            raise httpx.ReadError("connection reset")
+        return httpx.Response(200, json=raw_repo())
+
+    router.set(handle)
+    assert git.repos.get("repo_1").id == "repo_1"
+    assert (n["calls"], sleeps) == (3, [2.0, 1.0])
+
+
+def test_gets_stop_after_three_attempts(git, router, sleeps):
+    router.set(lambda req: httpx.Response(503, json={"error": "repository unavailable"}))
+    with pytest.raises(ArchilGitError) as info:
+        git.repos.refs("r")
+    assert info.value.code == "unavailable"
+    assert (len(router.requests), sleeps) == (3, [0.25, 1.0])
+    sleeps.clear()
+    router.set(lambda req: httpx.Response(502, headers={"retry-after": "3600"}))
+    with pytest.raises(ArchilGitError):
+        git.repos.list_page()
+    assert sleeps == [10.0, 10.0]
+
+
+def test_blob_stream_retries_before_the_body(git, router, sleeps):
+    n = {"calls": 0}
+
+    def handle(req):
+        n["calls"] += 1
+        return httpx.Response(503, text="waking") if n["calls"] == 1 else httpx.Response(200, content=b"hello")
+
+    router.set(handle)
+    assert b"".join(git.repos.iter_blob("r", "main", "a")) == b"hello"
+    assert sleeps == [0.25]
+
+
+def test_gets_dont_retry_client_errors(git, router):
+    router.set(lambda req: httpx.Response(404, json={"error": "repo not found"}))
+    with pytest.raises(ArchilGitError):
+        git.repos.get("x")
+    assert len(router.requests) == 1
+
+
+def test_mint_retries_and_writes_dont(git, router):
+    n = {"calls": 0}
+
+    def mint(req):
+        n["calls"] += 1
+        return httpx.Response(502) if n["calls"] == 1 else httpx.Response(200, json={"token": "t", "expires_at": "2026-12-01T00:00:00Z"})
+
+    router.set(mint)
+    assert git.tokens.mint(repos=["r"], scope="read", ttl_seconds=60).token == "t"
+    assert n["calls"] == 2
+    for call in (
+        lambda: git.repos.create(name="x"),
+        lambda: git.repos.fork("r", name="f"),
+        lambda: git.repos.delete("r"),
+        lambda: git.webhook.set(url="https://example.test/h"),
+    ):
+        router.requests.clear()
+        router.set(lambda req: httpx.Response(503, json={"error": "x", "code": "unavailable"}))
+        with pytest.raises(ArchilGitError):
+            call()
+        assert len(router.requests) == 1
+
+
+def test_commit_resent_only_when_nothing_was_applied(git, router, sleeps):
+    author = {"name": "A", "email": "a@x"}
+    n = {"calls": 0}
+
+    def ok(req):
+        n["calls"] += 1
+        if n["calls"] == 1:
+            return httpx.Response(503, json={"error": "no current lease", "code": "unavailable"}, headers={"retry-after": "1"})
+        return httpx.Response(201, json={"commit": "c" * 40, "branch": "main", "parent": None})
+
+    router.set(ok)
+    assert git.repos.commit("r", branch="main", message="m", author=author, files=[]).commit == "c" * 40
+    assert (n["calls"], sleeps) == (2, [1.0])
+
+    def reset(req):
+        raise httpx.ReadError("connection reset")
+
+    for respond in (
+        lambda req: httpx.Response(502, text="upstream reset"),
+        lambda req: httpx.Response(503, text="waking"),
+        lambda req: httpx.Response(500, json={"error": "boom", "code": "internal_error"}),
+        reset,
+    ):
+        router.requests.clear()
+        router.set(respond)
+        with pytest.raises(ArchilGitError):
+            git.repos.commit("r", branch="main", message="m", author=author, files=[], expected_head="a" * 40)
+        assert len(router.requests) == 1

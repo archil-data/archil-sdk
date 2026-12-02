@@ -11,6 +11,8 @@ export interface RepoData {
   createdAt: Date;
   /** The ID of the repo this one was forked from; null if it isn't a fork. */
   forkOf: string | null;
+  /** For a fork, the Archil branch of `diskId` that holds it; null otherwise. */
+  diskBranch: string | null;
 }
 
 export interface MintedToken {

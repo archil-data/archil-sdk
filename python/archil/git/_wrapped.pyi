@@ -40,6 +40,11 @@ class Repo:
         """The ID of the repo this one was forked from; None if it isn't a fork."""
         ...
 
+    @property
+    def disk_branch(self) -> str | None:
+        """For a fork, the Archil branch of ``disk_id`` that holds it; None otherwise."""
+        ...
+
     def __repr__(self) -> str:
         ...
 
@@ -224,6 +229,12 @@ class Repos:
             Fails with ``head_mismatch`` (and ``current_head``), ``branch_not_found``,
             ``base_ref_not_found``, ``path_not_found`` (a delete of a path that isn't a
             file) or ``path_conflict`` (a file where a directory is, or the reverse).
+
+            The SDK resends a commit only when the server answers that nothing was
+            applied (503 ``unavailable``). After any other failure, such as a dropped
+            connection, it may or may not have landed. Resend it yourself only with
+            ``expected_head`` set: if the first attempt landed, the resend fails with
+            ``head_mismatch`` instead of committing twice.
             """
             ...
 
@@ -241,6 +252,12 @@ class Repos:
             Fails with ``head_mismatch`` (and ``current_head``), ``branch_not_found``,
             ``base_ref_not_found``, ``path_not_found`` (a delete of a path that isn't a
             file) or ``path_conflict`` (a file where a directory is, or the reverse).
+
+            The SDK resends a commit only when the server answers that nothing was
+            applied (503 ``unavailable``). After any other failure, such as a dropped
+            connection, it may or may not have landed. Resend it yourself only with
+            ``expected_head`` set: if the first attempt landed, the resend fails with
+            ``head_mismatch`` instead of committing twice.
             """
             ...
 
@@ -252,6 +269,10 @@ class Repos:
             the source's, ready in about half a second whatever its size. Writes to
             either never reach the other, and tokens for one don't open the other.
             ``ref`` points the fork's default branch elsewhere.
+
+            A fork is never resent automatically. After a failure, ``repos.list()``
+            shows whether it was made; a resend with the same name fails with
+            ``conflict`` if it was.
             """
             ...
 
@@ -260,6 +281,10 @@ class Repos:
             the source's, ready in about half a second whatever its size. Writes to
             either never reach the other, and tokens for one don't open the other.
             ``ref`` points the fork's default branch elsewhere.
+
+            A fork is never resent automatically. After a failure, ``repos.list()``
+            shows whether it was made; a resend with the same name fails with
+            ``conflict`` if it was.
             """
             ...
 
@@ -436,19 +461,19 @@ class ArchilGit:
     set_shard_count: __set_shard_count_spec
 
     class ___send_spec(typing_extensions.Protocol):
-        def __call__(self, /, method: str, path: str, *, params: dict[str, typing.Any] | list[tuple[str, typing.Any]] | None = None, json: typing.Any = None) -> httpx.Response:
+        def __call__(self, /, method: str, path: str, *, params: dict[str, typing.Any] | list[tuple[str, typing.Any]] | None = None, json: typing.Any = None, retry: typing.Literal['idempotent', 'if_not_applied', 'never'] | None = None) -> httpx.Response:
             ...
 
-        async def aio(self, /, method: str, path: str, *, params: dict[str, typing.Any] | list[tuple[str, typing.Any]] | None = None, json: typing.Any = None) -> httpx.Response:
+        async def aio(self, /, method: str, path: str, *, params: dict[str, typing.Any] | list[tuple[str, typing.Any]] | None = None, json: typing.Any = None, retry: typing.Literal['idempotent', 'if_not_applied', 'never'] | None = None) -> httpx.Response:
             ...
 
     _send: ___send_spec
 
     class ___json_spec(typing_extensions.Protocol):
-        def __call__(self, /, method: str, path: str, *, params: dict[str, typing.Any] | list[tuple[str, typing.Any]] | None = None, json: typing.Any = None) -> typing.Any:
+        def __call__(self, /, method: str, path: str, *, params: dict[str, typing.Any] | list[tuple[str, typing.Any]] | None = None, json: typing.Any = None, retry: typing.Literal['idempotent', 'if_not_applied', 'never'] | None = None) -> typing.Any:
             ...
 
-        async def aio(self, /, method: str, path: str, *, params: dict[str, typing.Any] | list[tuple[str, typing.Any]] | None = None, json: typing.Any = None) -> typing.Any:
+        async def aio(self, /, method: str, path: str, *, params: dict[str, typing.Any] | list[tuple[str, typing.Any]] | None = None, json: typing.Any = None, retry: typing.Literal['idempotent', 'if_not_applied', 'never'] | None = None) -> typing.Any:
             ...
 
     _json: ___json_spec
