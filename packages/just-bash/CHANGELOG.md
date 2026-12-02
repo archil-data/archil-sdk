@@ -1,5 +1,12 @@
 # @archildata/just-bash
 
+## 0.8.50
+
+### Patch Changes
+
+- Updated dependencies [b472fcd]
+  - disk@1.18.1
+
 ## 0.8.49
 
 ### Patch Changes
