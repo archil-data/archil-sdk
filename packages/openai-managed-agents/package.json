@@ -1,0 +1,54 @@
+{
+  "name": "@archildata/openai-managed-agents",
+  "version": "0.0.1",
+  "description": "Run OpenAI Managed Agents (Agents API) self-hosted environments in Archil sandboxes",
+  "keywords": [
+    "archil",
+    "openai",
+    "agents",
+    "managed-agents",
+    "codex",
+    "sandbox"
+  ],
+  "homepage": "https://archil.com",
+  "license": "MIT",
+  "repository": {
+    "url": "https://github.com/archil-data/archil-sdk"
+  },
+  "type": "module",
+  "main": "dist/index.cjs",
+  "module": "dist/index.mjs",
+  "types": "dist/index.d.mts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.mts",
+      "import": "./dist/index.mjs",
+      "require": "./dist/index.cjs"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "tsdown",
+    "dev": "tsdown --watch",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "release": "sh ../../scripts/release/npm.sh"
+  },
+  "peerDependencies": {
+    "disk": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "^20.19.43",
+    "disk": "workspace:*",
+    "tsdown": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  },
+  "engines": {
+    "node": ">= 22"
+  }
+}

@@ -31,4 +31,8 @@ if [ -n "${RELEASE_DRY_RUN:-}" ]; then
 else
   uv publish --trusted-publishing always
 fi
-printf 'python/v%s\n' "$version" > "$RELEASE_TAG_FILE"
+if [ "$name" = "archil" ]; then
+  printf 'python/v%s\n' "$version" > "$RELEASE_TAG_FILE"
+else
+  printf 'python/%s/v%s\n' "$name" "$version" > "$RELEASE_TAG_FILE"
+fi
