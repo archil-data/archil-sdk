@@ -1,0 +1,9 @@
+{
+  "name": "@archildata/python-openai-managed-agents",
+  "version": "0.0.1",
+  "private": true,
+  "scripts": {
+    "version:sync": "sh ../../../scripts/release/pypi.sh sync",
+    "release": "sh ../../../scripts/release/pypi.sh release"
+  }
+}

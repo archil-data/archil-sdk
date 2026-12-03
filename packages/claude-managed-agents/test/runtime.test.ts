@@ -1,0 +1,331 @@
+import { createHmac } from "node:crypto";
+import { describe, expect, it, vi } from "vitest";
+import type { Archil, CreateSandboxRequest, Sandbox, SandboxProcess, SandboxProcessResult } from "disk";
+import { createClaudeManagedAgentRuntime, type ClaudeWorkItem } from "../src/index.js";
+
+interface FakeSandboxState {
+  id: string;
+  name: string;
+  status: "running" | "paused" | "stopped" | "failed";
+  labels: Record<string, string>;
+  mounts: unknown[];
+  antInstalled: boolean;
+  setupDone: boolean;
+  writtenFiles: Map<string, { content: string; mode?: number }>;
+  execCalls: Array<{ command: string; cwd?: string }>;
+  runCalls: Array<{ command: string; cwd?: string; env?: Record<string, string>; stdin: string[]; stdinClosed: boolean }>;
+  disconnectedProcesses: number;
+  pausedCount: number;
+  resumedCount: number;
+  stoppedCount: number;
+}
+
+function createFakeArchil() {
+  const sandboxes = new Map<string, FakeSandboxState>();
+  const createdRequests: CreateSandboxRequest[] = [];
+  let nextId = 1;
+
+  function wrap(state: FakeSandboxState): Sandbox {
+    const obj = {
+      get id() {
+        return state.id;
+      },
+      get name() {
+        return state.name;
+      },
+      get status() {
+        return state.status;
+      },
+      get labels() {
+        return state.labels;
+      },
+      files: {
+        async uploadFile(content: Uint8Array, path: string, opts?: { mode?: number }) {
+          state.writtenFiles.set(path, {
+            content: Buffer.from(content).toString("utf8"),
+            mode: opts?.mode,
+          });
+        },
+      },
+      async exec(command: string, opts?: { cwd?: string }): Promise<SandboxProcessResult> {
+        state.execCalls.push({ command, cwd: opts?.cwd });
+        if (command.startsWith("command -v ")) {
+          return { status: state.antInstalled ? "completed" : "failed", exitCode: state.antInstalled ? 0 : 1, stdout: "", stderr: "" };
+        }
+        if (command.includes("anthropic-cli/releases/download")) {
+          state.antInstalled = true;
+          return { status: "completed", exitCode: 0, stdout: "", stderr: "" };
+        }
+        if (command.startsWith("test -f ")) {
+          return { status: state.setupDone ? "completed" : "failed", exitCode: state.setupDone ? 0 : 1, stdout: "", stderr: "" };
+        }
+        if (command.startsWith("touch ")) {
+          state.setupDone = true;
+          return { status: "completed", exitCode: 0, stdout: "", stderr: "" };
+        }
+        return { status: "completed", exitCode: 0, stdout: "", stderr: "" };
+      },
+      async run(command: string, opts?: { cwd?: string; env?: Record<string, string> }): Promise<SandboxProcess> {
+        const record = { command, cwd: opts?.cwd, env: opts?.env, stdin: [] as string[], stdinClosed: false };
+        state.runCalls.push(record);
+        return {
+          id: `proc_${state.runCalls.length}`,
+          status: "running",
+          async sendInput(data: string | Uint8Array) {
+            record.stdin.push(typeof data === "string" ? data : Buffer.from(data).toString("utf8"));
+          },
+          async closeStdin() {
+            record.stdinClosed = true;
+          },
+          async disconnect() {
+            state.disconnectedProcesses += 1;
+          },
+          async wait() {
+            return { status: "completed", exitCode: 0, stdout: "", stderr: "" };
+          },
+          async kill() {},
+        } as unknown as SandboxProcess;
+      },
+      async pause() {
+        state.status = "paused";
+        state.pausedCount += 1;
+        return obj;
+      },
+      async resume() {
+        state.status = "running";
+        state.resumedCount += 1;
+        return obj;
+      },
+      async stop() {
+        state.status = "stopped";
+        state.stoppedCount += 1;
+        return obj;
+      },
+      async start(opts?: { mounts?: unknown[] }) {
+        state.status = "running";
+        if (opts?.mounts) state.mounts = opts.mounts;
+        return obj;
+      },
+      async delete() {
+        state.status = "failed";
+        sandboxes.delete(state.name);
+      },
+      async refresh() {
+        return obj;
+      },
+    } as unknown as Sandbox;
+    return obj;
+  }
+
+  const client = {
+    sandboxes: {
+      async list(opts?: { name?: string; labels?: Record<string, string> }) {
+        const result: Sandbox[] = [];
+        for (const state of sandboxes.values()) {
+          if (opts?.name && state.name !== opts.name) continue;
+          if (opts?.labels) {
+            const match = Object.entries(opts.labels).every(([k, v]) => state.labels[k] === v);
+            if (!match) continue;
+          }
+          result.push(wrap(state));
+        }
+        return result;
+      },
+      async create(req: CreateSandboxRequest) {
+        createdRequests.push(req);
+        const name = req.name ?? `sbx-${nextId}`;
+        const state: FakeSandboxState = {
+          id: `sbx_${nextId++}`,
+          name,
+          status: "running",
+          labels: req.labels ?? {},
+          mounts: req.mounts ?? [],
+          antInstalled: false,
+          setupDone: false,
+          writtenFiles: new Map(),
+          execCalls: [],
+          runCalls: [],
+          disconnectedProcesses: 0,
+          pausedCount: 0,
+          resumedCount: 0,
+          stoppedCount: 0,
+        };
+        sandboxes.set(name, state);
+        return wrap(state);
+      },
+    },
+  } as unknown as Archil;
+
+  return { client, sandboxes, createdRequests };
+}
+
+function sign(body: string, secret: string, ts = String(Math.floor(Date.now() / 1000))) {
+  const key = Buffer.from(secret.replace(/^whsec_/, ""), "base64");
+  const sig = createHmac("sha256", key).update(`msg_1.${ts}.${body}`).digest("base64");
+  return {
+    "webhook-id": "msg_1",
+    "webhook-timestamp": ts,
+    "webhook-signature": `v1,${sig}`,
+  };
+}
+
+describe("ClaudeManagedAgentRuntime", () => {
+  const sampleWork: ClaudeWorkItem = {
+    type: "work",
+    id: "work_abc",
+    environment_id: "env_123",
+    data: { type: "session", id: "sess_xyz" },
+    secret: { sessions_token: "scoped_token_only" },
+  };
+
+  it("dispatches work with least-privilege secret file and never passes environmentKey into the session sandbox", async () => {
+    const fake = createFakeArchil();
+    const runtime = createClaudeManagedAgentRuntime({
+      client: fake.client,
+      environmentId: "env_123",
+      environmentKey: "sk-ant-oat01-control-plane-only",
+      sandbox: { mounts: [{ disk: "disk_1", path: "/workspace" }] },
+    });
+
+    const run = await runtime.dispatchWork(sampleWork);
+    expect(run.sessionId).toBe("sess_xyz");
+
+    const state = fake.sandboxes.get(runtime.sandboxName("sess_xyz"))!;
+    expect(state.runCalls).toHaveLength(1);
+    const launch = state.runCalls[0]!;
+    expect(launch.env?.ANTHROPIC_ENVIRONMENT_KEY).toBeUndefined();
+    expect(launch.env?.ANTHROPIC_API_KEY).toBeUndefined();
+    expect(launch.env?.ANTHROPIC_ENVIRONMENT_ID).toBe("env_123");
+    expect(launch.env?.ANTHROPIC_SESSION_ID).toBe("sess_xyz");
+    expect(launch.env?.ANTHROPIC_WORK_ID).toBe("work_abc");
+    const secretFile = launch.env?.ANTHROPIC_WORK_SECRET_FILE;
+    expect(secretFile).toBeTruthy();
+    expect(state.writtenFiles.get(secretFile!)).toEqual({
+      content: JSON.stringify({ sessions_token: "scoped_token_only" }),
+      mode: 0o600,
+    });
+    expect(launch.command).toContain("trap ");
+    expect(launch.command).toContain(secretFile!);
+    expect(launch.command).toContain("EXIT INT TERM;");
+    expect(launch.command).toContain("'ant' beta:worker run --environment-id 'env_123' --workdir '/workspace'");
+  });
+
+  it("supports stdin secret delivery mode", async () => {
+    const fake = createFakeArchil();
+    const runtime = createClaudeManagedAgentRuntime({
+      client: fake.client,
+      secretDelivery: "stdin",
+      installAnt: false,
+    });
+
+    await runtime.dispatchWork(sampleWork);
+    const state = fake.sandboxes.get(runtime.sandboxName("sess_xyz"))!;
+    const launch = state.runCalls[0]!;
+    expect(launch.env?.ANTHROPIC_WORK_SECRET_FILE).toBeUndefined();
+    expect(launch.stdinClosed).toBe(true);
+    expect(JSON.parse(launch.stdin.join(""))).toEqual(sampleWork);
+  });
+
+  it("polls work in runPoller, dispatches to session sandbox, and pauses sandbox after exit", async () => {
+    const fake = createFakeArchil();
+    const ac = new AbortController();
+    let polls = 0;
+    const fetchMock = vi.fn(async () => {
+      polls += 1;
+      if (polls === 1) {
+        return new Response(JSON.stringify(sampleWork), { status: 200 });
+      }
+      ac.abort();
+      return new Response(null, { status: 204 });
+    });
+
+    const runtime = createClaudeManagedAgentRuntime({
+      client: fake.client,
+      environmentId: "env_123",
+      environmentKey: "sk-ant-oat01-key",
+      installAnt: false,
+      fetch: fetchMock as unknown as typeof fetch,
+    });
+
+    const dispatched: string[] = [];
+    await runtime.runPoller({
+      signal: ac.signal,
+      pollDelayMs: 0,
+      onWork: (run) => {
+        dispatched.push(run.work.id);
+      },
+    });
+
+    expect(dispatched).toEqual(["work_abc"]);
+    const state = fake.sandboxes.get(runtime.sandboxName("sess_xyz"))!;
+    expect(state.status).toBe("paused");
+  });
+
+  it("handles webhook lifecycle: run_started (poll+dispatch) -> idled (pause) -> terminated (stop)", async () => {
+    const fake = createFakeArchil();
+    const secret = `whsec_${Buffer.from("claude-wh-secret").toString("base64")}`;
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify(sampleWork), { status: 200 }));
+
+    const runtime = createClaudeManagedAgentRuntime({
+      client: fake.client,
+      environmentId: "env_123",
+      environmentKey: "sk-ant-oat01-key",
+      webhookSecret: secret,
+      installAnt: false,
+      fetch: fetchMock as unknown as typeof fetch,
+    });
+    const handler = runtime.createWebhookHandler();
+
+    const post = (event: object) => {
+      const body = JSON.stringify(event);
+      return handler(
+        new Request("https://example.com/webhooks/claude", {
+          method: "POST",
+          headers: { "content-type": "application/json", ...sign(body, secret) },
+          body,
+        }),
+      );
+    };
+
+    const startRes = await post({
+      type: "session.status_run_started",
+      data: { id: "sess_xyz", environment_id: "env_123" },
+    });
+    expect(startRes.status).toBe(200);
+    expect(await startRes.json()).toMatchObject({ handled: true, action: "dispatched", sessionId: "sess_xyz" });
+
+    const state = fake.sandboxes.get(runtime.sandboxName("sess_xyz"))!;
+    expect(state.disconnectedProcesses).toBe(1);
+
+    const idleRes = await post({
+      type: "session.status_idled",
+      data: { id: "sess_xyz" },
+    });
+    expect(await idleRes.json()).toMatchObject({ handled: true, action: "paused" });
+    expect(state.status).toBe("paused");
+
+    const termRes = await post({
+      type: "session.status_terminated",
+      data: { id: "sess_xyz" },
+    });
+    expect(await termRes.json()).toMatchObject({ handled: true, action: "stopped" });
+    expect(state.status).toBe("stopped");
+  });
+
+  it("boots a single-sandbox poller with startPollerSandbox()", async () => {
+    const fake = createFakeArchil();
+    const runtime = createClaudeManagedAgentRuntime({
+      client: fake.client,
+      environmentId: "env_123",
+      environmentKey: "sk-ant-oat01-key",
+      installAnt: false,
+    });
+
+    const poller = await runtime.startPollerSandbox({ detach: true });
+    expect(poller.environmentId).toBe("env_123");
+    const state = fake.sandboxes.get("claude-managed-agent-poller")!;
+    expect(state.runCalls[0]?.command).toContain("'ant' beta:worker poll --environment-id 'env_123'");
+    expect(state.runCalls[0]?.env?.ANTHROPIC_ENVIRONMENT_KEY).toBe("sk-ant-oat01-key");
+    expect(state.disconnectedProcesses).toBe(1);
+  });
+});

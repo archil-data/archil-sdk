@@ -59,6 +59,23 @@ jobs:
         working-directory: python
         run: uv build
 
+      - name: Test and build managed agents packages
+        run: |
+          for pkg in openai-managed-agents claude-managed-agents; do
+            dir="python/packages/$pkg"
+            mod="archil_${pkg//-/_}"
+            (
+              cd "$dir"
+              uv venv
+              uv pip install -e ../.. -e '.[dev]'
+              uv run --no-sync pytest -q
+              uv run --no-sync ruff check .
+              uv run --no-sync mypy "$mod" tests
+              uv run --no-sync pyright "$mod"
+              uv build
+            )
+          done
+
   integration:
     name: Test/staging fleet
     runs-on: ubuntu-latest

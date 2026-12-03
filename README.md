@@ -13,6 +13,10 @@ for every package is at [docs.archil.com](https://docs.archil.com/sdks/overview)
 | [`@archildata/mastra`](./packages/mastra) | Disk tools for Mastra | [Mastra](https://docs.archil.com/integrations/mastra) |
 | [`@archildata/langchain`](./packages/langchain) | Disk tools for LangChain.js | [LangChain](https://docs.archil.com/integrations/langchain) |
 | [`@archildata/eve`](./packages/eve) | Disk tools and a sandbox backend for eve | [eve](https://docs.archil.com/integrations/eve) |
+| [`@archildata/openai-managed-agents`](./packages/openai-managed-agents) | Archil sandboxes for OpenAI Managed Agents (`self_hosted`) | [README](./packages/openai-managed-agents/README.md) |
+| [`@archildata/claude-managed-agents`](./packages/claude-managed-agents) | Archil sandboxes for Claude Managed Agents (`self_hosted`) | [README](./packages/claude-managed-agents/README.md) |
+| [`archil-openai-managed-agents`](./python/packages/openai-managed-agents) (PyPI) | Python runtime for OpenAI Managed Agents in Archil sandboxes | [README](./python/packages/openai-managed-agents/README.md) |
+| [`archil-claude-managed-agents`](./python/packages/claude-managed-agents) (PyPI) | Python runtime for Claude Managed Agents in Archil sandboxes | [README](./python/packages/claude-managed-agents/README.md) |
 | [`@archildata/sqlite`](./packages/sqlite) | Serverless SQLite databases on disks | [SQLite](https://docs.archil.com/integrations/sqlite) |
 | [`@archildata/just-bash`](./packages/just-bash) | just-bash filesystem on a disk (legacy) | [just-bash](https://docs.archil.com/integrations/just-bash) |
 | [`@archildata/git`](./packages/git) | The implementation of `archil.git`, and its guide. Install `disk`, not this | [Guide](./packages/git/README.md) |
