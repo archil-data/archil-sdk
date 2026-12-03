@@ -255,7 +255,7 @@ describe("ClaudeManagedAgentRuntime", () => {
     expect(launch.env?.ANTHROPIC_SESSION_ID).toBe("sess_xyz");
     expect(launch.env?.ANTHROPIC_WORK_ID).toBe("work_abc");
     const [[secretFile, secretEntry]] = [...state.writtenFiles.entries()];
-    expect(secretFile).toMatch(/^\/tmp\/\.archil-claude-work-[0-9a-f]+\.secret$/);
+    expect(secretFile).toMatch(/^\/tmp\/\.archil-claude-work-[0-9a-f]+-[0-9a-f]+\.secret$/);
     expect(secretEntry).toEqual({
       content: JSON.stringify({ sessions_token: "scoped_token_only" }),
       mode: 0o600,
@@ -494,7 +494,7 @@ describe("ClaudeManagedAgentRuntime", () => {
     expect([a.reusedProcess, b.reusedProcess].sort()).toEqual([false, true]);
     const state = fake.sandboxes.get(runtime.sandboxName("sess_xyz"))!;
     expect(state.runCalls).toHaveLength(1);
-    expect(state.execCalls.some((c) => c.command.includes("mkdir "))).toBe(true);
-    expect(state.runCalls[0]?.command).toContain(".lock/token");
+    expect(state.runCalls[0]?.command).toContain("flock 9");
+    expect(state.runCalls[0]?.command).toContain("exec 9>&-");
   });
 });
