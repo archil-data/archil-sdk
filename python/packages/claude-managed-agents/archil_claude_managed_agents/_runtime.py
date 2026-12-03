@@ -6,6 +6,7 @@ import json
 import os
 import shlex
 import threading
+import uuid
 import time
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait as wait_futures
 from dataclasses import dataclass
@@ -102,6 +103,7 @@ def build_ant_worker_run_command(
     secret_file: Optional[str] = None,
     pid_file: Optional[str] = None,
     lock_dir: Optional[str] = None,
+    lock_token: Optional[str] = None,
 ) -> str:
     """Build the command line for ``ant beta:worker run``."""
     parts = [
@@ -122,6 +124,7 @@ def build_ant_worker_run_command(
         f"exec {' '.join(parts)}",
         pid_file=pid_file,
         lock_dir=lock_dir,
+        lock_token=lock_token,
         secret_file=secret_file,
     )
 
@@ -136,6 +139,7 @@ def build_ant_worker_poll_command(
     extra_args: Sequence[str] = (),
     pid_file: Optional[str] = None,
     lock_dir: Optional[str] = None,
+    lock_token: Optional[str] = None,
 ) -> str:
     """Build the command line for ``ant beta:worker poll``."""
     parts = [
@@ -156,6 +160,7 @@ def build_ant_worker_poll_command(
         f"exec {' '.join(parts)}",
         pid_file=pid_file,
         lock_dir=lock_dir,
+        lock_token=lock_token,
     )
 
 
@@ -164,27 +169,40 @@ def _wrap_launch_command(
     *,
     pid_file: Optional[str] = None,
     lock_dir: Optional[str] = None,
+    lock_token: Optional[str] = None,
     secret_file: Optional[str] = None,
 ) -> str:
     q_secret = shlex.quote(secret_file) if secret_file else None
     q_pid = shlex.quote(pid_file) if pid_file else None
-    q_lock = shlex.quote(lock_dir) if lock_dir else None
+    has_lock = bool(lock_dir and lock_token)
+    q_lock = shlex.quote(lock_dir) if has_lock and lock_dir else None
+    q_token_file = shlex.quote(f"{lock_dir}/token") if has_lock and lock_dir else None
+    q_token = shlex.quote(lock_token) if has_lock and lock_token else None
+    release_lock = (
+        f'[ "$(cat {q_token_file} 2>/dev/null)" = {q_token} ] && rm -rf {q_lock} 2>/dev/null || true'
+        if has_lock
+        else None
+    )
 
     cleanup_parts: list[str] = []
     if q_secret:
         cleanup_parts.append(f"rm -f {q_secret}")
-    if q_lock:
-        cleanup_parts.append(f"rmdir {q_lock} 2>/dev/null || true")
+    if release_lock:
+        cleanup_parts.append(release_lock)
 
     launch_parts: list[str] = []
+    if q_token_file and q_token:
+        launch_parts.append(
+            f'([ "$(cat {q_token_file} 2>/dev/null)" = {q_token} ] || {{ echo "Lost worker launch lock" >&2; exit 1; }})'
+        )
     if q_secret:
         launch_parts.append(
             f"ANTHROPIC_WORK_SECRET=$(cat {q_secret}) && rm -f {q_secret} && export ANTHROPIC_WORK_SECRET"
         )
     if q_pid:
         launch_parts.append(f"echo $$ > {q_pid}")
-    if q_lock:
-        launch_parts.append(f"(rmdir {q_lock} 2>/dev/null || true)")
+    if release_lock:
+        launch_parts.append(f"({release_lock})")
     if cleanup_parts:
         launch_parts.append("trap - EXIT")
     launch_parts.append(exec_cmd)
@@ -196,41 +214,61 @@ def _wrap_launch_command(
 
 
 _LOCK_ACQUIRED_EXIT_CODE = 10
+_LOCK_LEASE_SECONDS = 30
+_LOCK_WAIT_ITERATIONS = 200  # 200 * 0.2s = 40s (> 30s lease TTL so stale locks recover)
 
 
 async def _acquire_worker_launch_lock(
     sandbox: Sandbox,
     pid_file: str,
     lock_dir: str,
+    token: str,
 ) -> Literal["already_running", "acquired"]:
     q_pid = shlex.quote(pid_file)
     q_lock = shlex.quote(lock_dir)
-    check_live = f'if [ -f {q_pid} ]; then p=$(cat {q_pid} 2>/dev/null); [ -n "$p" ] && kill -0 "$p" 2>/dev/null && exit 0; fi'
-    check_live_after_lock = (
-        f'if [ -f {q_pid} ]; then p=$(cat {q_pid} 2>/dev/null); '
-        f'[ -n "$p" ] && kill -0 "$p" 2>/dev/null && {{ rmdir {q_lock} 2>/dev/null || true; exit 0; }}; fi'
-    )
+    q_reap = shlex.quote(f"{lock_dir}.reap")
+    q_token_file = shlex.quote(f"{lock_dir}/token")
+    q_token = shlex.quote(token)
     script = "; ".join(
         [
-            check_live,
-            f'_i=0; while ! mkdir {q_lock} 2>/dev/null; do {check_live}; _i=$((_i+1)); '
-            f'if [ "$_i" -ge 50 ]; then echo "Timed out waiting for worker launch lock" >&2; exit 2; fi; sleep 0.1; done',
-            check_live_after_lock,
+            f'check_live() {{ if [ -f {q_pid} ]; then p=$(cat {q_pid} 2>/dev/null || true); [ -n "$p" ] && kill -0 "$p" 2>/dev/null && return 0; fi; return 1; }}',
+            f'is_stale() {{ now=$(date +%s); mt=$(stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null || echo 0); [ "$mt" -gt 0 ] && [ $((now - mt)) -ge {_LOCK_LEASE_SECONDS} ]; }}',
+            "check_live && exit 0",
+            f'_i=0; while ! mkdir {q_lock} 2>/dev/null; do check_live && exit 0; '
+            f'if is_stale {q_lock}; then if mkdir {q_reap} 2>/dev/null; then '
+            f'if ! check_live && is_stale {q_lock}; then rm -rf {q_lock} 2>/dev/null || true; fi; '
+            f'rmdir {q_reap} 2>/dev/null || true; continue; '
+            f'elif is_stale {q_reap}; then rmdir {q_reap} 2>/dev/null || true; fi; fi; '
+            f'_i=$((_i+1)); if [ "$_i" -ge {_LOCK_WAIT_ITERATIONS} ]; then '
+            f'echo "Timed out waiting for worker launch lock" >&2; exit 2; fi; sleep 0.2; done',
+            f"printf '%s' {q_token} > {q_token_file}",
+            f'if check_live; then [ "$(cat {q_token_file} 2>/dev/null)" = {q_token} ] && rm -rf {q_lock} 2>/dev/null || true; exit 0; fi',
             f"exit {_LOCK_ACQUIRED_EXIT_CODE}",
         ]
     )
-    result = await call_async(sandbox.exec, script)
+    try:
+        result = await call_async(sandbox.exec, script)
+    except BaseException:
+        await _release_worker_launch_lock(sandbox, lock_dir, token)
+        raise
     if result.exit_code == 0:
         return "already_running"
     if result.exit_code == _LOCK_ACQUIRED_EXIT_CODE:
         return "acquired"
+    await _release_worker_launch_lock(sandbox, lock_dir, token)
     detail = (result.stderr or "").strip() or result.exit_reason or f"exit {result.exit_code}"
     raise RuntimeError(f"Failed to acquire worker launch lock for {pid_file}: {detail}")
 
 
-async def _release_worker_launch_lock(sandbox: Sandbox, lock_dir: str) -> None:
+async def _release_worker_launch_lock(sandbox: Sandbox, lock_dir: str, token: str) -> None:
+    q_lock = shlex.quote(lock_dir)
+    q_token_file = shlex.quote(f"{lock_dir}/token")
+    q_token = shlex.quote(token)
     try:
-        await call_async(sandbox.exec, f"rmdir {shlex.quote(lock_dir)} 2>/dev/null || true")
+        await call_async(
+            sandbox.exec,
+            f'[ "$(cat {q_token_file} 2>/dev/null)" = {q_token} ] && rm -rf {q_lock} 2>/dev/null || true',
+        )
     except Exception:
         pass
 
@@ -534,7 +572,16 @@ class AsyncClaudeManagedAgentRuntime:
         max_idle: Optional[str] = None,
         secret_delivery: Optional[ClaudeSecretDelivery] = None,
         env: Optional[Mapping[str, str]] = None,
-    ) -> tuple[Sandbox, ClaudeWorkItem, str, ClaudeSecretDelivery, Optional[str], Optional[dict[str, str]], Optional[str]]:
+    ) -> tuple[
+        Sandbox,
+        ClaudeWorkItem,
+        str,
+        ClaudeSecretDelivery,
+        Optional[str],
+        Optional[dict[str, str]],
+        Optional[str],
+        Optional[str],
+    ]:
         item = parse_work_item(work)
         workdir = workspace_dir or self._workspace_dir
         idle = max_idle or self._max_idle
@@ -551,9 +598,10 @@ class AsyncClaudeManagedAgentRuntime:
 
         pid_file = _worker_pid_file(item.session_id)
         lock_dir = f"{pid_file}.lock"
-        lock_status = await _acquire_worker_launch_lock(sandbox, pid_file, lock_dir)
+        lock_token = uuid.uuid4().hex
+        lock_status = await _acquire_worker_launch_lock(sandbox, pid_file, lock_dir, lock_token)
         if lock_status == "already_running":
-            return sandbox, item, workdir, delivery, None, None, None
+            return sandbox, item, workdir, delivery, None, None, None, None
 
         proc_env: dict[str, str] = {
             **(dict(env) if env else {}),
@@ -581,10 +629,11 @@ class AsyncClaudeManagedAgentRuntime:
                 secret_file=secret_file,
                 pid_file=pid_file,
                 lock_dir=lock_dir,
+                lock_token=lock_token,
             )
-            return sandbox, item, workdir, delivery, command, proc_env, lock_dir
+            return sandbox, item, workdir, delivery, command, proc_env, lock_dir, lock_token
         except BaseException:
-            await _release_worker_launch_lock(sandbox, lock_dir)
+            await _release_worker_launch_lock(sandbox, lock_dir, lock_token)
             raise
 
     async def dispatch_work(
@@ -601,7 +650,7 @@ class AsyncClaudeManagedAgentRuntime:
     ) -> AsyncClaudeManagedAgentRun:
         parsed = parse_work_item(work)
         async with self._sandbox_lock(self.sandbox_name(parsed.session_id)):
-            sandbox, item, workdir, delivery, command, proc_env, lock_dir = await self._prepare_dispatch(
+            sandbox, item, workdir, delivery, command, proc_env, lock_dir, lock_token = await self._prepare_dispatch(
                 parsed,
                 workspace_dir=workspace_dir,
                 max_idle=max_idle,
@@ -629,8 +678,8 @@ class AsyncClaudeManagedAgentRuntime:
                     collect_output=collect_output,
                 )
             except BaseException:
-                if lock_dir is not None:
-                    await _release_worker_launch_lock(sandbox, lock_dir)
+                if lock_dir is not None and lock_token is not None:
+                    await _release_worker_launch_lock(sandbox, lock_dir, lock_token)
                 raise
             if delivery == "stdin":
                 await call_async(proc.send_input, f"{json.dumps(item.to_dict())}\n")
@@ -777,7 +826,7 @@ class AsyncClaudeManagedAgentRuntime:
         workspace_dir: Optional[str] = None,
         max_idle: Optional[str] = None,
         env: Optional[Mapping[str, str]] = None,
-    ) -> tuple[Sandbox, str, str, Optional[str], Optional[dict[str, str]], Optional[str]]:
+    ) -> tuple[Sandbox, str, str, Optional[str], Optional[dict[str, str]], Optional[str], Optional[str]]:
         env_id = self._environment_id or os.environ.get("ANTHROPIC_ENVIRONMENT_ID")
         env_key = environment_key or self._environment_key or os.environ.get("ANTHROPIC_ENVIRONMENT_KEY")
         if not env_id:
@@ -796,9 +845,10 @@ class AsyncClaudeManagedAgentRuntime:
 
         pid_file = _poller_pid_file(env_id)
         lock_dir = f"{pid_file}.lock"
-        lock_status = await _acquire_worker_launch_lock(sandbox, pid_file, lock_dir)
+        lock_token = uuid.uuid4().hex
+        lock_status = await _acquire_worker_launch_lock(sandbox, pid_file, lock_dir, lock_token)
         if lock_status == "already_running":
-            return sandbox, env_id, workdir, None, None, None
+            return sandbox, env_id, workdir, None, None, None, None
 
         proc_env: dict[str, str] = {
             **(dict(env) if env else {}),
@@ -817,8 +867,9 @@ class AsyncClaudeManagedAgentRuntime:
             extra_args=self._extra_args,
             pid_file=pid_file,
             lock_dir=lock_dir,
+            lock_token=lock_token,
         )
-        return sandbox, env_id, workdir, command, proc_env, lock_dir
+        return sandbox, env_id, workdir, command, proc_env, lock_dir, lock_token
 
     async def start_poller_sandbox(
         self,
@@ -834,7 +885,7 @@ class AsyncClaudeManagedAgentRuntime:
     ) -> AsyncClaudeManagedAgentPollerSandbox:
         poller_name = name or f"{self._namespace}-poller"
         async with self._sandbox_lock(poller_name):
-            sandbox, env_id, workdir, command, proc_env, lock_dir = await self._prepare_poller_sandbox(
+            sandbox, env_id, workdir, command, proc_env, lock_dir, lock_token = await self._prepare_poller_sandbox(
                 name=poller_name,
                 environment_key=environment_key,
                 workspace_dir=workspace_dir,
@@ -860,8 +911,8 @@ class AsyncClaudeManagedAgentRuntime:
                     collect_output=collect_output,
                 )
             except BaseException:
-                if lock_dir is not None:
-                    await _release_worker_launch_lock(sandbox, lock_dir)
+                if lock_dir is not None and lock_token is not None:
+                    await _release_worker_launch_lock(sandbox, lock_dir, lock_token)
                 raise
             handle = AsyncClaudeManagedAgentPollerSandbox(
                 sandbox=sandbox,
@@ -1160,7 +1211,7 @@ class ClaudeManagedAgentRuntime:
     ) -> ClaudeManagedAgentRun:
         parsed = parse_work_item(work)
         with self._sandbox_lock(self.sandbox_name(parsed.session_id)):
-            sandbox, item, workdir, delivery, command, proc_env, lock_dir = asyncio.run(
+            sandbox, item, workdir, delivery, command, proc_env, lock_dir, lock_token = asyncio.run(
                 self._async._prepare_dispatch(
                     parsed,
                     workspace_dir=workspace_dir,
@@ -1191,8 +1242,8 @@ class ClaudeManagedAgentRuntime:
                     collect_output=collect_output,
                 )
             except BaseException:
-                if lock_dir is not None:
-                    asyncio.run(_release_worker_launch_lock(sandbox, lock_dir))
+                if lock_dir is not None and lock_token is not None:
+                    asyncio.run(_release_worker_launch_lock(sandbox, lock_dir, lock_token))
                 raise
             if delivery == "stdin":
                 proc.send_input(f"{json.dumps(item.to_dict())}\n")
@@ -1289,7 +1340,7 @@ class ClaudeManagedAgentRuntime:
     ) -> ClaudeManagedAgentPollerSandbox:
         poller_name = name or f"{self._async._namespace}-poller"
         with self._sandbox_lock(poller_name):
-            sandbox, env_id, workdir, command, proc_env, lock_dir = asyncio.run(
+            sandbox, env_id, workdir, command, proc_env, lock_dir, lock_token = asyncio.run(
                 self._async._prepare_poller_sandbox(
                     name=poller_name,
                     environment_key=environment_key,
@@ -1316,8 +1367,8 @@ class ClaudeManagedAgentRuntime:
                     collect_output=collect_output,
                 )
             except BaseException:
-                if lock_dir is not None:
-                    asyncio.run(_release_worker_launch_lock(sandbox, lock_dir))
+                if lock_dir is not None and lock_token is not None:
+                    asyncio.run(_release_worker_launch_lock(sandbox, lock_dir, lock_token))
                 raise
             handle = ClaudeManagedAgentPollerSandbox(
                 sandbox=sandbox,

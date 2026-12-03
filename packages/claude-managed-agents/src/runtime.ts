@@ -449,7 +449,8 @@ export class ClaudeManagedAgentRuntime {
 
       const pidFile = workerPidFile(sessionId);
       const lockDir = `${pidFile}.lock`;
-      const lockStatus = await acquireWorkerLaunchLock(sandbox, pidFile, lockDir);
+      const lockToken = randomLockToken();
+      const lockStatus = await acquireWorkerLaunchLock(sandbox, pidFile, lockDir, lockToken);
       if (lockStatus === "already_running") {
         return new ClaudeManagedAgentRun({
           sandbox,
@@ -494,6 +495,7 @@ export class ClaudeManagedAgentRuntime {
           secretFile: secretFilePath,
           pidFile,
           lockDir,
+          lockToken,
         });
 
         proc = await sandbox.run(command, {
@@ -503,7 +505,7 @@ export class ClaudeManagedAgentRuntime {
           collectOutput: options.collectOutput ?? false,
         });
       } catch (error) {
-        await releaseWorkerLaunchLock(sandbox, lockDir);
+        await releaseWorkerLaunchLock(sandbox, lockDir, lockToken);
         throw error;
       }
 
@@ -620,7 +622,8 @@ export class ClaudeManagedAgentRuntime {
 
       const pidFile = pollerPidFile(environmentId);
       const lockDir = `${pidFile}.lock`;
-      const lockStatus = await acquireWorkerLaunchLock(sandbox, pidFile, lockDir);
+      const lockToken = randomLockToken();
+      const lockStatus = await acquireWorkerLaunchLock(sandbox, pidFile, lockDir, lockToken);
       if (lockStatus === "already_running") {
         return new ClaudeManagedAgentPollerSandbox({
           sandbox,
@@ -648,6 +651,7 @@ export class ClaudeManagedAgentRuntime {
         extraArgs: this.extraArgs,
         pidFile,
         lockDir,
+        lockToken,
       });
 
       let proc: SandboxProcess;
@@ -659,7 +663,7 @@ export class ClaudeManagedAgentRuntime {
           collectOutput: options.collectOutput ?? false,
         });
       } catch (error) {
-        await releaseWorkerLaunchLock(sandbox, lockDir);
+        await releaseWorkerLaunchLock(sandbox, lockDir, lockToken);
         throw error;
       }
 
@@ -980,6 +984,7 @@ export function buildAntWorkerRunCommand(options: {
   secretFile?: string;
   pidFile?: string;
   lockDir?: string;
+  lockToken?: string;
 }): string {
   const binary = options.binary ?? DEFAULT_ANT_BINARY;
   const args = [
@@ -999,6 +1004,7 @@ export function buildAntWorkerRunCommand(options: {
   return wrapLaunchCommand(`exec ${args.join(" ")}`, {
     pidFile: options.pidFile,
     lockDir: options.lockDir,
+    lockToken: options.lockToken,
     secretFile: options.secretFile,
   });
 }
@@ -1013,6 +1019,7 @@ export function buildAntWorkerPollCommand(options: {
   extraArgs?: ReadonlyArray<string>;
   pidFile?: string;
   lockDir?: string;
+  lockToken?: string;
 }): string {
   const binary = options.binary ?? DEFAULT_ANT_BINARY;
   const args = [
@@ -1032,29 +1039,41 @@ export function buildAntWorkerPollCommand(options: {
   return wrapLaunchCommand(`exec ${args.join(" ")}`, {
     pidFile: options.pidFile,
     lockDir: options.lockDir,
+    lockToken: options.lockToken,
   });
 }
 
 function wrapLaunchCommand(
   execCmd: string,
-  options: { pidFile?: string; lockDir?: string; secretFile?: string },
+  options: { pidFile?: string; lockDir?: string; lockToken?: string; secretFile?: string },
 ): string {
   const qSecret = options.secretFile ? shellQuote(options.secretFile) : undefined;
   const qPid = options.pidFile ? shellQuote(options.pidFile) : undefined;
-  const qLock = options.lockDir ? shellQuote(options.lockDir) : undefined;
+  const hasLock = Boolean(options.lockDir && options.lockToken);
+  const qLock = hasLock ? shellQuote(options.lockDir!) : undefined;
+  const qTokenFile = hasLock ? shellQuote(`${options.lockDir!}/token`) : undefined;
+  const qToken = hasLock ? shellQuote(options.lockToken!) : undefined;
+  const releaseLock = hasLock
+    ? `[ "$(cat ${qTokenFile} 2>/dev/null)" = ${qToken} ] && rm -rf ${qLock} 2>/dev/null || true`
+    : undefined;
 
   const cleanupParts: string[] = [];
   if (qSecret) cleanupParts.push(`rm -f ${qSecret}`);
-  if (qLock) cleanupParts.push(`rmdir ${qLock} 2>/dev/null || true`);
+  if (releaseLock) cleanupParts.push(releaseLock);
 
   const launchParts: string[] = [];
+  if (qTokenFile && qToken) {
+    launchParts.push(
+      `([ "$(cat ${qTokenFile} 2>/dev/null)" = ${qToken} ] || { echo "Lost worker launch lock" >&2; exit 1; })`,
+    );
+  }
   if (qSecret) {
     launchParts.push(
       `ANTHROPIC_WORK_SECRET=$(cat ${qSecret}) && rm -f ${qSecret} && export ANTHROPIC_WORK_SECRET`,
     );
   }
   if (qPid) launchParts.push(`echo $$ > ${qPid}`);
-  if (qLock) launchParts.push(`(rmdir ${qLock} 2>/dev/null || true)`);
+  if (releaseLock) launchParts.push(`(${releaseLock})`);
   if (cleanupParts.length > 0) launchParts.push(`trap - EXIT`);
   launchParts.push(execCmd);
 
@@ -1064,31 +1083,54 @@ function wrapLaunchCommand(
 }
 
 const LOCK_ACQUIRED_EXIT_CODE = 10;
+const LOCK_LEASE_SECONDS = 30;
+const LOCK_WAIT_ITERATIONS = 200; // 200 * 0.2s = 40s (> 30s lease TTL so stale locks recover)
+
+function randomLockToken(): string {
+  return shortHash(`${Date.now()}-${Math.random()}-${process.pid}`, 16);
+}
 
 async function acquireWorkerLaunchLock(
   sandbox: Sandbox,
   pidFile: string,
   lockDir: string,
+  token: string,
 ): Promise<"already_running" | "acquired"> {
   const qPid = shellQuote(pidFile);
   const qLock = shellQuote(lockDir);
-  const checkLive = `if [ -f ${qPid} ]; then p=$(cat ${qPid} 2>/dev/null); [ -n "$p" ] && kill -0 "$p" 2>/dev/null && exit 0; fi`;
-  const checkLiveAfterLock = `if [ -f ${qPid} ]; then p=$(cat ${qPid} 2>/dev/null); [ -n "$p" ] && kill -0 "$p" 2>/dev/null && { rmdir ${qLock} 2>/dev/null || true; exit 0; }; fi`;
+  const qReap = shellQuote(`${lockDir}.reap`);
+  const qTokenFile = shellQuote(`${lockDir}/token`);
+  const qToken = shellQuote(token);
   const script = [
-    checkLive,
-    `_i=0; while ! mkdir ${qLock} 2>/dev/null; do ${checkLive}; _i=$((_i+1)); if [ "$_i" -ge 50 ]; then echo "Timed out waiting for worker launch lock" >&2; exit 2; fi; sleep 0.1; done`,
-    checkLiveAfterLock,
+    `check_live() { if [ -f ${qPid} ]; then p=$(cat ${qPid} 2>/dev/null || true); [ -n "$p" ] && kill -0 "$p" 2>/dev/null && return 0; fi; return 1; }`,
+    `is_stale() { now=$(date +%s); mt=$(stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null || echo 0); [ "$mt" -gt 0 ] && [ $((now - mt)) -ge ${LOCK_LEASE_SECONDS} ]; }`,
+    `check_live && exit 0`,
+    `_i=0; while ! mkdir ${qLock} 2>/dev/null; do check_live && exit 0; if is_stale ${qLock}; then if mkdir ${qReap} 2>/dev/null; then if ! check_live && is_stale ${qLock}; then rm -rf ${qLock} 2>/dev/null || true; fi; rmdir ${qReap} 2>/dev/null || true; continue; elif is_stale ${qReap}; then rmdir ${qReap} 2>/dev/null || true; fi; fi; _i=$((_i+1)); if [ "$_i" -ge ${LOCK_WAIT_ITERATIONS} ]; then echo "Timed out waiting for worker launch lock" >&2; exit 2; fi; sleep 0.2; done`,
+    `printf '%s' ${qToken} > ${qTokenFile}`,
+    `if check_live; then [ "$(cat ${qTokenFile} 2>/dev/null)" = ${qToken} ] && rm -rf ${qLock} 2>/dev/null || true; exit 0; fi`,
     `exit ${LOCK_ACQUIRED_EXIT_CODE}`,
   ].join("; ");
-  const result = await sandbox.exec(script);
+  let result: SandboxProcessResult;
+  try {
+    result = await sandbox.exec(script);
+  } catch (error) {
+    await releaseWorkerLaunchLock(sandbox, lockDir, token);
+    throw error;
+  }
   if (result.exitCode === 0) return "already_running";
   if (result.exitCode === LOCK_ACQUIRED_EXIT_CODE) return "acquired";
+  await releaseWorkerLaunchLock(sandbox, lockDir, token);
   const detail = result.stderr.trim() || result.exitReason || `exit ${result.exitCode ?? result.status}`;
   throw new Error(`Failed to acquire worker launch lock for ${pidFile}: ${detail}`);
 }
 
-async function releaseWorkerLaunchLock(sandbox: Sandbox, lockDir: string): Promise<void> {
-  await sandbox.exec(`rmdir ${shellQuote(lockDir)} 2>/dev/null || true`).catch(() => {});
+async function releaseWorkerLaunchLock(sandbox: Sandbox, lockDir: string, token: string): Promise<void> {
+  const qLock = shellQuote(lockDir);
+  const qTokenFile = shellQuote(`${lockDir}/token`);
+  const qToken = shellQuote(token);
+  await sandbox
+    .exec(`[ "$(cat ${qTokenFile} 2>/dev/null)" = ${qToken} ] && rm -rf ${qLock} 2>/dev/null || true`)
+    .catch(() => {});
 }
 
 function workerPidFile(sessionId: string): string {

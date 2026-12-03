@@ -399,6 +399,6 @@ describe("OpenAIManagedAgentRuntime", () => {
     const state = fake.sandboxes.get(runtime.sandboxName("sess_concurrent"))!;
     expect(state.runCalls).toHaveLength(1);
     expect(state.execCalls.some((c) => c.command.includes("mkdir "))).toBe(true);
-    expect(state.runCalls[0]?.command).toContain("rmdir ");
+    expect(state.runCalls[0]?.command).toContain(".lock/token");
   });
 });
