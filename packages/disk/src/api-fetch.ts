@@ -26,7 +26,7 @@ type JsonBodyInit<O> = O extends { requestBody: { content: { "application/json":
     ? { body?: B }
     : { body?: never };
 
-type RequestOptions<O> = ParamsInit<O> & JsonBodyInit<O>;
+type RequestOptions<O> = ParamsInit<O> & JsonBodyInit<O> & { signal?: AbortSignal };
 
 /** What a call to operation O takes: its path, query, and header params and JSON body. */
 export type CallInit<O> = RequestOptions<O>;
@@ -63,6 +63,8 @@ export interface ApiClient {
   PATCH: MethodFn<"patch">;
   /** Seconds a call that waits for capacity keeps retrying while the region has none. */
   readonly maxThrottleWait: number;
+  /** Seconds each request may take, or undefined for no limit. */
+  readonly timeout?: number;
   /**
    * Send an untyped request through the client's transport and default
    * headers, returning the raw response (used for the S3 gateway).
@@ -77,6 +79,8 @@ export interface ApiClientConfig {
   fetch?: (request: Request) => Promise<Response>;
   /** Seconds a call that waits for capacity keeps retrying; defaults to spec/http.json's. */
   maxThrottleWait?: number;
+  /** Seconds each request may take; no limit when omitted. */
+  timeout?: number;
 }
 
 type QueryValue = string | number | boolean | null | undefined;
@@ -88,6 +92,7 @@ interface UntypedInit {
     header?: Record<string, string | undefined>;
   };
   body?: unknown;
+  signal?: AbortSignal;
 }
 
 function buildPath(template: string, params: Record<string, string | number> = {}): string {
@@ -130,7 +135,7 @@ export function createClient(config: ApiClientConfig): ApiClient {
       body = JSON.stringify(init.body);
       if (!headers.has("Content-Type")) headers.set("Content-Type", "application/json");
     }
-    const response = await send(new Request(url, { method, headers, body }));
+    const response = await send(new Request(url, { method, headers, body, signal: init.signal ?? requestSignal() }));
 
     if (response.status === 204 || response.headers.get("Content-Length") === "0") {
       await response.body?.cancel().catch(() => {});
@@ -148,10 +153,13 @@ export function createClient(config: ApiClientConfig): ApiClient {
     return { error, response };
   };
 
+  const requestSignal = () =>
+    config.timeout === undefined ? undefined : AbortSignal.timeout(config.timeout * 1000);
   const method = (name: string) => ((path: string, init?: UntypedInit) => call(name, path, init)) as never;
 
   return {
     maxThrottleWait: config.maxThrottleWait ?? DEFAULT_MAX_THROTTLE_WAIT_SECONDS,
+    timeout: config.timeout,
     GET: method("GET"),
     PUT: method("PUT"),
     POST: method("POST"),
@@ -162,6 +170,7 @@ export function createClient(config: ApiClientConfig): ApiClient {
         method: methodName,
         headers: headersFor(init.headers),
         body: init.body as BodyInit | undefined,
+        signal: requestSignal(),
       })),
   };
 }

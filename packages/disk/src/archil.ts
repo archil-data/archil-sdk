@@ -60,6 +60,12 @@ export interface ArchilOptions {
    * waits indefinitely.
    */
   maxThrottleWait?: number;
+  /**
+   * Seconds each control-plane and S3 request may take; no limit when omitted.
+   * An exec's request waits at least long enough for its command to reach the
+   * exec limit.
+   */
+  timeout?: number;
 }
 
 /**
@@ -196,6 +202,7 @@ export class Archil {
       baseUrl: controlBaseUrl,
       tls: opts.tls,
       maxThrottleWait: opts.maxThrottleWait ?? (throttleWaitEnv ? Number(throttleWaitEnv) : undefined),
+      timeout: opts.timeout,
     });
 
     // Derive the S3 endpoint from the control plane URL when not given
@@ -214,7 +221,7 @@ export class Archil {
         authorization,
         tls: opts.tls,
       });
-    this.disks = new Disks(client, region, s3BaseUrl);
+    this.disks = new Disks(client, region, s3BaseUrl, (opts) => this._execStream(opts));
     this.images = new Images(client);
     this.sandboxes = new Sandboxes(client);
     this.tokens = new Tokens(client);

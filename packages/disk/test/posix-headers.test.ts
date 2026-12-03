@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "vitest";
 import { Archil, Workspace } from "../src/index.js";
+import type { WorkspaceExecCapable } from "../src/workspace.js";
 import type { Disk } from "../src/index.js";
 import { json, startOrigin, xml, type RecordedRequest } from "./helpers/origin.js";
 
@@ -140,7 +141,7 @@ test("appendObject still accepts a plain content-type string", async () => {
 test("Workspace.putObject forwards POSIX attrs to the routed disk", async () => {
   await withMockedS3(async (disk, requests) => {
     const ws = new Workspace(
-      { exec: () => Promise.reject(new Error("unused")) },
+      { exec: () => Promise.reject(new Error("unused")) } as unknown as WorkspaceExecCapable,
       { data: disk },
     );
     await ws.putObject("data/posix.txt", "hi", { mode: 0o640, uid: 1000, gid: 1000 });

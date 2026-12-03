@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass, replace
-from typing import List, Optional
+from typing import List, Literal, Optional, Union, overload
 
 from ._http import BodyType
 from ._models import (
@@ -29,8 +29,11 @@ from ._models import (
     ListObjectsResult,
     PutObjectResult,
     S3Object,
+    SandboxNetwork,
+    SandboxTerminal,
 )
 from ._paths import to_segments
+from ._sandbox_process import _SandboxProcess
 from ._synchronizer import translate_in, translate_out
 from .errors import ArchilApiError
 
@@ -69,6 +72,8 @@ class _Mount:
     read_only: bool = False
     subdirectory: Optional[str] = None
     conditional: bool = False
+    queue_ms: Optional[int] = None
+    checkout_paths: Optional[List[str]] = None
 
 
 class _Workspace:
@@ -102,10 +107,13 @@ class _Workspace:
             raise ValueError(
                 f"workspace mount name {name!r} is reserved ('.' and '..' are path navigation, not disk names)"
             )
+        queue_ms: Optional[int] = None
+        checkout_paths: Optional[List[str]] = None
         if isinstance(disk, ExecMountSpec):
             d, read_only, subdirectory, conditional = (
                 disk.disk, disk.read_only, disk.subdirectory, disk.conditional
             )
+            queue_ms, checkout_paths = disk.queue_ms, disk.checkout_paths
         else:
             d, read_only, subdirectory, conditional = disk, False, None, False
         if isinstance(d, str):
@@ -114,7 +122,12 @@ class _Workspace:
                 "fetch the disk with archil.get_disk(id) first"
             )
         self._mounts[rel] = _Mount(
-            disk=translate_in(d), read_only=read_only, subdirectory=subdirectory, conditional=conditional
+            disk=translate_in(d),
+            read_only=read_only,
+            subdirectory=subdirectory,
+            conditional=conditional,
+            queue_ms=queue_ms,
+            checkout_paths=checkout_paths,
         )
         return self
 
@@ -426,21 +439,97 @@ class _Workspace:
             groups=groups if context_before > 0 or context_after > 0 else None,
         )
 
-    async def exec(self, command: str) -> ExecResult:
+    @overload
+    async def exec(
+        self,
+        command: str,
+        *,
+        base_image: Optional[str] = None,
+        image_id: Optional[str] = None,
+        vcpu_count: Optional[int] = None,
+        mem_size_mib: Optional[int] = None,
+        network: Optional[SandboxNetwork] = None,
+        stream: Literal[False] = False,
+    ) -> ExecResult: ...
+
+    @overload
+    async def exec(
+        self,
+        command: str,
+        *,
+        stream: Literal[True],
+        base_image: Optional[str] = None,
+        image_id: Optional[str] = None,
+        vcpu_count: Optional[int] = None,
+        mem_size_mib: Optional[int] = None,
+        network: Optional[SandboxNetwork] = None,
+        cwd: Optional[str] = None,
+        env: Optional[dict[str, str]] = None,
+        terminal: Union[bool, SandboxTerminal] = False,
+        timeout_seconds: Optional[int] = None,
+        collect_output: bool = True,
+    ) -> _SandboxProcess: ...
+
+    async def exec(
+        self,
+        command: str,
+        *,
+        base_image: Optional[str] = None,
+        image_id: Optional[str] = None,
+        vcpu_count: Optional[int] = None,
+        mem_size_mib: Optional[int] = None,
+        network: Optional[SandboxNetwork] = None,
+        stream: bool = False,
+        cwd: Optional[str] = None,
+        env: Optional[dict[str, str]] = None,
+        terminal: Union[bool, SandboxTerminal] = False,
+        timeout_seconds: Optional[int] = None,
+        collect_output: bool = True,
+    ) -> Union[ExecResult, _SandboxProcess]:
+        """Run a command with every disk mounted at ``/mnt/archil/<name>``. Takes
+        exec's VM options; ``stream=True`` streams its input and output, as a
+        streamed ``archil.exec`` does, and takes ``run()``'s process options."""
         from ._archil import ExecMountSpec
 
         disks: dict = {}
         for name, entry in self._mounts.items():
-            if entry.read_only or entry.subdirectory or entry.conditional:
+            if (
+                entry.read_only
+                or entry.subdirectory
+                or entry.conditional
+                or entry.queue_ms is not None
+                or entry.checkout_paths is not None
+            ):
                 disks[name] = ExecMountSpec(
                     disk=entry.disk,
                     subdirectory=entry.subdirectory,
                     read_only=entry.read_only,
                     conditional=entry.conditional,
+                    queue_ms=entry.queue_ms,
+                    checkout_paths=entry.checkout_paths,
                 )
             else:
                 disks[name] = entry.disk
-        return await self._client.exec(disks=disks, command=command)
+        vm = dict(
+            base_image=base_image,
+            image_id=image_id,
+            vcpu_count=vcpu_count,
+            mem_size_mib=mem_size_mib,
+            network=network,
+        )
+        if stream:
+            return await self._client.exec(
+                disks=disks,
+                command=command,
+                stream=True,
+                cwd=cwd,
+                env=env,
+                terminal=terminal,
+                timeout_seconds=timeout_seconds,
+                collect_output=collect_output,
+                **vm,
+            )
+        return await self._client.exec(disks=disks, command=command, **vm)
 
     # --- agent tools -------------------------------------------------------
 

@@ -107,3 +107,17 @@ def parse_s3_error(operation: str, status_code: int, status_text: str, body: str
         request_id=fields["request_id"],
         raw=body,
     )
+
+
+class DesktopNotInstalledError(Exception):
+    """Raised by ``sandbox.desktop`` when the sandbox doesn't have the Archil
+    desktop installed: create it with ``desktop=True`` or from an image based on
+    ``DESKTOP_IMAGE``."""
+
+    def __init__(self, sandbox_name: str) -> None:
+        from ._sandbox_desktop import DESKTOP_IMAGE
+
+        super().__init__(
+            f"Sandbox '{sandbox_name}' doesn't have the Archil desktop installed; "
+            f"create it with desktop=True or from an image based on {DESKTOP_IMAGE}"
+        )

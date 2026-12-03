@@ -87,6 +87,7 @@ from ._models import (
     TokenUser,
     UploadPart,
 )
+from ._http import TlsCa
 from ._wrapped import (
     Archil,
     Disk,
@@ -94,6 +95,7 @@ from ._wrapped import (
     Images,
     Multipart,
     Sandbox,
+    SandboxDesktop,
     SandboxFiles,
     SandboxProcess,
     SandboxProcesses,
@@ -102,7 +104,28 @@ from ._wrapped import (
     Workspace,
 )
 from .agent_tools import AgentToolset
-from .errors import ArchilApiError, ArchilError, ArchilS3Error, ImageBuildError, SandboxFileTransferError, SandboxStartError, SandboxPauseError
+from ._sandbox_desktop import (
+    DESKTOP_IMAGE,
+    DESKTOP_MAX_TTL_SECONDS,
+    DESKTOP_MEMORY_MIB,
+    DESKTOP_PORT,
+    DESKTOP_VCPUS,
+    DesktopMouseButton,
+    DesktopScrollDirection,
+    DesktopSize,
+    DesktopStart,
+    desktop_viewer_path,
+)
+from .errors import (
+    ArchilApiError,
+    ArchilError,
+    ArchilS3Error,
+    DesktopNotInstalledError,
+    ImageBuildError,
+    SandboxFileTransferError,
+    SandboxPauseError,
+    SandboxStartError,
+)
 
 __all__ = [
     "__version__",
@@ -116,6 +139,17 @@ __all__ = [
     "Sandboxes",
     "Sandbox",
     "SandboxFiles",
+    "SandboxDesktop",
+    "DesktopSize",
+    "DesktopStart",
+    "DesktopMouseButton",
+    "DesktopScrollDirection",
+    "DESKTOP_IMAGE",
+    "DESKTOP_PORT",
+    "DESKTOP_VCPUS",
+    "DESKTOP_MEMORY_MIB",
+    "DESKTOP_MAX_TTL_SECONDS",
+    "desktop_viewer_path",
     "SandboxProcess",
     "SandboxProcesses",
     "FileSystem",
@@ -130,6 +164,7 @@ __all__ = [
     "SandboxStartError",
     "SandboxPauseError",
     "SandboxFileTransferError",
+    "DesktopNotInstalledError",
     # input models
     "MountConfig",
     "S3Mount",
@@ -233,7 +268,13 @@ def configure(
     region: Optional[str] = None,
     base_url: Optional[str] = None,
     s3_base_url: Optional[str] = None,
+    timeout: Optional[float] = 30.0,
+    max_throttle_wait: Optional[float] = None,
+    git_endpoint: Optional[str] = None,
+    tls_ca: Optional[TlsCa] = None,
 ) -> None:
+    """Set the options the module-level helpers' client is created with. Takes
+    the same options as ``Archil(...)``."""
     global _options, _instance
     with _lock:
         # Close the previous client's HTTP connections before swapping, so
@@ -248,6 +289,10 @@ def configure(
             "region": region,
             "base_url": base_url,
             "s3_base_url": s3_base_url,
+            "timeout": timeout,
+            "max_throttle_wait": max_throttle_wait,
+            "git_endpoint": git_endpoint,
+            "tls_ca": tls_ca,
         }
         _instance = None
 
@@ -294,6 +339,7 @@ def create_sandbox(
     ports: Optional[list[int]] = None,
     mounts: Optional[list[SandboxMountSpec]] = None,
     labels: Optional[dict[str, str]] = None,
+    desktop: bool = False,
     wait: bool = True,
 ) -> Sandbox:
     return _client().sandboxes.create(
@@ -311,6 +357,7 @@ def create_sandbox(
         ports=ports,
         mounts=mounts,
         labels=labels,
+        desktop=desktop,
         wait=wait,
     )
 

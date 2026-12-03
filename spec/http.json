@@ -1,5 +1,5 @@
 {
-  "$comment": "How both SDKs retry control-plane requests. scripts/generate-spec.mjs writes packages/disk/src/generated/http-spec.ts and python/archil/_http_spec.py from it; packages/disk/src/http-core.ts and python/archil/_http_core.py make the decisions with these values, and spec/operations.json says which retry each call takes.",
+  "$comment": "How both SDKs retry control-plane requests. scripts/generate-spec.mjs writes packages/disk/src/generated/http-spec.ts and python/archil/_http_spec.py from it; packages/disk/src/http-core.ts and python/archil/_http_core.py make the decisions with these values, and spec/operations.json says which retry each call takes. commandRequestTimeoutMs: how long a call that waits for a command (an exec) waits for its response, past the 5-minute exec limit plus the VM's start-up.",
   "constants": {
     "maxRetries": 3,
     "retryBaseMs": 100,
@@ -10,6 +10,7 @@
     "throttleCapMs": 10000,
     "minRetryAfterMs": 100,
     "defaultMaxThrottleWaitSeconds": 10,
-    "throttleWarningIntervalMs": 60000
+    "throttleWarningIntervalMs": 60000,
+    "commandRequestTimeoutMs": 360000
   }
 }

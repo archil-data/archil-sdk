@@ -1,7 +1,7 @@
 """Drop-in agent tools for Archil disks.
 
 Turn a disk — or a multi-disk workspace — into a ready-made filesystem toolset
-(read_file, write_file, delete_file, list_files, grep, run_bash) for popular
+(read_file, write_file, delete_file, list_files, glob, grep, run_bash) for popular
 agent frameworks::
 
     tools = disk.agent_tools()

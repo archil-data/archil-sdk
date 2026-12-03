@@ -11,7 +11,9 @@ import type {
   PutObjectResult,
   S3Object,
 } from "./disk.js";
-import type { ExecMount, ExecMountSpec, ExecOptions } from "./archil.js";
+import type { ExecMount, ExecMountSpec, ExecOptions, ExecStreamOptions } from "./archil.js";
+import { type ExecVmOptions, execVmBody } from "./exec-options.js";
+import type { SandboxProcess } from "./sandbox-process.js";
 import { ArchilApiError } from "./errors.js";
 import type { FileSystem } from "./filesystem.js";
 import { toSegments } from "./paths.js";
@@ -22,6 +24,14 @@ import { toSegments } from "./paths.js";
 export interface WorkspaceExecCapable {
   exec(opts: ExecOptions): Promise<ExecResult>;
 }
+
+/** A client that also streams execs, as an `Archil` client does. */
+interface WorkspaceStreamExecCapable {
+  exec(opts: ExecStreamOptions): Promise<SandboxProcess>;
+}
+
+/** Options for a streamed `workspace.exec`: exec's VM options plus the process options `sandbox.run()` takes. */
+export type WorkspaceExecStreamOptions = Omit<ExecStreamOptions, "disks" | "command">;
 
 function isExecMountSpec(m: ExecMount): m is ExecMountSpec {
   return typeof m === "object" && m !== null && "disk" in m;
@@ -401,7 +411,18 @@ export class Workspace implements FileSystem {
     } as GrepResult;
   }
 
-  exec(command: string): Promise<ExecResult> {
+  /** Run a command with every disk mounted at `/mnt/archil/<name>`. Takes exec's VM options. */
+  exec(command: string, options?: ExecVmOptions & { stream?: false }): Promise<ExecResult>;
+  /**
+   * Run a command with every disk mounted and stream its input and output, as
+   * a streamed `archil.exec` does. Takes the process options `sandbox.run()`
+   * takes. Requires Node.js or Bun.
+   */
+  exec(command: string, options: WorkspaceExecStreamOptions): Promise<SandboxProcess>;
+  exec(
+    command: string,
+    options?: (ExecVmOptions & { stream?: false }) | WorkspaceExecStreamOptions,
+  ): Promise<ExecResult | SandboxProcess> {
     const disks: Record<string, ExecMount> = {};
     for (const [name, entry] of this.mounts) {
       const hasMountOptions =
@@ -421,6 +442,9 @@ export class Workspace implements FileSystem {
           }
         : entry.disk;
     }
-    return this.client.exec({ disks, command });
+    if (options?.stream) {
+      return (this.client as unknown as WorkspaceStreamExecCapable).exec({ ...options, disks, command });
+    }
+    return this.client.exec({ ...execVmBody(options), disks, command });
   }
 }

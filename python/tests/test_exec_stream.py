@@ -15,6 +15,7 @@ import archil._archil as archil_module
 from archil import Archil, ArchilApiError, ExecMountSpec, SandboxEgressPolicy, SandboxEgressRule, SandboxEgressTransform, SandboxNetwork
 from archil_api_types import process_pb2 as pb
 from conftest import CP_BASE, S3_BASE, ok_envelope
+from test_disk_ops import DISK_JSON
 
 
 class ExecEndpoint:
@@ -244,3 +245,83 @@ async def test_an_exec_handshake_refused_as_unavailable_is_retried(client, monke
     process = await client.exec.aio(stream=True, command="true")
     assert attempts == 2
     await process.disconnect.aio()
+
+
+@pytest.mark.asyncio
+async def test_disk_disks_and_workspace_exec_stream_with_each_disk_where_their_waiting_forms_mount_it(monkeypatch, router):
+    ExecEndpoint.instances = []
+    ExecEndpoint.refuse = None
+
+    async def open_socket(url: str, subprotocols: list[str], headers: dict[str, str]) -> ExecEndpoint:
+        return ExecEndpoint(url, subprotocols, headers)
+
+    monkeypatch.setattr(archil_module, "_open_exec_socket", open_socket)
+    router.set(lambda request: ok_envelope({**DISK_JSON, "id": request.url.path.rsplit("/", 1)[-1]}))
+    client = Archil(
+        api_key="key-secret",
+        region="aws-us-east-1",
+        base_url=CP_BASE,
+        s3_base_url=S3_BASE,
+        _http_transport=httpx.MockTransport(router.handle),
+    )
+    disk = await client.disks.get.aio("dsk-0123456789abcdef")
+
+    from_disk = await disk.exec.aio("cat", stream=True, env={"A": "1"}, vcpu_count=2)
+    await client.disks.exec.aio("dsk-fedcba9876543210", "true", stream=True, cwd="/tmp")
+    await client.workspace({"data": disk}).exec.aio("ls", stream=True, base_image="python:3.12")
+
+    opened = [frame.exec for frame in ExecEndpoint.instances[0].sent if frame.WhichOneof("body") == "exec"]
+    mounts = [[(mount.disk_id, mount.path) for mount in request.sandbox.mounts] for request in opened]
+    # disk.exec and disks.exec mount the disk at /mnt/archil itself, where the command starts.
+    assert mounts[0] == [("dsk-0123456789abcdef", "/mnt/archil")]
+    assert mounts[1] == [("dsk-fedcba9876543210", "/mnt/archil")]
+    # A workspace mounts each disk at /mnt/archil/<name>.
+    assert mounts[2] == [("dsk-0123456789abcdef", "/mnt/archil/data")]
+    assert (opened[0].start.command, dict(opened[0].start.env), opened[0].sandbox.vcpus) == ("cat", {"A": "1"}, 2)
+    assert opened[1].start.cwd == "/tmp"
+    assert opened[2].sandbox.base_image == "python:3.12"
+
+    await from_disk.send_input.aio("hi")
+    await from_disk.close_stdin.aio()
+    assert (await from_disk.wait.aio()).stdout == "hi"
+    await client.close.aio()
+
+
+def test_a_waiting_exec_waits_past_the_client_timeout_for_its_command(router):
+    timeouts: dict[str, Any] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        timeouts[request.url.path] = request.extensions["timeout"]["read"]
+        if request.url.path.endswith("/exec"):
+            return ok_envelope({"exitCode": 0, "stdout": "", "stderr": "", "timing": {"totalMs": 0, "queueMs": 0, "executeMs": 0}})
+        return ok_envelope(DISK_JSON)
+
+    router.set(handler)
+    client = Archil(
+        api_key="key-test",
+        region="aws-us-east-1",
+        base_url=CP_BASE,
+        s3_base_url=S3_BASE,
+        timeout=30,
+        _http_transport=httpx.MockTransport(router.handle),
+    )
+    disk = client.disks.get("dsk-1")
+    disk.exec("sleep 120")
+    client.exec(command="sleep 120", disks={"data": disk})
+    client.workspace({"data": disk}).exec("sleep 120")
+
+    # Other calls keep the client's timeout; an exec waits for its command, up to past the exec limit.
+    assert timeouts["/api/disks/dsk-1"] == 30
+    assert timeouts["/api/disks/dsk-1/exec"] == 360
+    assert timeouts["/api/exec"] == 360
+
+    unlimited = Archil(
+        api_key="key-test",
+        region="aws-us-east-1",
+        base_url=CP_BASE,
+        s3_base_url=S3_BASE,
+        timeout=None,
+        _http_transport=httpx.MockTransport(router.handle),
+    )
+    unlimited.exec(command="sleep 1")
+    assert timeouts["/api/exec"] is None

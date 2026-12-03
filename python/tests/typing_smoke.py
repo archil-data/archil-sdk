@@ -92,6 +92,15 @@ def sync_usage() -> None:
         network=SandboxNetwork(egress=SandboxEgressPolicy(default="deny", allow=["pypi.org"])),
     )
     _network = sandbox.update_network(SandboxNetwork())
+    desk = client.sandboxes.create(desktop=True)
+    _desktop_token: str = desk.desktop.start().token
+    _link: str = desk.desktop.share()
+    _shot: bytes = desk.desktop.screenshot()
+    _desktop_size: archil.DesktopSize = desk.desktop.size()
+    desk.desktop.click(10, 20, button="right", double=True)
+    desk.desktop.scroll("down", 2)
+    _disk_page: archil.DiskPage = client.disks.list_page(limit=10)
+    _ready: archil.Disk = disk.wait_until_ready(timeout=60)
     image: Image = client.images.build(
         source="ghcr.io/acme/app:v1", registry_auth=RegistryAuth(username="bot", password="secret"), timeout=600
     )
@@ -212,6 +221,15 @@ async def async_usage() -> None:
         await (await sandbox.stop.aio()).delete.aio()
         streamed: SandboxProcess = await client.exec.aio(stream=True, command="cat", cwd="/workspace")
         await streamed.kill.aio()
+        disk = await client.disks.get.aio("dsk-1")
+        disk_stream: SandboxProcess = await disk.exec.aio("cat", stream=True, env={"A": "1"})
+        await disk_stream.kill.aio()
+        by_id_stream: SandboxProcess = await client.disks.exec.aio("dsk-1", "cat", stream=True)
+        await by_id_stream.kill.aio()
+        workspace_stream: SandboxProcess = await client.workspace({"data": disk}).exec.aio("ls", stream=True)
+        await workspace_stream.kill.aio()
+        _by_id: archil.ExecResult = await client.disks.exec.aio("dsk-1", "nproc", vcpu_count=2)
+        _ws_exec: archil.ExecResult = await client.workspace({"data": disk}).exec.aio("ls", base_image="python:3.12")
         process = await sandbox.run.aio("cat", cwd="/workspace")
         await process.close_stdin.aio()
         async for output in process.output.aio():

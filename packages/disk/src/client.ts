@@ -3,6 +3,7 @@ import type { ConnectionOptions } from "node:tls";
 import { createClient, type ApiClient } from "./api-fetch.js";
 import { resolveBaseUrl } from "./regions.js";
 import { USER_AGENT } from "./version.js";
+import { COMMAND_REQUEST_TIMEOUT_MS } from "./generated/http-spec.js";
 
 export type { ApiClient };
 
@@ -21,6 +22,7 @@ export interface ApiClientOptions {
   baseUrl?: string;
   tls?: ArchilTlsOptions;
   maxThrottleWait?: number;
+  timeout?: number;
 }
 
 function isNodeRuntime(): boolean {
@@ -129,6 +131,10 @@ function getSharedTransport(key: string, ca?: Buffer[]): Promise<PooledTransport
       allowH2: true,
       connections: CONTROL_PLANE_CONNECTIONS,
       keepAliveTimeout: IDLE_SESSION_TIMEOUT_MS,
+      // An exec's response waits for its command, which can run to the exec
+      // limit; Undici's default 300-second timeouts would cut it off first.
+      headersTimeout: COMMAND_REQUEST_TIMEOUT_MS,
+      bodyTimeout: COMMAND_REQUEST_TIMEOUT_MS,
       ...(ca === undefined ? {} : { connect: { ca } }),
     }).compose(bufferRequestBodies);
     return { fetch, dispatcher };
@@ -236,6 +242,7 @@ export function createApiClient(opts: ApiClientOptions): ApiClient {
     baseUrl,
     fetch: createPooledFetch(baseUrl, authorization, opts.tls),
     maxThrottleWait: opts.maxThrottleWait,
+    timeout: opts.timeout,
     headers: {
       Authorization: authorization,
       // Identifies the JS SDK (and its version) to the control plane. Honored

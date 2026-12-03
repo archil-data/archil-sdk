@@ -7,7 +7,7 @@ import { test } from "vitest";
 import assert from "node:assert/strict";
 import { ArchilApiError } from "../src/errors.js";
 import { toSegments } from "../src/paths.js";
-import { Workspace } from "../src/workspace.js";
+import { Workspace, type WorkspaceExecCapable } from "../src/workspace.js";
 
 type Calls = Record<string, string | undefined>;
 type FakeDisk = {
@@ -73,7 +73,7 @@ const ws = (mounts: Record<string, any>) =>
         stderr: "",
         timing: { totalMs: 0, queueMs: 0, executeMs: 0 },
       }),
-    },
+    } as unknown as WorkspaceExecCapable,
     mounts,
   );
 

@@ -173,6 +173,7 @@ def test_tool_set_names(client):
         "write_file",
         "delete_file",
         "list_files",
+        "glob",
         "grep",
         "run_bash",
     }
@@ -434,6 +435,7 @@ def test_openai_agents_adapter_shapes_tools(client):
         "write_file",
         "delete_file",
         "list_files",
+        "glob",
         "grep",
         "run_bash",
     }
@@ -448,6 +450,7 @@ def test_langchain_adapter_shapes_tools(client):
         "write_file",
         "delete_file",
         "list_files",
+        "glob",
         "grep",
         "run_bash",
     }
@@ -536,3 +539,26 @@ async def test_langchain_tool_call_drives_our_tool(client, fleet):
         msg = await tools[tc["name"]].ainvoke(tc)  # StructuredTool.ainvoke(ToolCall) -> ToolMessage
         assert "Wrote" in msg.content
     assert fleet.disks["dsk-1"]["lc.txt"] == b"by langchain"
+
+
+async def test_glob_finds_files_by_pattern_and_skips_git(client, fleet):
+    store = fleet.disks["dsk-1"]
+    for key in ("src/app.ts", "src/lib/util.ts", "src/lib/util.js", "README.md", ".git/config.ts"):
+        store[key] = b"x"
+    glob = _tool(client.disks.get("dsk-1").agent_tools(), "glob")
+
+    assert await glob.invoke({"pattern": "*.ts"}) == "/src/app.ts\n/src/lib/util.ts"
+    assert await glob.invoke({"pattern": "src/**/*.{ts,js}"}) == "/src/app.ts\n/src/lib/util.js\n/src/lib/util.ts"
+    assert await glob.invoke({"pattern": "*.ts", "path": "/src/lib"}) == "/src/lib/util.ts"
+    assert await glob.invoke({"pattern": "*.py"}) == "No files found"
+    limited = await glob.invoke({"pattern": "**/*", "limit": "1"})
+    assert limited.startswith("/README.md\n\n(Results truncated: showing first 1 results")
+
+
+async def test_workspace_glob_roots_paths_by_disk(client, fleet):
+    fleet.disks["dsk-1"]["reports/q1.csv"] = b"x"
+    fleet.disks["dsk-2"]["cache/q1.csv"] = b"x"
+    ws = client.workspace({"data": client.disks.get("dsk-1"), "cache": client.disks.get("dsk-2")})
+
+    assert await _tool(ws, "glob").invoke({"pattern": "*.csv"}) == "/cache/cache/q1.csv\n/data/reports/q1.csv"
+    assert await _tool(ws, "glob").invoke({"pattern": "*.csv", "path": "/data"}) == "/data/reports/q1.csv"

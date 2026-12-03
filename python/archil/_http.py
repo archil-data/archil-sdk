@@ -1,14 +1,16 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import random
+import ssl
 import sys
 import threading
 import time
 import weakref
 from dataclasses import dataclass
-from typing import Any, Optional, Union
+from typing import Any, Optional, Sequence, Union
 from urllib.parse import quote, urlsplit
 
 import httpx
@@ -24,7 +26,12 @@ from ._http_core import (
     Wait,
     retry_delay_ms,
 )
-from ._http_spec import DEFAULT_MAX_THROTTLE_WAIT_SECONDS, MAX_RETRIES, TRANSIENT_STATUSES
+from ._http_spec import (
+    COMMAND_REQUEST_TIMEOUT_MS,
+    DEFAULT_MAX_THROTTLE_WAIT_SECONDS,
+    MAX_RETRIES,
+    TRANSIENT_STATUSES,
+)
 from ._version import USER_AGENT
 from .errors import ArchilApiError
 
@@ -66,7 +73,7 @@ class _SharedClientEntry:
 # naturally converge on synchronicity's package-wide background loop.
 _shared_cp_clients: weakref.WeakKeyDictionary[
     asyncio.AbstractEventLoop,
-    dict[tuple[str, str], _SharedClientEntry],
+    dict[tuple[str, str, str], _SharedClientEntry],
 ] = weakref.WeakKeyDictionary()
 _shared_cp_clients_lock = threading.Lock()
 
@@ -95,12 +102,28 @@ def _origin(url: str) -> str:
     return f"{parsed.scheme.lower()}://{parsed.netloc.lower()}"
 
 
+TlsCa = Union[str, bytes, Sequence[Union[str, bytes]]]
+
+
+def tls_context(ca: TlsCa) -> tuple[ssl.SSLContext, str]:
+    """An SSL context that trusts exactly the given PEM CA certificates (in place
+    of the system's), with certificate and hostname verification on, and a key
+    identifying that set of certificates."""
+    certificates = [ca] if isinstance(ca, (str, bytes)) else list(ca)
+    pem = "\n".join(c.decode("ascii") if isinstance(c, bytes) else c for c in certificates)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.load_verify_locations(cadata=pem)
+    return context, hashlib.sha256(pem.encode("ascii")).hexdigest()
+
+
 def _acquire_shared_cp_client(
     base_url: str,
     headers: dict[str, str],
-) -> tuple[httpx.AsyncClient, tuple[asyncio.AbstractEventLoop, tuple[str, str], _SharedClientEntry]]:
+    tls: Optional[tuple[ssl.SSLContext, str]] = None,
+) -> tuple[httpx.AsyncClient, tuple[asyncio.AbstractEventLoop, tuple[str, str, str], _SharedClientEntry]]:
     loop = asyncio.get_running_loop()
-    key = (_origin(base_url), headers["Authorization"])
+    # Clients that trust different CAs never share connections.
+    key = (_origin(base_url), headers["Authorization"], tls[1] if tls else "")
 
     with _shared_cp_clients_lock:
         clients = _shared_cp_clients.setdefault(loop, {})
@@ -112,6 +135,7 @@ def _acquire_shared_cp_client(
                     http2=True,
                     limits=_CONTROL_PLANE_LIMITS,
                     timeout=None,
+                    verify=tls[0] if tls else True,
                 )
             )
             clients[key] = entry
@@ -121,7 +145,7 @@ def _acquire_shared_cp_client(
 
 
 async def _release_shared_cp_client(
-    handle: tuple[asyncio.AbstractEventLoop, tuple[str, str], _SharedClientEntry],
+    handle: tuple[asyncio.AbstractEventLoop, tuple[str, str, str], _SharedClientEntry],
 ) -> None:
     loop, key, entry = handle
     should_close = False
@@ -159,8 +183,10 @@ class _Transport:
         transport: Optional[httpx.AsyncBaseTransport] = None,
         timeout: Optional[float] = DEFAULT_TIMEOUT,
         max_throttle_wait: float = DEFAULT_MAX_THROTTLE_WAIT,
+        tls_ca: Optional[TlsCa] = None,
     ) -> None:
         self._base_url = base_url.rstrip("/")
+        self._tls = tls_context(tls_ca) if tls_ca is not None else None
         self._max_throttle_wait = max_throttle_wait
         self._s3_base_url = (s3_base_url or "").rstrip("/")
         self._headers = {"Authorization": _auth_header(api_key), "User-Agent": USER_AGENT}
@@ -170,7 +196,7 @@ class _Transport:
         self._timeout = timeout
         self._cp: Optional[httpx.AsyncClient] = None
         self._cp_pool_handle: Optional[
-            tuple[asyncio.AbstractEventLoop, tuple[str, str], _SharedClientEntry]
+            tuple[asyncio.AbstractEventLoop, tuple[str, str, str], _SharedClientEntry]
         ] = None
         self._s3: Optional[httpx.AsyncClient] = None
 
@@ -180,6 +206,7 @@ class _Transport:
                 self._cp, self._cp_pool_handle = _acquire_shared_cp_client(
                     self._base_url,
                     self._headers,
+                    self._tls,
                 )
             else:
                 self._cp = httpx.AsyncClient(
@@ -202,6 +229,7 @@ class _Transport:
                 headers=self._headers,
                 transport=self._transport,
                 timeout=self._timeout,
+                verify=self._tls[0] if self._tls else True,
             )
         return self._s3
 
@@ -213,6 +241,7 @@ class _Transport:
         retry: RetryMode,
         retry_with_body: Optional[RetryMode] = None,
         wait_for_capacity: bool = False,
+        waits_for_command: bool = False,
         params: Optional[dict] = None,
         json: Optional[Any] = None,
         headers: Optional[dict[str, str]] = None,
@@ -229,7 +258,16 @@ class _Transport:
             headers=headers,
             retry=mode,
             wait_for_capacity=wait_for_capacity,
+            timeout=self._command_timeout() if waits_for_command else self._timeout,
         )
+
+    def _command_timeout(self) -> Optional[float]:
+        """The request timeout for a call whose response waits for a command (an
+        exec): at least COMMAND_REQUEST_TIMEOUT_MS, so the command can run to the
+        exec limit; no limit when the client has none."""
+        if self._timeout is None:
+            return None
+        return max(self._timeout, COMMAND_REQUEST_TIMEOUT_MS / 1000)
 
     async def _request_envelope(
         self,
@@ -241,6 +279,7 @@ class _Transport:
         headers: Optional[dict[str, str]] = None,
         retry: _RetryMode = "none",
         wait_for_capacity: bool = False,
+        timeout: Optional[float] = None,
     ) -> Optional[dict]:
         # Drop None-valued query params so optional args don't serialize as "None".
         clean_params = {k: v for k, v in (params or {}).items() if v is not None} or None
@@ -262,7 +301,7 @@ class _Transport:
                     params=clean_params,
                     json=json,
                     headers=headers,
-                    timeout=self._timeout,
+                    timeout=timeout,
                 )
             except _CONNECT_ERRORS:
                 failure = sys.exc_info()[1]

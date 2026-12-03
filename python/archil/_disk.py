@@ -3,8 +3,9 @@ from __future__ import annotations
 import asyncio
 import time
 import uuid
+import warnings
 from email.utils import parsedate_to_datetime
-from typing import Any, AsyncIterator, List, Literal, Optional, Union
+from typing import Any, AsyncIterator, Awaitable, Callable, List, Literal, Optional, Union, overload
 from xml.etree.ElementTree import ParseError
 
 from . import _operations as ops
@@ -36,6 +37,7 @@ from ._models import (
     S3Object,
     S3User,
     SandboxNetwork,
+    SandboxTerminal,
     ShareUrl,
     UploadPart,
     completed_exec,
@@ -51,12 +53,26 @@ from ._s3xml import (
     parse_list_objects,
     parse_list_parts,
 )
+from ._sandbox_process import _SandboxProcess
 from .errors import ArchilS3Error, parse_s3_error
 
 # Imported at runtime (not under TYPE_CHECKING) so the synchronicity stub
 # generator can resolve agent_tools()'s return type. The agent_tools package
 # imports _disk lazily, so this does not create an import cycle.
 from .agent_tools import AgentToolset
+
+# A client's streamed exec (Archil._exec_stream), which disks reach through
+# their client.
+ExecStream = Callable[..., Awaitable[_SandboxProcess]]
+
+
+async def stream_disk_exec(exec_stream: Optional[ExecStream], disk_id: str, **options: Any) -> _SandboxProcess:
+    """Stream an exec of one disk, mounted at /mnt/archil (the empty mount key),
+    where a non-streamed exec mounts it and where the command starts."""
+    if exec_stream is None:
+        raise RuntimeError("A streamed exec needs a disk from an Archil client")
+    return await exec_stream(disks={"": disk_id}, **options)
+
 
 # Headers the S3 gateway accepts to set POSIX mode/owner on newly created
 # objects (see fshandler `x-archil-*` PutObject attrs).
@@ -144,10 +160,18 @@ class _Disk:
     directly to block (``disk.put_object(...)``), or use the ``.aio`` attribute
     to get a coroutine (``await disk.put_object.aio(...)``)."""
 
-    def __init__(self, transport: _Transport, region: str, data: DiskData) -> None:
+    def __init__(
+        self,
+        transport: _Transport,
+        region: str,
+        data: DiskData,
+        exec_stream: Optional[ExecStream] = None,
+    ) -> None:
         self._transport = transport
         self._archil_region = region
         self._data = data
+        # The client's streamed exec, which a streamed exec() of this disk uses.
+        self._exec_stream = exec_stream
 
     def __repr__(self) -> str:
         return f"Disk(id={self._data.id!r}, name={self._data.name!r}, status={self._data.status!r})"
@@ -358,21 +382,30 @@ class _Disk:
         await ops.delete_disk(self._transport, id=self.id)
 
     async def refresh(self) -> "_Disk":
-        """Re-fetch this disk and return a fresh snapshot. A ``Disk`` is immutable,
-        so the returned object reflects the current state — the original is
-        unchanged. Rebind: ``disk = disk.refresh()``."""
-        data = (await ops.get_disk(self._transport, id=self.id))["data"]
-        return _Disk(self._transport, self._archil_region, DiskData.from_json(data))
+        """Deprecated: fetch the disk again with ``get_disk(disk.id)`` instead.
+
+        Re-fetch this disk and return a fresh snapshot; the original is unchanged."""
+        warnings.warn(
+            "Disk.refresh() is deprecated; fetch the disk again with get_disk(disk.id).",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        return await _fetch_disk(self)
 
     async def wait_until_ready(
         self, *, timeout: float = 300.0, poll_interval: float = 2.0
     ) -> "_Disk":
-        """Poll until this disk reaches ``available`` and return the ready
+        """Deprecated: a disk is ready to use as soon as it's created.
+
+        Poll until this disk reaches ``available`` and return the ready
         snapshot. Raises ``RuntimeError`` if it reaches a terminal failure state
         (``failed`` / ``deleted``) and ``TimeoutError`` if it isn't ready within
-        ``timeout`` seconds.
-
-        Async: ``disk = await disk.wait_until_ready.aio()``."""
+        ``timeout`` seconds."""
+        warnings.warn(
+            "Disk.wait_until_ready() is deprecated; a disk is ready to use as soon as it's created.",
+            DeprecationWarning,
+            stacklevel=2,
+        )
         deadline = time.monotonic() + timeout
         disk = self
         while True:
@@ -383,9 +416,40 @@ class _Disk:
             if time.monotonic() >= deadline:
                 raise TimeoutError(f"Disk {disk.id} not ready after {timeout}s (status {disk.status!r})")
             await asyncio.sleep(poll_interval)
-            disk = await disk.refresh()
+            disk = await _fetch_disk(disk)
 
     # --- Compute -----------------------------------------------------------
+
+    @overload
+    async def exec(
+        self,
+        command: str,
+        *,
+        base_image: Optional[str] = None,
+        image_id: Optional[str] = None,
+        vcpu_count: Optional[int] = None,
+        mem_size_mib: Optional[int] = None,
+        network: Optional[SandboxNetwork] = None,
+        stream: Literal[False] = False,
+    ) -> ExecResult: ...
+
+    @overload
+    async def exec(
+        self,
+        command: str,
+        *,
+        stream: Literal[True],
+        base_image: Optional[str] = None,
+        image_id: Optional[str] = None,
+        vcpu_count: Optional[int] = None,
+        mem_size_mib: Optional[int] = None,
+        network: Optional[SandboxNetwork] = None,
+        cwd: Optional[str] = None,
+        env: Optional[dict[str, str]] = None,
+        terminal: Union[bool, SandboxTerminal] = False,
+        timeout_seconds: Optional[int] = None,
+        collect_output: bool = True,
+    ) -> _SandboxProcess: ...
 
     async def exec(
         self,
@@ -396,7 +460,13 @@ class _Disk:
         vcpu_count: Optional[int] = None,
         mem_size_mib: Optional[int] = None,
         network: Optional[SandboxNetwork] = None,
-    ) -> ExecResult:
+        stream: bool = False,
+        cwd: Optional[str] = None,
+        env: Optional[dict[str, str]] = None,
+        terminal: Union[bool, SandboxTerminal] = False,
+        timeout_seconds: Optional[int] = None,
+        collect_output: bool = True,
+    ) -> Union[ExecResult, _SandboxProcess]:
         """Execute a command in a container with this disk mounted. Blocks until
         the command completes and returns stdout, stderr, and exit code.
 
@@ -407,7 +477,29 @@ class _Disk:
         Without either, the command runs in Archil's exec image.
         ``vcpu_count`` (1-32, default 2) and ``mem_size_mib`` (256-65536,
         default 4096) size the VM. ``network`` sets an egress policy (not
-        available on free plans)."""
+        available on free plans).
+
+        With ``stream=True``, returns once the command has started, with the
+        handle ``sandbox.run()`` returns: iterate its ``output()``, send it
+        input, and ``wait()`` for its exit. The disk is mounted at
+        ``/mnt/archil``, where the command starts, as without streaming. It also
+        takes ``run()``'s process options."""
+        if stream:
+            return await stream_disk_exec(
+                self._exec_stream,
+                self.id,
+                command=command,
+                base_image=base_image,
+                image_id=image_id,
+                vcpu_count=vcpu_count,
+                mem_size_mib=mem_size_mib,
+                network=network,
+                cwd=cwd,
+                env=env,
+                terminal=terminal,
+                timeout_seconds=timeout_seconds,
+                collect_output=collect_output,
+            )
         envelope = await ops.exec_disk(
             self._transport,
             id=self.id,
@@ -499,7 +591,7 @@ class _Disk:
     def agent_tools(self, *, tools: Optional[List[str]] = None) -> "AgentToolset":
         """Build a filesystem toolset for this disk that drops into popular agent
         frameworks. The returned toolset exposes ``read_file``, ``write_file``,
-        ``delete_file``, ``list_files``, ``grep``, and ``run_bash`` over the disk,
+        ``delete_file``, ``list_files``, ``glob``, ``grep``, and ``run_bash`` over the disk,
         which the tools address from a ``/`` root.
 
             agent = Agent(tools=disk.agent_tools().for_openai_agents())
@@ -1134,3 +1226,9 @@ class _DiskMultipart:
             delimiter=parsed["delimiter"],
             max_uploads=parsed["max_uploads"],
         )
+
+
+async def _fetch_disk(disk: "_Disk") -> "_Disk":
+    """Fetch ``disk`` again and return the current snapshot."""
+    data = (await ops.get_disk(disk._transport, id=disk.id))["data"]
+    return _Disk(disk._transport, disk._archil_region, DiskData.from_json(data), disk._exec_stream)

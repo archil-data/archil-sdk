@@ -69,7 +69,7 @@ async def set_allowed_ips(transport: _Transport, *, id: str | int, body: dict[st
 
 
 async def exec_disk(transport: _Transport, *, id: str | int, body: schemas.ExecDiskRequest, params: Optional[dict[str, Any]] = None, headers: Optional[dict[str, str]] = None, wait_for_capacity: Optional[bool] = None) -> schemas.ApiResponseExecDisk | schemas.ApiResponseExecAccepted:
-    return cast("schemas.ApiResponseExecDisk | schemas.ApiResponseExecAccepted", await transport.call_operation("POST", f"/api/disks/{_segment(id)}/exec", retry="connect", wait_for_capacity=False if wait_for_capacity is None else wait_for_capacity, params=params, json=body, headers=headers))
+    return cast("schemas.ApiResponseExecDisk | schemas.ApiResponseExecAccepted", await transport.call_operation("POST", f"/api/disks/{_segment(id)}/exec", retry="connect", wait_for_capacity=False if wait_for_capacity is None else wait_for_capacity, waits_for_command=True, params=params, json=body, headers=headers))
 
 
 async def grep_disk(transport: _Transport, *, id: str | int, body: schemas.GrepDiskRequest, params: Optional[dict[str, Any]] = None, headers: Optional[dict[str, str]] = None, wait_for_capacity: Optional[bool] = None) -> schemas.ApiResponseGrepDisk:
@@ -81,7 +81,7 @@ async def create_share_url(transport: _Transport, *, id: str | int, body: schema
 
 
 async def exec(transport: _Transport, *, body: schemas.ExecRequest, params: Optional[dict[str, Any]] = None, headers: Optional[dict[str, str]] = None, wait_for_capacity: Optional[bool] = None) -> schemas.ApiResponseExec | schemas.ApiResponseExecAccepted:
-    return cast("schemas.ApiResponseExec | schemas.ApiResponseExecAccepted", await transport.call_operation("POST", "/api/exec", retry="connect", wait_for_capacity=False if wait_for_capacity is None else wait_for_capacity, params=params, json=body, headers=headers))
+    return cast("schemas.ApiResponseExec | schemas.ApiResponseExecAccepted", await transport.call_operation("POST", "/api/exec", retry="connect", wait_for_capacity=False if wait_for_capacity is None else wait_for_capacity, waits_for_command=True, params=params, json=body, headers=headers))
 
 
 async def get_image(transport: _Transport, *, image_id: str | int, params: Optional[dict[str, Any]] = None, headers: Optional[dict[str, str]] = None, wait_for_capacity: Optional[bool] = None) -> schemas.ApiResponseImage:

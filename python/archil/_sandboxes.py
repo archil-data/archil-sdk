@@ -6,6 +6,7 @@ from . import _operations as ops
 from ._http import _Transport
 from ._models import SandboxData, SandboxMountSpec, SandboxNetwork, SandboxTimeoutAction
 from ._sandbox import _Sandbox
+from ._sandbox_desktop import DESKTOP_IMAGE, DESKTOP_MAX_TTL_SECONDS, DESKTOP_MEMORY_MIB, DESKTOP_VCPUS
 
 # Server-side maximum page size for GET /api/sandboxes.
 _SANDBOX_PAGE_LIMIT = 100
@@ -72,8 +73,20 @@ class _Sandboxes:
         ports: Optional[list[int]] = None,
         mounts: Optional[list[SandboxMountSpec]] = None,
         labels: Optional[dict[str, str]] = None,
+        desktop: bool = False,
         wait: bool = True,
     ) -> _Sandbox:
+        """Create a sandbox. ``desktop=True`` creates a desktop sandbox: unless
+        set here, it uses the desktop image, 2 vCPUs, 4 GiB, no idle expiry
+        (viewer traffic doesn't count as activity), and a 4-hour session cap.
+        Start it with ``sandbox.desktop.start()``."""
+        if desktop:
+            if base_image is None and image_id is None:
+                base_image = DESKTOP_IMAGE
+            vcpu_count = DESKTOP_VCPUS if vcpu_count is None else vcpu_count
+            mem_size_mib = DESKTOP_MEMORY_MIB if mem_size_mib is None else mem_size_mib
+            idle_ttl_seconds = 0 if idle_ttl_seconds is None else idle_ttl_seconds
+            max_ttl_seconds = DESKTOP_MAX_TTL_SECONDS if max_ttl_seconds is None else max_ttl_seconds
         body: Any = {
             key: value
             for key, value in {

@@ -260,7 +260,8 @@ def test_refresh_returns_fresh_snapshot(archil, router):
     d = archil.disks.get("dsk-1")
     assert d.status == "creating"
     state["status"] = "available"
-    d2 = d.refresh()
+    with pytest.warns(DeprecationWarning, match="refresh"):
+        d2 = d.refresh()
     assert d2.status == "available"
     assert d.status == "creating"  # original snapshot is immutable
 
@@ -269,7 +270,8 @@ def test_wait_until_ready(archil, router):
     seq = iter(["creating", "creating", "available"])
     router.set(lambda req: ok_envelope({**DISK_JSON, "status": next(seq)}))
     d = archil.disks.get("dsk-1")
-    ready = d.wait_until_ready(poll_interval=0.0, timeout=10)
+    with pytest.warns(DeprecationWarning, match="wait_until_ready"):
+        ready = d.wait_until_ready(poll_interval=0.0, timeout=10)
     assert ready.status == "available"
 
 
@@ -279,5 +281,14 @@ def test_wait_until_ready_terminal_failure(archil, router, terminal):
     # rather than spin to the timeout.
     router.set(lambda req: ok_envelope({**DISK_JSON, "status": terminal}))
     d = archil.disks.get("dsk-1")
-    with pytest.raises(RuntimeError, match="terminal status"):
+    with pytest.warns(DeprecationWarning), pytest.raises(RuntimeError, match="terminal status"):
         d.wait_until_ready(poll_interval=0.0, timeout=10)
+
+
+def test_list_page_fetches_one_page_with_its_cursor(archil, router):
+    router.set(lambda req: ok_envelope([_disk(1), _disk(2)], next_cursor="c1"))
+    page = archil.disks.list_page(limit=2, cursor="c0", name=None)
+    assert [d.id for d in page.disks] == ["dsk-1", "dsk-2"]
+    assert page.next_cursor == "c1"
+    assert len(router.requests) == 1
+    assert router.requests[0].query == {"limit": "2", "cursor": "c0"}
