@@ -39,6 +39,15 @@
       "import": "./dist/internal/tools.mjs",
       "require": "./dist/internal/tools.cjs"
     },
+    "./internal/sandbox": {
+      "types": "./dist/internal/sandbox.d.mts",
+      "node": {
+        "import": "./dist/node/internal/sandbox.mjs",
+        "require": "./dist/node/internal/sandbox.cjs"
+      },
+      "import": "./dist/internal/sandbox.mjs",
+      "require": "./dist/internal/sandbox.cjs"
+    },
     "./tunnel": {
       "types": "./dist/tunnel.d.mts",
       "node": {
