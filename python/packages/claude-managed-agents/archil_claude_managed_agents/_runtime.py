@@ -58,6 +58,7 @@ DEFAULT_MAX_IDLE = "60s"
 DEFAULT_LOG_FORMAT: Literal["text", "json"] = "json"
 _TEMPLATE_VERSION = 1
 _SETUP_SENTINEL = "/var/tmp/.archil-claude-managed-agent-setup"
+_MAX_WEBHOOK_POLL_ATTEMPTS = 8
 
 ClaudeIdleAction = Literal["pause", "stop", "keep-alive"]
 ClaudeTerminatedAction = Literal["stop", "delete", "keep-alive"]
@@ -68,6 +69,10 @@ ClaudeWebhookAction = Literal["dispatched", "resumed", "paused", "stopped", "del
 
 def _worker_pid_file(session_id: str) -> str:
     return f"/var/tmp/archil-ant-worker-{short_hash(session_id)}.pid"
+
+
+def _poller_pid_file(environment_id: str) -> str:
+    return f"/var/tmp/archil-ant-poller-{short_hash(environment_id)}.pid"
 
 
 def build_ant_install_command(version: str = DEFAULT_ANT_VERSION) -> str:
@@ -133,6 +138,7 @@ def build_ant_worker_poll_command(
     max_idle: str = DEFAULT_MAX_IDLE,
     log_format: ClaudeLogFormat = DEFAULT_LOG_FORMAT,
     extra_args: Sequence[str] = (),
+    pid_file: Optional[str] = None,
 ) -> str:
     """Build the command line for ``ant beta:worker poll``."""
     parts = [
@@ -149,7 +155,10 @@ def build_ant_worker_poll_command(
         shlex.quote(log_format),
         *(shlex.quote(arg) for arg in extra_args),
     ]
-    return f"exec {' '.join(parts)}"
+    poll_cmd = " ".join(parts)
+    if not pid_file:
+        return f"exec {poll_cmd}"
+    return f"echo $$ > {shlex.quote(pid_file)} && exec {poll_cmd}"
 
 
 @dataclass
@@ -231,14 +240,18 @@ class ClaudeManagedAgentPollerSandbox:
     """Synchronous handle to an always-on Archil sandbox running ``ant beta:worker poll``."""
 
     sandbox: Sandbox
-    process: SandboxProcess
+    process: Optional[SandboxProcess]
     environment_id: str
     workspace_dir: str
+    reused_process: bool = False
 
     def detach(self) -> None:
-        self.process.disconnect()
+        if self.process is not None:
+            self.process.disconnect()
 
     def wait(self) -> SandboxProcessResult:
+        if self.process is None:
+            raise RuntimeError("Cannot wait on a reused poller process; attach to it or inspect the sandbox.")
         return self.process.wait()
 
     def stop(self) -> Sandbox:
@@ -255,14 +268,18 @@ class AsyncClaudeManagedAgentPollerSandbox:
     """Asynchronous handle to an always-on Archil sandbox running ``ant beta:worker poll``."""
 
     sandbox: Sandbox
-    process: SandboxProcess
+    process: Optional[SandboxProcess]
     environment_id: str
     workspace_dir: str
+    reused_process: bool = False
 
     async def detach(self) -> None:
-        await call_async(self.process.disconnect)
+        if self.process is not None:
+            await call_async(self.process.disconnect)
 
     async def wait(self) -> SandboxProcessResult:
+        if self.process is None:
+            raise RuntimeError("Cannot wait on a reused poller process; attach to it or inspect the sandbox.")
         return await call_async(self.process.wait)
 
     async def stop(self) -> Sandbox:
@@ -615,6 +632,16 @@ class AsyncClaudeManagedAgentRuntime:
         await self._ensure_ant_installed(sandbox)
         await run_setup_commands_once(sandbox, self._setup_commands, sentinel_path=_SETUP_SENTINEL, cwd=workdir)
 
+        pid_file = _poller_pid_file(env_id)
+        if await is_pid_file_running(sandbox, pid_file):
+            return AsyncClaudeManagedAgentPollerSandbox(
+                sandbox=sandbox,
+                process=None,
+                environment_id=env_id,
+                workspace_dir=workdir,
+                reused_process=True,
+            )
+
         proc_env: dict[str, str] = {
             **(dict(env) if env else {}),
             "ANTHROPIC_ENVIRONMENT_ID": env_id,
@@ -630,6 +657,7 @@ class AsyncClaudeManagedAgentRuntime:
             max_idle=idle,
             log_format=self._log_format,
             extra_args=self._extra_args,
+            pid_file=pid_file,
         )
         proc = await call_async(
             sandbox.run,
@@ -644,6 +672,7 @@ class AsyncClaudeManagedAgentRuntime:
             process=proc,
             environment_id=env_id,
             workspace_dir=workdir,
+            reused_process=False,
         )
         if detach:
             await handle.detach()
@@ -719,17 +748,20 @@ class AsyncClaudeManagedAgentRuntime:
                     )
             if poll_on_run_started and self._has_work_credentials():
                 poller = poll_fn if poll_fn is not None else self.work_client.poll
-                work = await poller()
-                if work is not None:
+                for _ in range(_MAX_WEBHOOK_POLL_ATTEMPTS):
+                    work = await poller()
+                    if work is None:
+                        break
                     run = await self.dispatch_work(work, detach=True)
-                    return ClaudeWebhookResult(
-                        handled=True,
-                        action="dispatched",
-                        event=event,
-                        session_id=run.session_id,
-                        sandbox=run.sandbox,
-                        run=run,
-                    )
+                    if not session_id or run.session_id == session_id:
+                        return ClaudeWebhookResult(
+                            handled=True,
+                            action="dispatched",
+                            event=event,
+                            session_id=run.session_id,
+                            sandbox=run.sandbox,
+                            run=run,
+                        )
             if resumed_sandbox is not None:
                 return ClaudeWebhookResult(
                     handled=True,
@@ -973,6 +1005,7 @@ class ClaudeManagedAgentRuntime:
             process=poller.process,
             environment_id=poller.environment_id,
             workspace_dir=poller.workspace_dir,
+            reused_process=poller.reused_process,
         )
 
     def pause(self, session_id: str) -> Optional[Sandbox]:

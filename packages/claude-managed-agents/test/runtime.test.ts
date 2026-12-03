@@ -86,7 +86,7 @@ function createFakeArchil() {
         }
         const record = { command, cwd: opts?.cwd, env: opts?.env, stdin: [] as string[], stdinClosed: false };
         state.runCalls.push(record);
-        if (command.includes("beta:worker run")) {
+        if (command.includes("beta:worker run") || command.includes("beta:worker poll")) {
           state.workerRunning = true;
         }
         return {
@@ -395,7 +395,7 @@ describe("ClaudeManagedAgentRuntime", () => {
     expect(state.status).toBe("stopped");
   });
 
-  it("boots a single-sandbox poller with startPollerSandbox()", async () => {
+  it("boots a single-sandbox poller idempotently with startPollerSandbox()", async () => {
     const fake = createFakeArchil();
     const runtime = createClaudeManagedAgentRuntime({
       client: fake.client,
@@ -406,9 +406,64 @@ describe("ClaudeManagedAgentRuntime", () => {
 
     const poller = await runtime.startPollerSandbox({ detach: true });
     expect(poller.environmentId).toBe("env_123");
+    expect(poller.reusedProcess).toBe(false);
     const state = fake.sandboxes.get("claude-managed-agent-poller")!;
     expect(state.runCalls[0]?.command).toContain("'ant' beta:worker poll --environment-id 'env_123'");
     expect(state.runCalls[0]?.env?.ANTHROPIC_ENVIRONMENT_KEY).toBe("sk-ant-oat01-key");
     expect(state.disconnectedProcesses).toBe(1);
+
+    // A second startPollerSandbox() while the poller is alive reuses it without spawning a duplicate.
+    const second = await runtime.startPollerSandbox({ detach: true });
+    expect(second.reusedProcess).toBe(true);
+    expect(second.process).toBeUndefined();
+    expect(state.runCalls).toHaveLength(1);
+  });
+
+  it("matches webhook sessionId when polling on run_started without dropping other sessions' work", async () => {
+    const fake = createFakeArchil();
+    const secret = `whsec_${Buffer.from("claude-match-secret").toString("base64")}`;
+    const otherWork: ClaudeWorkItem = {
+      type: "work",
+      id: "work_other",
+      environment_id: "env_123",
+      data: { type: "session", id: "sess_other" },
+      secret: { sessions_token: "other_token" },
+    };
+
+    const queue: Array<ClaudeWorkItem | null> = [otherWork, sampleWork, otherWork, null];
+    const fetchMock = vi.fn(async () => {
+      const next = queue.shift() ?? null;
+      return next ? new Response(JSON.stringify(next), { status: 200 }) : new Response(null, { status: 204 });
+    });
+
+    const runtime = createClaudeManagedAgentRuntime({
+      client: fake.client,
+      environmentId: "env_123",
+      environmentKey: "sk-ant-oat01-key",
+      webhookSecret: secret,
+      installAnt: false,
+      fetch: fetchMock as unknown as typeof fetch,
+    });
+
+    const body = JSON.stringify({
+      type: "session.status_run_started",
+      data: { id: "sess_xyz", environment_id: "env_123" },
+    });
+    const matched = await runtime.handleWebhook(body, sign(body, secret), { pollOnRunStarted: true });
+    expect(matched.handled).toBe(true);
+    expect(matched.action).toBe("dispatched");
+    expect(matched.sessionId).toBe("sess_xyz");
+    expect(fake.sandboxes.has(runtime.sandboxName("sess_other"))).toBe(true);
+    expect(fake.sandboxes.has(runtime.sandboxName("sess_xyz"))).toBe(true);
+
+    // When the queue drains without matching work, do not report another session as dispatched.
+    const missBody = JSON.stringify({
+      type: "session.status_run_started",
+      data: { id: "sess_missing", environment_id: "env_123" },
+    });
+    const missed = await runtime.handleWebhook(missBody, sign(missBody, secret), { pollOnRunStarted: true });
+    expect(missed.handled).toBe(false);
+    expect(missed.action).toBe("ignored");
+    expect(missed.sessionId).toBe("sess_missing");
   });
 });

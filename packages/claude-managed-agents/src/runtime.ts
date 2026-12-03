@@ -48,6 +48,7 @@ const DEFAULT_MAX_IDLE = "60s";
 const DEFAULT_LOG_FORMAT = "json";
 const TEMPLATE_VERSION = 1;
 const SETUP_SENTINEL = "/var/tmp/.archil-claude-managed-agent-setup";
+const MAX_WEBHOOK_POLL_ATTEMPTS = 8;
 
 export type ClaudeIdleAction = "pause" | "stop" | "keep-alive";
 export type ClaudeTerminatedAction = "stop" | "delete" | "keep-alive";
@@ -239,27 +240,34 @@ export class ClaudeManagedAgentRun {
 /** Handle to an always-on Archil sandbox running `ant beta:worker poll`. */
 export class ClaudeManagedAgentPollerSandbox {
   readonly sandbox: Sandbox;
-  readonly process: SandboxProcess;
+  readonly process: SandboxProcess | undefined;
   readonly environmentId: string;
   readonly workspaceDir: string;
+  /** True when `ant beta:worker poll` was already running for this environment inside the sandbox. */
+  readonly reusedProcess: boolean;
 
   constructor(input: {
     sandbox: Sandbox;
-    process: SandboxProcess;
+    process?: SandboxProcess;
     environmentId: string;
     workspaceDir: string;
+    reusedProcess?: boolean;
   }) {
     this.sandbox = input.sandbox;
     this.process = input.process;
     this.environmentId = input.environmentId;
     this.workspaceDir = input.workspaceDir;
+    this.reusedProcess = input.reusedProcess ?? false;
   }
 
   async detach(): Promise<void> {
-    await this.process.disconnect();
+    await this.process?.disconnect();
   }
 
   async wait(): Promise<SandboxProcessResult> {
+    if (!this.process) {
+      throw new Error("Cannot wait on a reused poller process; attach to it or inspect the sandbox.");
+    }
     return this.process.wait();
   }
 
@@ -594,6 +602,16 @@ export class ClaudeManagedAgentRuntime {
       abortSignal: options.abortSignal,
     });
 
+    const pidFile = pollerPidFile(environmentId);
+    if (await isPidFileRunning(sandbox, pidFile)) {
+      return new ClaudeManagedAgentPollerSandbox({
+        sandbox,
+        environmentId,
+        workspaceDir,
+        reusedProcess: true,
+      });
+    }
+
     const env: Record<string, string> = {
       ...options.env,
       ANTHROPIC_ENVIRONMENT_ID: environmentId,
@@ -610,6 +628,7 @@ export class ClaudeManagedAgentRuntime {
       maxIdle,
       logFormat: this.logFormat,
       extraArgs: this.extraArgs,
+      pidFile,
     });
 
     const proc = await sandbox.run(command, {
@@ -624,6 +643,7 @@ export class ClaudeManagedAgentRuntime {
       process: proc,
       environmentId,
       workspaceDir,
+      reusedProcess: false,
     });
 
     if (options.detach) await handle.detach();
@@ -713,20 +733,23 @@ export class ClaudeManagedAgentRuntime {
           Boolean(this.environmentKey ?? process.env.ANTHROPIC_ENVIRONMENT_KEY);
 
         if (shouldPoll) {
-          const work = await this.workClient.poll({ signal: options.abortSignal });
-          if (work) {
+          for (let attempt = 0; attempt < MAX_WEBHOOK_POLL_ATTEMPTS; attempt++) {
+            const work = await this.workClient.poll({ signal: options.abortSignal });
+            if (!work) break;
             const run = await this.dispatchWork(work, {
               detach: true,
               abortSignal: options.abortSignal,
             });
-            return {
-              handled: true,
-              action: "dispatched",
-              event,
-              sessionId: run.sessionId,
-              sandbox: run.sandbox,
-              run,
-            };
+            if (!sessionId || run.sessionId === sessionId) {
+              return {
+                handled: true,
+                action: "dispatched",
+                event,
+                sessionId: run.sessionId,
+                sandbox: run.sandbox,
+                run,
+              };
+            }
           }
         }
 
@@ -941,6 +964,7 @@ export function buildAntWorkerPollCommand(options: {
   maxIdle?: string;
   logFormat?: "text" | "json";
   extraArgs?: ReadonlyArray<string>;
+  pidFile?: string;
 }): string {
   const binary = options.binary ?? DEFAULT_ANT_BINARY;
   const args = [
@@ -957,11 +981,17 @@ export function buildAntWorkerPollCommand(options: {
     shellQuote(options.logFormat ?? DEFAULT_LOG_FORMAT),
     ...(options.extraArgs ?? []).map(shellQuote),
   ];
-  return `exec ${args.join(" ")}`;
+  const pollCmd = args.join(" ");
+  if (!options.pidFile) return `exec ${pollCmd}`;
+  return `echo $$ > ${shellQuote(options.pidFile)} && exec ${pollCmd}`;
 }
 
 function workerPidFile(sessionId: string): string {
   return `/var/tmp/archil-ant-worker-${shortHash(sessionId)}.pid`;
+}
+
+function pollerPidFile(environmentId: string): string {
+  return `/var/tmp/archil-ant-poller-${shortHash(environmentId)}.pid`;
 }
 
 function parseWebhookPayload(payload: string | Uint8Array): ClaudeWebhookEvent {

@@ -125,7 +125,7 @@ class _FakeSandbox:
         secret_target = None
         if command.startswith("umask 077 && cat > "):
             secret_target = command.removeprefix("umask 077 && cat > ").strip("'")
-        if "beta:worker run" in command:
+        if "beta:worker run" in command or "beta:worker poll" in command:
             self.worker_running = True
         record: dict[str, Any] = {
             "command": command,
@@ -430,3 +430,54 @@ async def test_async_poller_and_webhook_lifecycle() -> None:
     assert isinstance(fetched, ClaudeWorkItem) and fetched.id == "work_abc"
     await wc.aclose()
     await async_http.aclose()
+
+
+def test_poller_sandbox_is_idempotent_and_webhook_matches_session_id() -> None:
+    client = _fake_client()
+    secret = f"whsec_{base64.b64encode(b'claude-idempotent-secret').decode('ascii')}"
+    other_work = {
+        "type": "work",
+        "id": "work_other",
+        "environment_id": "env_123",
+        "data": {"type": "session", "id": "sess_other"},
+        "secret": {"sessions_token": "other_token"},
+    }
+    queue: list[Optional[dict[str, Any]]] = [other_work, SAMPLE_WORK, other_work, None]
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        item = queue.pop(0) if queue else None
+        return httpx.Response(200, json=item) if item is not None else httpx.Response(204)
+
+    runtime = ClaudeManagedAgentRuntime(
+        client=client,
+        environment_id="env_123",
+        environment_key="sk-ant-oat01-key",
+        webhook_secret=secret,
+        install_ant=False,
+        http_client=httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+
+    first = runtime.start_poller_sandbox(detach=True)
+    assert first.reused_process is False
+    poller_state = client.sandboxes.store["claude-managed-agent-poller"]
+    assert len(poller_state.run_calls) == 1
+
+    second = runtime.start_poller_sandbox(detach=True)
+    assert second.reused_process is True
+    assert second.process is None
+    assert len(poller_state.run_calls) == 1
+
+    # Webhook polling dispatches other claimed work but keeps polling until the webhook session matches.
+    body = json.dumps({"type": "session.status_run_started", "data": {"id": "sess_xyz"}})
+    matched = runtime.handle_webhook(body, _sign(body, secret), now_seconds=1750287020, poll_on_run_started=True)
+    assert matched.handled is True
+    assert matched.action == "dispatched"
+    assert matched.session_id == "sess_xyz"
+    assert runtime.sandbox_name("sess_other") in client.sandboxes.store
+    assert runtime.sandbox_name("sess_xyz") in client.sandboxes.store
+
+    miss_body = json.dumps({"type": "session.status_run_started", "data": {"id": "sess_missing"}})
+    missed = runtime.handle_webhook(miss_body, _sign(miss_body, secret), now_seconds=1750287020, poll_on_run_started=True)
+    assert missed.handled is False
+    assert missed.action == "ignored"
+    assert missed.session_id == "sess_missing"
