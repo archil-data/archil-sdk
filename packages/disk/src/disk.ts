@@ -512,37 +512,6 @@ export class Disk implements FileSystem {
     } as DiskResponse;
   }
 
-  /**
-   * Re-fetch this disk and return a fresh snapshot. This disk is unchanged, so
-   * rebind: `disk = await disk.refresh()`.
-   */
-  async refresh(): Promise<Disk> {
-    const { data } = await ops.getDisk(this._client, { params: { path: { id: this.id } } });
-    return new Disk(data, this._client, this._archilRegion, this._s3BaseUrl || undefined, this._execStream);
-  }
-
-  /**
-   * Poll until this disk is `available` and return the ready snapshot. Throws
-   * if it reaches `failed`, `deleting`, or `deleted`, or isn't ready within
-   * `timeoutSeconds` (default 300). Polls every `pollIntervalSeconds` (default 2).
-   */
-  async waitUntilReady(opts: { timeoutSeconds?: number; pollIntervalSeconds?: number } = {}): Promise<Disk> {
-    const timeoutSeconds = opts.timeoutSeconds ?? 300;
-    const deadline = Date.now() + timeoutSeconds * 1000;
-    let disk: Disk = this;
-    for (;;) {
-      if (disk.status === "available") return disk;
-      if (disk.status === "failed" || disk.status === "deleted" || disk.status === "deleting") {
-        throw new Error(`Disk ${disk.id} reached terminal status '${disk.status}'`);
-      }
-      if (Date.now() >= deadline) {
-        throw new Error(`Disk ${disk.id} not ready after ${timeoutSeconds}s (status '${disk.status}')`);
-      }
-      await new Promise((resolve) => setTimeout(resolve, (opts.pollIntervalSeconds ?? 2) * 1000));
-      disk = await disk.refresh();
-    }
-  }
-
   async addUser(user: DiskUser): Promise<AuthorizedUser> {
     const { data } = await ops.addDiskUser(this._client, { params: { path: { id: this.id } }, body: user });
     return data;

@@ -670,8 +670,8 @@ def main() -> None:
             disk = result.disk
             disk_id = disk.id
 
-        with step("Wait for disk available"):
-            disk = disk.wait_until_ready(timeout=60.0)
+        with step("Disk is available once created"):
+            assert_that(disk.status == "available", f"new disk is {disk.status}, expected available")
 
         with step("Verify disk in list"):
             disks = archil.disks.list()
@@ -699,8 +699,8 @@ def main() -> None:
             disk_b = result_b.disk
             disk_b_id = disk_b.id
 
-        with step("Wait for second disk available"):
-            disk_b = disk_b.wait_until_ready(timeout=60.0)
+        with step("Second disk is available once created"):
+            assert_that(disk_b.status == "available", f"new disk is {disk_b.status}, expected available")
 
         run_workspace_agent_tools_suite(archil, disk, disk_b)
 

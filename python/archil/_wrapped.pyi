@@ -762,16 +762,16 @@ class Disk:
 
     class __refresh_spec(typing_extensions.Protocol):
         def __call__(self, /) -> Disk:
-            """Re-fetch this disk and return a fresh snapshot. A ``Disk`` is immutable,
-            so the returned object reflects the current state — the original is
-            unchanged. Rebind: ``disk = disk.refresh()``.
+            """Deprecated: fetch the disk again with ``get_disk(disk.id)`` instead.
+
+            Re-fetch this disk and return a fresh snapshot; the original is unchanged.
             """
             ...
 
         async def aio(self, /) -> Disk:
-            """Re-fetch this disk and return a fresh snapshot. A ``Disk`` is immutable,
-            so the returned object reflects the current state — the original is
-            unchanged. Rebind: ``disk = disk.refresh()``.
+            """Deprecated: fetch the disk again with ``get_disk(disk.id)`` instead.
+
+            Re-fetch this disk and return a fresh snapshot; the original is unchanged.
             """
             ...
 
@@ -779,22 +779,22 @@ class Disk:
 
     class __wait_until_ready_spec(typing_extensions.Protocol):
         def __call__(self, /, *, timeout: float = 300.0, poll_interval: float = 2.0) -> Disk:
-            """Poll until this disk reaches ``available`` and return the ready
+            """Deprecated: a disk is ready to use as soon as it's created.
+
+            Poll until this disk reaches ``available`` and return the ready
             snapshot. Raises ``RuntimeError`` if it reaches a terminal failure state
             (``failed`` / ``deleted``) and ``TimeoutError`` if it isn't ready within
             ``timeout`` seconds.
-
-            Async: ``disk = await disk.wait_until_ready.aio()``.
             """
             ...
 
         async def aio(self, /, *, timeout: float = 300.0, poll_interval: float = 2.0) -> Disk:
-            """Poll until this disk reaches ``available`` and return the ready
+            """Deprecated: a disk is ready to use as soon as it's created.
+
+            Poll until this disk reaches ``available`` and return the ready
             snapshot. Raises ``RuntimeError`` if it reaches a terminal failure state
             (``failed`` / ``deleted``) and ``TimeoutError`` if it isn't ready within
             ``timeout`` seconds.
-
-            Async: ``disk = await disk.wait_until_ready.aio()``.
             """
             ...
 

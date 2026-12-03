@@ -16,6 +16,8 @@ Each SDK also has what fits its language:
 - The Python SDK is sync and async (`.aio`), its clients are context managers
   with `close()`, and its request timeout defaults to 30 seconds; JS requests
   have no timeout unless `timeout` is set.
+- The Python SDK keeps the deprecated `Disk.refresh()` and
+  `Disk.wait_until_ready()` until they're removed.
 
 The public docs at docs.archil.com describe every feature and package Archil
 supports: what each one does and how to use it. A change that adds a feature

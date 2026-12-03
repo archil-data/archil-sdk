@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import time
 import uuid
+import warnings
 from email.utils import parsedate_to_datetime
 from typing import Any, AsyncIterator, Awaitable, Callable, List, Literal, Optional, Union, overload
 from xml.etree.ElementTree import ParseError
@@ -381,21 +382,30 @@ class _Disk:
         await ops.delete_disk(self._transport, id=self.id)
 
     async def refresh(self) -> "_Disk":
-        """Re-fetch this disk and return a fresh snapshot. A ``Disk`` is immutable,
-        so the returned object reflects the current state — the original is
-        unchanged. Rebind: ``disk = disk.refresh()``."""
-        data = (await ops.get_disk(self._transport, id=self.id))["data"]
-        return _Disk(self._transport, self._archil_region, DiskData.from_json(data), self._exec_stream)
+        """Deprecated: fetch the disk again with ``get_disk(disk.id)`` instead.
+
+        Re-fetch this disk and return a fresh snapshot; the original is unchanged."""
+        warnings.warn(
+            "Disk.refresh() is deprecated; fetch the disk again with get_disk(disk.id).",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        return await _fetch_disk(self)
 
     async def wait_until_ready(
         self, *, timeout: float = 300.0, poll_interval: float = 2.0
     ) -> "_Disk":
-        """Poll until this disk reaches ``available`` and return the ready
+        """Deprecated: a disk is ready to use as soon as it's created.
+
+        Poll until this disk reaches ``available`` and return the ready
         snapshot. Raises ``RuntimeError`` if it reaches a terminal failure state
         (``failed`` / ``deleted``) and ``TimeoutError`` if it isn't ready within
-        ``timeout`` seconds.
-
-        Async: ``disk = await disk.wait_until_ready.aio()``."""
+        ``timeout`` seconds."""
+        warnings.warn(
+            "Disk.wait_until_ready() is deprecated; a disk is ready to use as soon as it's created.",
+            DeprecationWarning,
+            stacklevel=2,
+        )
         deadline = time.monotonic() + timeout
         disk = self
         while True:
@@ -406,7 +416,7 @@ class _Disk:
             if time.monotonic() >= deadline:
                 raise TimeoutError(f"Disk {disk.id} not ready after {timeout}s (status {disk.status!r})")
             await asyncio.sleep(poll_interval)
-            disk = await disk.refresh()
+            disk = await _fetch_disk(disk)
 
     # --- Compute -----------------------------------------------------------
 
@@ -1216,3 +1226,9 @@ class _DiskMultipart:
             delimiter=parsed["delimiter"],
             max_uploads=parsed["max_uploads"],
         )
+
+
+async def _fetch_disk(disk: "_Disk") -> "_Disk":
+    """Fetch ``disk`` again and return the current snapshot."""
+    data = (await ops.get_disk(disk._transport, id=disk.id))["data"]
+    return _Disk(disk._transport, disk._archil_region, DiskData.from_json(data), disk._exec_stream)
