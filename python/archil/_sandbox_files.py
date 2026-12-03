@@ -307,7 +307,7 @@ class _SandboxFiles:
             if result.exit_code == _WRONG_TYPE_EXIT_CODE:
                 raise RuntimeError(f"Cannot write {target}: is a directory")
             _assert_script_ok(result, f"write {target}")
-        except Exception:
+        except BaseException:
             failed = True
             if process is not None:
                 await _abort(process)
@@ -374,10 +374,12 @@ class _SandboxFiles:
                     await transfer.send_input(chunk)
             await transfer.close_stdin()
             _raise_for_result(await transfer.wait())
-        except Exception as exc:
+        except BaseException as exc:
             if process is not None:
                 await _abort(process)
-            if isinstance(exc, (FileNotFoundError, IsADirectoryError, PermissionError, ValueError)):
+            if not isinstance(exc, Exception) or isinstance(
+                exc, (FileNotFoundError, IsADirectoryError, PermissionError, ValueError)
+            ):
                 raise
             raise SandboxFileTransferError("upload", str(remote), str(exc)) from exc
         finally:
@@ -444,10 +446,12 @@ async def _download_stream(
             if size < _DOWNLOAD_CHUNK_BYTES:
                 break
         await reader.wait()
-    except Exception as exc:
+    except BaseException as exc:
         if process is not None:
             await _abort(process)
-        if isinstance(exc, (FileNotFoundError, IsADirectoryError, PermissionError, ValueError)):
+        if not isinstance(exc, Exception) or isinstance(
+            exc, (FileNotFoundError, IsADirectoryError, PermissionError, ValueError)
+        ):
             raise
         raise SandboxFileTransferError("download", str(remote), str(exc)) from exc
     finally:
@@ -464,6 +468,9 @@ async def _run_script(sandbox: Any, script: str, env: dict[str, str]) -> Sandbox
         except Exception:
             pass
         return await process.wait()
+    except BaseException:
+        await _abort(process)
+        raise
     finally:
         try:
             await process.disconnect()
@@ -492,7 +499,7 @@ def _assert_script_ok(result: SandboxProcessResult, action: str) -> None:
 async def _abort(process: _SandboxProcess) -> None:
     try:
         await process.kill()
-    except (ConnectionError, RuntimeError):
+    except Exception:
         pass
 
 

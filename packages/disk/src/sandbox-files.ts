@@ -33,7 +33,7 @@ export interface SandboxDirectoryEntry {
   type: SandboxDirectoryEntryType;
 }
 
-export interface SandboxFileUploadOptions {
+export interface SandboxFileUploadOptions extends SandboxFileOptions {
   mode?: number;
 }
 
@@ -289,12 +289,13 @@ export class SandboxFiles {
     let length = 0;
     let failure: unknown;
     try {
-      await raceAbort(
-        this.downloadFile(target, (chunk) => {
+      await this.downloadFile(
+        target,
+        (chunk) => {
           chunks.push(chunk);
           length += chunk.byteLength;
-        }),
-        options.abortSignal,
+        },
+        options,
       );
     } catch (error) {
       if (options.abortSignal?.aborted) throw error;
@@ -418,7 +419,9 @@ export class SandboxFiles {
       throw new RangeError("mode must be between 0 and 0o7777");
     }
 
+    options.abortSignal?.throwIfAborted();
     let process: SandboxProcess | undefined;
+    let removeAbortListener = () => {};
     try {
       process = await this._sandbox.run(UPLOAD_COMMAND, {
         env: {
@@ -428,16 +431,20 @@ export class SandboxFiles {
           ARCHIL_FILE_MODE: mode.toString(8),
         },
       });
+      removeAbortListener = onAbort(options.abortSignal, () => void process?.kill().catch(() => {}));
       for await (const chunk of fileChunks(source)) {
+        options.abortSignal?.throwIfAborted();
         await process.sendInput(chunk);
       }
       await process.closeStdin();
-      assertSuccessful(await process.wait());
+      assertSuccessful(await raceAbort(process.wait(), options.abortSignal));
     } catch (error) {
       if (process) await abort(process);
+      if (options.abortSignal?.aborted) throw abortReason(options.abortSignal);
       if (error instanceof RangeError || error instanceof TypeError) throw error;
       throw new SandboxFileTransferError("upload", path, toError(error));
     } finally {
+      removeAbortListener();
       await process?.disconnect();
     }
   }
@@ -445,10 +452,13 @@ export class SandboxFiles {
   async downloadFile(
     remotePath: string,
     write: SandboxFileWriter,
+    options: SandboxFileOptions = {},
   ): Promise<void> {
     const { path } = remoteFilePath(remotePath);
+    options.abortSignal?.throwIfAborted();
     const reader = new ProcessOutputReader();
     let process: SandboxProcess | undefined;
+    let removeAbortListener = () => {};
     try {
       process = await this._sandbox.run(DOWNLOAD_COMMAND, {
         env: {
@@ -457,10 +467,14 @@ export class SandboxFiles {
         },
         collectOutput: false,
       });
+      removeAbortListener = onAbort(options.abortSignal, () => void process?.kill().catch(() => {}));
       reader.attach(process);
       while (true) {
-        await process.sendInput(`${DOWNLOAD_CHUNK_BYTES}\n`);
-        const sizeText = new TextDecoder().decode(await reader.readLine()).trim();
+        options.abortSignal?.throwIfAborted();
+        await raceAbort(process.sendInput(`${DOWNLOAD_CHUNK_BYTES}\n`), options.abortSignal);
+        const sizeText = new TextDecoder()
+          .decode(await raceAbort(reader.readLine(), options.abortSignal))
+          .trim();
         const size = Number(sizeText);
         if (
           !Number.isSafeInteger(size) ||
@@ -472,16 +486,18 @@ export class SandboxFiles {
           );
         }
         if (size === 0) break;
-        const data = await reader.read(size);
-        await write(data);
+        const data = await raceAbort(reader.read(size), options.abortSignal);
+        await raceAbort(Promise.resolve(write(data)), options.abortSignal);
         if (size < DOWNLOAD_CHUNK_BYTES) break;
       }
-      await reader.wait();
+      await raceAbort(reader.wait(), options.abortSignal);
     } catch (error) {
       if (process) await abort(process);
+      if (options.abortSignal?.aborted) throw abortReason(options.abortSignal);
       if (error instanceof RangeError || error instanceof TypeError) throw error;
       throw new SandboxFileTransferError("download", path, toError(error));
     } finally {
+      removeAbortListener();
       await process?.disconnect();
     }
   }

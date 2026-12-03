@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import os
 import stat as stat_mod
-from typing import Optional
+from typing import Any, Optional
 
 import pytest
 
@@ -346,3 +346,101 @@ async def test_filesystem_operations_over_posix_shell(tmp_path):
     assert await files.delete(str(base / "a"), recursive=True) is True
     assert not (base / "a").exists()
     assert await files.delete(str(base / "a"), recursive=True) is False
+
+
+@pytest.mark.asyncio
+async def test_cancelled_write_read_and_delete_kill_processes_and_clean_up():
+    started_event = asyncio.Event()
+
+    class _HangingProcess:
+        def __init__(self, command: str) -> None:
+            self.command = command
+            self.killed = False
+            self.disconnected = False
+            self._never = asyncio.get_running_loop().create_future()
+
+        async def send_input(self, _data: str | bytes) -> None:
+            started_event.set()
+
+        async def close_stdin(self) -> None:
+            started_event.set()
+
+        async def output(self):
+            started_event.set()
+            await self._never
+            yield  # pragma: no cover
+
+        async def wait(self) -> SandboxProcessResult:
+            started_event.set()
+            return await self._never
+
+        async def kill(self) -> None:
+            self.killed = True
+
+        async def disconnect(self) -> None:
+            self.disconnected = True
+
+    class _ImmediateOkProcess:
+        def __init__(self, command: str) -> None:
+            self.command = command
+            self.killed = False
+            self.disconnected = False
+
+        async def close_stdin(self) -> None:
+            pass
+
+        async def wait(self) -> SandboxProcessResult:
+            return SandboxProcessResult(status="completed", exit_code=0, stdout="", stderr="")
+
+        async def kill(self) -> None:
+            self.killed = True
+
+        async def disconnect(self) -> None:
+            self.disconnected = True
+
+    class _TrackingSandbox:
+        def __init__(self) -> None:
+            self.processes: list[Any] = []
+
+        async def run(self, command: str, **_kwargs: Any) -> Any:
+            proc: Any = (
+                _ImmediateOkProcess(command)
+                if 'rm -f -- "$tmp"' in command
+                else _HangingProcess(command)
+            )
+            self.processes.append(proc)
+            return proc
+
+    # 1. Cancelled write kills process, disconnects, and removes temp file.
+    write_sbx = _TrackingSandbox()
+    started_event.clear()
+    task = asyncio.create_task(_SandboxFiles(write_sbx).write("/workspace/file.txt", b"data"))
+    await started_event.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert write_sbx.processes[0].killed is True
+    assert write_sbx.processes[0].disconnected is True
+    assert any('rm -f -- "$tmp"' in p.command for p in write_sbx.processes[1:])
+
+    # 2. Cancelled read kills download process and disconnects.
+    read_sbx = _TrackingSandbox()
+    started_event.clear()
+    task = asyncio.create_task(_SandboxFiles(read_sbx).read("/workspace/file.txt"))
+    await started_event.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert read_sbx.processes[0].killed is True
+    assert read_sbx.processes[0].disconnected is True
+
+    # 3. Cancelled delete kills script process and disconnects.
+    del_sbx = _TrackingSandbox()
+    started_event.clear()
+    task = asyncio.create_task(_SandboxFiles(del_sbx).delete("/workspace/file.txt"))
+    await started_event.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert del_sbx.processes[0].killed is True
+    assert del_sbx.processes[0].disconnected is True

@@ -335,3 +335,46 @@ test("stat, list, read, readText, write, delete, and mkdir work over POSIX shell
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("aborting read kills and disconnects the underlying download process", async () => {
+  let killed = false;
+  let disconnected = false;
+  let started!: () => void;
+  const startedPromise = new Promise<void>((resolve) => (started = resolve));
+
+  const hangingSandbox = {
+    async run(): Promise<SandboxProcess> {
+      started();
+      return {
+        output: {
+          async *[Symbol.asyncIterator]() {
+            await new Promise<void>(() => {});
+          },
+        },
+        async sendInput() {},
+        async closeStdin() {},
+        async wait() {
+          return new Promise<SandboxProcessResult>(() => {});
+        },
+        async kill() {
+          killed = true;
+        },
+        async disconnect() {
+          disconnected = true;
+        },
+      } as unknown as SandboxProcess;
+    },
+  };
+
+  const controller = new AbortController();
+  const reason = new Error("read aborted");
+  const pending = new SandboxFiles(hangingSandbox).read("/workspace/large.bin", {
+    abortSignal: controller.signal,
+  });
+  await startedPromise;
+  controller.abort(reason);
+
+  await assert.rejects(pending, (error: unknown) => error === reason);
+  assert.equal(killed, true);
+  assert.equal(disconnected, true);
+});
