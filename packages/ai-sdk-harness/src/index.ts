@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import {
   HarnessSandboxAuthenticationError,
   type HarnessV1NetworkSandboxSession,
@@ -8,14 +7,21 @@ import {
 } from "@ai-sdk/harness";
 import { ArchilSandboxSession } from "@archildata/ai-sdk";
 import { Archil, type CreateSandboxRequest, type Sandbox } from "disk";
-import { ArchilNetworkSandboxSession, deleteSandbox } from "./network-sandbox-session.js";
+import {
+  deleteSandbox,
+  ensureSandboxRunning,
+  ensureTemplateSandbox,
+  findSandboxByName,
+  shortHash,
+  stableStringify,
+  statusOf,
+} from "disk/internal/sandbox";
+import { ArchilNetworkSandboxSession } from "./network-sandbox-session.js";
 import { ARCHIL_PROVIDER_ID } from "./network-policy.js";
 
 export { ArchilNetworkSandboxSession } from "./network-sandbox-session.js";
 
 const TEMPLATE_VERSION = 1;
-const TEMPLATE_POLL_MS = 2_000;
-const TEMPLATE_WAIT_MS = 30 * 60_000;
 
 interface ArchilSessionSettings {
   /** Archil client. Created from `ARCHIL_API_KEY` and `ARCHIL_REGION` when omitted. */
@@ -102,13 +108,9 @@ export async function resumeArchilNetworkSandboxSession(
   abortSignal?.throwIfAborted();
   return withAuthenticationError(async () => {
     const archil = client ?? new Archil();
-    const [sandbox] = await archil.sandboxes.list({ name: sandboxId });
+    const sandbox = await findSandboxByName(archil, sandboxId);
     if (sandbox === undefined) throw new Error(`No Archil sandbox is named "${sandboxId}".`);
-    if (sandbox.status === "paused") await sandbox.resume();
-    else if (sandbox.status === "stopped") await sandbox.start();
-    else if (sandbox.status !== "running") {
-      throw new Error(`Archil sandbox "${sandboxId}" is ${sandbox.status} and cannot be resumed.`);
-    }
+    await ensureSandboxRunning(sandbox, { abortSignal });
     abortSignal?.throwIfAborted();
     return createArchilNetworkSandboxSessionFromNativeSandbox(sandbox, { ports });
   });
@@ -127,11 +129,6 @@ export async function createArchilNetworkSandboxSessionFromNativeSandbox(
   return new ArchilNetworkSandboxSession({ sandbox, workingDirectory, ports: options.ports ?? [], network });
 }
 
-/**
- * Find or build the stopped sandbox holding a prepared template. Another
- * process may be building it at the same time; whoever creates the name
- * builds it and the others wait for it to stop.
- */
 async function ensureTemplate({
   archil,
   request,
@@ -148,47 +145,19 @@ async function ensureTemplate({
   abortSignal: AbortSignal | undefined;
 }): Promise<Sandbox> {
   const { name: _name, ...settings } = request;
-  const digest = createHash("sha256")
-    .update(stableStringify([TEMPLATE_VERSION, template.identity, settings, setupCommands]))
-    .digest("hex");
-  const name = templateName ?? `ai-sdk-harness-v${TEMPLATE_VERSION}-${digest.slice(0, 24)}`;
-  const deadline = Date.now() + TEMPLATE_WAIT_MS;
+  const digest = shortHash(stableStringify([TEMPLATE_VERSION, template.identity, settings, setupCommands]));
+  const name = templateName ?? `ai-sdk-harness-v${TEMPLATE_VERSION}-${digest}`;
 
-  for (;;) {
-    abortSignal?.throwIfAborted();
-    const [existing] = await archil.sandboxes.list({ name });
-    if (existing === undefined) {
-      let created: Sandbox;
-      try {
-        created = await archil.sandboxes.create({ ...settings, name });
-      } catch (error) {
-        if ((error as { status?: unknown }).status !== 409) throw error;
-        // Another process holds the name but the sandbox is not listed yet.
-        await waitForTemplate(name, deadline, abortSignal);
-        continue;
-      }
-      try {
-        await runSetupCommands(created, setupCommands, abortSignal);
-        await template.prepare({ session: new ArchilSandboxSession(created), abortSignal });
-        return await created.stop();
-      } catch (error) {
-        await deleteSandbox(created).catch(() => {});
-        throw error;
-      }
-    }
-    if (existing.status === "stopped") return existing;
-    if (!["pending", "running", "stopping"].includes(existing.status)) {
-      throw new Error(`Template sandbox "${name}" is ${existing.status}; delete it to rebuild the template.`);
-    }
-    await waitForTemplate(name, deadline, abortSignal);
-  }
-}
-
-async function waitForTemplate(name: string, deadline: number, abortSignal: AbortSignal | undefined): Promise<void> {
-  if (Date.now() > deadline) {
-    throw new Error(`Timed out waiting for template sandbox "${name}" to finish preparing.`);
-  }
-  await sleep(TEMPLATE_POLL_MS, abortSignal);
+  return ensureTemplateSandbox({
+    archil,
+    name,
+    createSettings: settings,
+    abortSignal,
+    prepare: async (created) => {
+      await runSetupCommands(created, setupCommands, abortSignal);
+      await template.prepare({ session: new ArchilSandboxSession(created), abortSignal });
+    },
+  });
 }
 
 async function runSetupCommands(
@@ -209,7 +178,7 @@ async function withAuthenticationError<T>(operation: () => Promise<T>): Promise<
   try {
     return await operation();
   } catch (error) {
-    const status = (error as { status?: unknown }).status;
+    const status = statusOf(error);
     const missingKey = error instanceof Error && error.message.startsWith("Missing API key");
     if (status === 401 || status === 403 || missingKey) {
       throw new HarnessSandboxAuthenticationError({
@@ -220,27 +189,4 @@ async function withAuthenticationError<T>(operation: () => Promise<T>): Promise<
     }
     throw error;
   }
-}
-
-/** JSON with object keys sorted, so equal settings always hash the same. */
-function stableStringify(value: unknown): string {
-  return JSON.stringify(value, (_key, item: unknown) =>
-    item !== null && typeof item === "object" && !Array.isArray(item)
-      ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
-      : item,
-  );
-}
-
-function sleep(ms: number, signal: AbortSignal | undefined): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => {
-      signal?.removeEventListener("abort", onAbort);
-      resolve();
-    }, ms);
-    const onAbort = () => {
-      clearTimeout(timer);
-      reject(signal?.reason);
-    };
-    signal?.addEventListener("abort", onAbort, { once: true });
-  });
 }

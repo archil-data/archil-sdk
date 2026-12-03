@@ -3,6 +3,7 @@ import archil._http
 import archil._models
 import archil._process_core
 import archil._sandbox_desktop
+import archil._sandbox_files
 import archil._workspace
 import archil.agent_tools._toolset
 import archil.git._wrapped
@@ -26,7 +27,7 @@ class Archil:
     no capacity, for up to ``max_throttle_wait`` (or ``ARCHIL_MAX_THROTTLE_WAIT``)
     seconds, 10 by default; ``0`` raises at once and ``inf`` waits indefinitely.
     """
-    def __init__(self, *, api_key: str | None = None, region: str | None = None, base_url: str | None = None, s3_base_url: str | None = None, timeout: float | None = 30.0, max_throttle_wait: float | None = None, git_endpoint: str | None = None, tls_ca: str | bytes | typing.Sequence[str | bytes] | None = None, _http_transport=None) -> None:
+    def __init__(self, *, api_key: typing.Optional[str] = None, region: typing.Optional[str] = None, base_url: typing.Optional[str] = None, s3_base_url: typing.Optional[str] = None, timeout: typing.Optional[float] = 30.0, max_throttle_wait: typing.Optional[float] = None, git_endpoint: typing.Optional[str] = None, tls_ca: typing.Union[str, bytes, typing.Sequence[typing.Union[str, bytes]], None] = None, _http_transport=None) -> None:
         """``git_endpoint`` is the account's git hosting endpoint for ``archil.git``,
         shown on the Archil console's Git hosting page (falls back to
         ``ARCHIL_GIT_URL``). Without it, ``archil.git`` calls raise ``ArchilGitError``
@@ -66,33 +67,33 @@ class Archil:
 
     class __exec_spec(typing_extensions.Protocol):
         @typing.overload
-        def __call__(self, /, *, command: str, disks: dict[str, object | str | archil._archil.ExecMountSpec] | None = None, base_image: str | None = None, image_id: str | None = None, vcpu_count: int | None = None, mem_size_mib: int | None = None, network: archil._models.SandboxNetwork | None = None, stream: typing.Literal[False] = False) -> archil._models.ExecResult:
+        def __call__(self, /, *, command: str, disks: typing.Optional[dict[str, typing.Union[object, str, archil._archil.ExecMountSpec]]] = None, base_image: typing.Optional[str] = None, image_id: typing.Optional[str] = None, vcpu_count: typing.Optional[int] = None, mem_size_mib: typing.Optional[int] = None, network: typing.Optional[archil._models.SandboxNetwork] = None, stream: typing.Literal[False] = False) -> archil._models.ExecResult:
             ...
 
         @typing.overload
-        def __call__(self, /, *, command: str, stream: typing.Literal[True], disks: dict[str, object | str | archil._archil.ExecMountSpec] | None = None, base_image: str | None = None, image_id: str | None = None, vcpu_count: int | None = None, mem_size_mib: int | None = None, network: archil._models.SandboxNetwork | None = None, cwd: str | None = None, env: dict[str, str] | None = None, terminal: bool | archil._models.SandboxTerminal = False, timeout_seconds: int | None = None, collect_output: bool = True) -> SandboxProcess:
+        def __call__(self, /, *, command: str, stream: typing.Literal[True], disks: typing.Optional[dict[str, typing.Union[object, str, archil._archil.ExecMountSpec]]] = None, base_image: typing.Optional[str] = None, image_id: typing.Optional[str] = None, vcpu_count: typing.Optional[int] = None, mem_size_mib: typing.Optional[int] = None, network: typing.Optional[archil._models.SandboxNetwork] = None, cwd: typing.Optional[str] = None, env: typing.Optional[dict[str, str]] = None, terminal: typing.Union[bool, archil._models.SandboxTerminal] = False, timeout_seconds: typing.Optional[int] = None, collect_output: bool = True) -> SandboxProcess:
             ...
 
         @typing.overload
-        async def aio(self, /, *, command: str, disks: dict[str, object | str | archil._archil.ExecMountSpec] | None = None, base_image: str | None = None, image_id: str | None = None, vcpu_count: int | None = None, mem_size_mib: int | None = None, network: archil._models.SandboxNetwork | None = None, stream: typing.Literal[False] = False) -> archil._models.ExecResult:
+        async def aio(self, /, *, command: str, disks: typing.Optional[dict[str, typing.Union[object, str, archil._archil.ExecMountSpec]]] = None, base_image: typing.Optional[str] = None, image_id: typing.Optional[str] = None, vcpu_count: typing.Optional[int] = None, mem_size_mib: typing.Optional[int] = None, network: typing.Optional[archil._models.SandboxNetwork] = None, stream: typing.Literal[False] = False) -> archil._models.ExecResult:
             ...
 
         @typing.overload
-        async def aio(self, /, *, command: str, stream: typing.Literal[True], disks: dict[str, object | str | archil._archil.ExecMountSpec] | None = None, base_image: str | None = None, image_id: str | None = None, vcpu_count: int | None = None, mem_size_mib: int | None = None, network: archil._models.SandboxNetwork | None = None, cwd: str | None = None, env: dict[str, str] | None = None, terminal: bool | archil._models.SandboxTerminal = False, timeout_seconds: int | None = None, collect_output: bool = True) -> SandboxProcess:
+        async def aio(self, /, *, command: str, stream: typing.Literal[True], disks: typing.Optional[dict[str, typing.Union[object, str, archil._archil.ExecMountSpec]]] = None, base_image: typing.Optional[str] = None, image_id: typing.Optional[str] = None, vcpu_count: typing.Optional[int] = None, mem_size_mib: typing.Optional[int] = None, network: typing.Optional[archil._models.SandboxNetwork] = None, cwd: typing.Optional[str] = None, env: typing.Optional[dict[str, str]] = None, terminal: typing.Union[bool, archil._models.SandboxTerminal] = False, timeout_seconds: typing.Optional[int] = None, collect_output: bool = True) -> SandboxProcess:
             ...
 
     exec: __exec_spec
 
     class ___exec_stream_spec(typing_extensions.Protocol):
-        def __call__(self, /, *, command: str, disks: dict[str, object | str | archil._archil.ExecMountSpec], base_image: str | None, image_id: str | None, vcpu_count: int | None, mem_size_mib: int | None, network: archil._models.SandboxNetwork | None, cwd: str | None, env: dict[str, str] | None, terminal: bool | archil._models.SandboxTerminal, timeout_seconds: int | None, collect_output: bool) -> SandboxProcess:
+        def __call__(self, /, *, command: str, disks: dict[str, typing.Union[object, str, archil._archil.ExecMountSpec]], base_image: typing.Optional[str], image_id: typing.Optional[str], vcpu_count: typing.Optional[int], mem_size_mib: typing.Optional[int], network: typing.Optional[archil._models.SandboxNetwork], cwd: typing.Optional[str], env: typing.Optional[dict[str, str]], terminal: typing.Union[bool, archil._models.SandboxTerminal], timeout_seconds: typing.Optional[int], collect_output: bool) -> SandboxProcess:
             ...
 
-        async def aio(self, /, *, command: str, disks: dict[str, object | str | archil._archil.ExecMountSpec], base_image: str | None, image_id: str | None, vcpu_count: int | None, mem_size_mib: int | None, network: archil._models.SandboxNetwork | None, cwd: str | None, env: dict[str, str] | None, terminal: bool | archil._models.SandboxTerminal, timeout_seconds: int | None, collect_output: bool) -> SandboxProcess:
+        async def aio(self, /, *, command: str, disks: dict[str, typing.Union[object, str, archil._archil.ExecMountSpec]], base_image: typing.Optional[str], image_id: typing.Optional[str], vcpu_count: typing.Optional[int], mem_size_mib: typing.Optional[int], network: typing.Optional[archil._models.SandboxNetwork], cwd: typing.Optional[str], env: typing.Optional[dict[str, str]], terminal: typing.Union[bool, archil._models.SandboxTerminal], timeout_seconds: typing.Optional[int], collect_output: bool) -> SandboxProcess:
             ...
 
     _exec_stream: ___exec_stream_spec
 
-    def workspace(self, mounts: dict[str, object | str | archil._archil.ExecMountSpec]) -> Workspace:
+    def workspace(self, mounts: dict[str, typing.Union[object, str, archil._archil.ExecMountSpec]]) -> Workspace:
         """Build a :class:`Workspace`: a filesystem spanning several disks at once.
 
         ``mounts`` maps a relative path to a disk (or ``ExecMountSpec``), exactly
@@ -147,20 +148,20 @@ class Disks:
     directly to block, or use ``.aio`` for a coroutine
     (e.g. ``await archil.disks.get.aio(disk_id)``).
     """
-    def __init__(self, transport: archil._http._Transport, region: str, exec_stream: collections.abc.Callable[..., SandboxProcess] | None = None) -> None:
+    def __init__(self, transport: archil._http._Transport, region: str, exec_stream: typing.Optional[collections.abc.Callable[..., SandboxProcess]] = None) -> None:
         ...
 
     class ___page_spec(typing_extensions.Protocol):
-        def __call__(self, /, *, limit: int | None, cursor: str | None, name: str | None = None) -> tuple[list[Disk], str | None]:
+        def __call__(self, /, *, limit: typing.Optional[int], cursor: typing.Optional[str], name: typing.Optional[str] = None) -> tuple[list[Disk], typing.Optional[str]]:
             ...
 
-        async def aio(self, /, *, limit: int | None, cursor: str | None, name: str | None = None) -> tuple[list[Disk], str | None]:
+        async def aio(self, /, *, limit: typing.Optional[int], cursor: typing.Optional[str], name: typing.Optional[str] = None) -> tuple[list[Disk], typing.Optional[str]]:
             ...
 
     _page: ___page_spec
 
     class __list_spec(typing_extensions.Protocol):
-        def __call__(self, /, *, limit: int | None = None, cursor: str | None = None, name: str | None = None) -> list[Disk]:
+        def __call__(self, /, *, limit: typing.Optional[int] = None, cursor: typing.Optional[str] = None, name: typing.Optional[str] = None) -> list[Disk]:
             """List the account's disks. Fetches in cursor-driven pages (bounded
             server work per request) and follows ``nextCursor`` until exhausted, so
             the returned list is complete even for very large accounts. Use ``limit``
@@ -170,7 +171,7 @@ class Disks:
             """
             ...
 
-        async def aio(self, /, *, limit: int | None = None, cursor: str | None = None, name: str | None = None) -> list[Disk]:
+        async def aio(self, /, *, limit: typing.Optional[int] = None, cursor: typing.Optional[str] = None, name: typing.Optional[str] = None) -> list[Disk]:
             """List the account's disks. Fetches in cursor-driven pages (bounded
             server work per request) and follows ``nextCursor`` until exhausted, so
             the returned list is complete even for very large accounts. Use ``limit``
@@ -183,13 +184,13 @@ class Disks:
     list: __list_spec
 
     class __list_page_spec(typing_extensions.Protocol):
-        def __call__(self, /, *, limit: int | None = None, cursor: str | None = None, name: str | None = None) -> archil._models.DiskPage:
+        def __call__(self, /, *, limit: typing.Optional[int] = None, cursor: typing.Optional[str] = None, name: typing.Optional[str] = None) -> archil._models.DiskPage:
             """Fetch one page of disks. Pass the page's ``next_cursor`` back as
             ``cursor`` for the next one; it is ``None`` on the last page.
             """
             ...
 
-        async def aio(self, /, *, limit: int | None = None, cursor: str | None = None, name: str | None = None) -> archil._models.DiskPage:
+        async def aio(self, /, *, limit: typing.Optional[int] = None, cursor: typing.Optional[str] = None, name: typing.Optional[str] = None) -> archil._models.DiskPage:
             """Fetch one page of disks. Pass the page's ``next_cursor`` back as
             ``cursor`` for the next one; it is ``None`` on the last page.
             """
@@ -198,7 +199,7 @@ class Disks:
     list_page: __list_page_spec
 
     class __list_pages_spec(typing_extensions.Protocol):
-        def __call__(self, /, *, cursor: str | None = None, page_size: int | None = None) -> typing.Iterator[archil._models.DiskPage]:
+        def __call__(self, /, *, cursor: typing.Optional[str] = None, page_size: typing.Optional[int] = None) -> typing.Iterator[archil._models.DiskPage]:
             """Yield pages of disks lazily, following ``nextCursor`` — each page's
             ``next_cursor`` can also be persisted to resume listing later.
 
@@ -207,7 +208,7 @@ class Disks:
             """
             ...
 
-        def aio(self, /, *, cursor: str | None = None, page_size: int | None = None) -> typing.AsyncIterator[archil._models.DiskPage]:
+        def aio(self, /, *, cursor: typing.Optional[str] = None, page_size: typing.Optional[int] = None) -> typing.AsyncIterator[archil._models.DiskPage]:
             """Yield pages of disks lazily, following ``nextCursor`` — each page's
             ``next_cursor`` can also be persisted to resume listing later.
 
@@ -228,7 +229,7 @@ class Disks:
     get: __get_spec
 
     class __create_spec(typing_extensions.Protocol):
-        def __call__(self, /, *, name: str, mounts: typing.Sequence[archil._models.S3Mount | archil._models.GCSMount | archil._models.R2Mount | archil._models.S3CompatibleMount | archil._models.AzureBlobMount] | None = None, allowed_ips: list[str] | None = None, root_attrs: archil._models.RootAttrs | None = None) -> archil._models.CreateDiskResult:
+        def __call__(self, /, *, name: str, mounts: typing.Optional[typing.Sequence[typing.Union[archil._models.S3Mount, archil._models.GCSMount, archil._models.R2Mount, archil._models.S3CompatibleMount, archil._models.AzureBlobMount]]] = None, allowed_ips: typing.Optional[list[str]] = None, root_attrs: typing.Optional[archil._models.RootAttrs] = None) -> archil._models.CreateDiskResult:
             """Create a new disk with an auto-generated mount token.
 
             Returns the Disk, the one-time token (save it — it cannot be retrieved
@@ -241,7 +242,7 @@ class Disks:
             """
             ...
 
-        async def aio(self, /, *, name: str, mounts: typing.Sequence[archil._models.S3Mount | archil._models.GCSMount | archil._models.R2Mount | archil._models.S3CompatibleMount | archil._models.AzureBlobMount] | None = None, allowed_ips: list[str] | None = None, root_attrs: archil._models.RootAttrs | None = None) -> archil._models.CreateDiskResult:
+        async def aio(self, /, *, name: str, mounts: typing.Optional[typing.Sequence[typing.Union[archil._models.S3Mount, archil._models.GCSMount, archil._models.R2Mount, archil._models.S3CompatibleMount, archil._models.AzureBlobMount]]] = None, allowed_ips: typing.Optional[list[str]] = None, root_attrs: typing.Optional[archil._models.RootAttrs] = None) -> archil._models.CreateDiskResult:
             """Create a new disk with an auto-generated mount token.
 
             Returns the Disk, the one-time token (save it — it cannot be retrieved
@@ -258,19 +259,19 @@ class Disks:
 
     class __exec_spec(typing_extensions.Protocol):
         @typing.overload
-        def __call__(self, /, disk_id: str, command: str, *, base_image: str | None = None, image_id: str | None = None, vcpu_count: int | None = None, mem_size_mib: int | None = None, network: archil._models.SandboxNetwork | None = None, stream: typing.Literal[False] = False) -> archil._models.ExecResult:
+        def __call__(self, /, disk_id: str, command: str, *, base_image: typing.Optional[str] = None, image_id: typing.Optional[str] = None, vcpu_count: typing.Optional[int] = None, mem_size_mib: typing.Optional[int] = None, network: typing.Optional[archil._models.SandboxNetwork] = None, stream: typing.Literal[False] = False) -> archil._models.ExecResult:
             ...
 
         @typing.overload
-        def __call__(self, /, disk_id: str, command: str, *, stream: typing.Literal[True], base_image: str | None = None, image_id: str | None = None, vcpu_count: int | None = None, mem_size_mib: int | None = None, network: archil._models.SandboxNetwork | None = None, cwd: str | None = None, env: dict[str, str] | None = None, terminal: bool | archil._models.SandboxTerminal = False, timeout_seconds: int | None = None, collect_output: bool = True) -> SandboxProcess:
+        def __call__(self, /, disk_id: str, command: str, *, stream: typing.Literal[True], base_image: typing.Optional[str] = None, image_id: typing.Optional[str] = None, vcpu_count: typing.Optional[int] = None, mem_size_mib: typing.Optional[int] = None, network: typing.Optional[archil._models.SandboxNetwork] = None, cwd: typing.Optional[str] = None, env: typing.Optional[dict[str, str]] = None, terminal: typing.Union[bool, archil._models.SandboxTerminal] = False, timeout_seconds: typing.Optional[int] = None, collect_output: bool = True) -> SandboxProcess:
             ...
 
         @typing.overload
-        async def aio(self, /, disk_id: str, command: str, *, base_image: str | None = None, image_id: str | None = None, vcpu_count: int | None = None, mem_size_mib: int | None = None, network: archil._models.SandboxNetwork | None = None, stream: typing.Literal[False] = False) -> archil._models.ExecResult:
+        async def aio(self, /, disk_id: str, command: str, *, base_image: typing.Optional[str] = None, image_id: typing.Optional[str] = None, vcpu_count: typing.Optional[int] = None, mem_size_mib: typing.Optional[int] = None, network: typing.Optional[archil._models.SandboxNetwork] = None, stream: typing.Literal[False] = False) -> archil._models.ExecResult:
             ...
 
         @typing.overload
-        async def aio(self, /, disk_id: str, command: str, *, stream: typing.Literal[True], base_image: str | None = None, image_id: str | None = None, vcpu_count: int | None = None, mem_size_mib: int | None = None, network: archil._models.SandboxNetwork | None = None, cwd: str | None = None, env: dict[str, str] | None = None, terminal: bool | archil._models.SandboxTerminal = False, timeout_seconds: int | None = None, collect_output: bool = True) -> SandboxProcess:
+        async def aio(self, /, disk_id: str, command: str, *, stream: typing.Literal[True], base_image: typing.Optional[str] = None, image_id: typing.Optional[str] = None, vcpu_count: typing.Optional[int] = None, mem_size_mib: typing.Optional[int] = None, network: typing.Optional[archil._models.SandboxNetwork] = None, cwd: typing.Optional[str] = None, env: typing.Optional[dict[str, str]] = None, terminal: typing.Union[bool, archil._models.SandboxTerminal] = False, timeout_seconds: typing.Optional[int] = None, collect_output: bool = True) -> SandboxProcess:
             ...
 
     exec: __exec_spec
@@ -291,7 +292,7 @@ class Images:
     get: __get_spec
 
     class __build_spec(typing_extensions.Protocol):
-        def __call__(self, /, *, source: str, registry_auth: archil._models.RegistryAuth | None = None, vcpu_count: int | None = None, mem_size_mib: int | None = None, timeout: float = 1800.0) -> archil._models.Image:
+        def __call__(self, /, *, source: str, registry_auth: typing.Optional[archil._models.RegistryAuth] = None, vcpu_count: typing.Optional[int] = None, mem_size_mib: typing.Optional[int] = None, timeout: float = 1800.0) -> archil._models.Image:
             """Build a sandbox image from an OCI reference and wait until it is ready.
 
             Returns at once when the image is already built from a digest reference
@@ -308,7 +309,7 @@ class Images:
             """
             ...
 
-        async def aio(self, /, *, source: str, registry_auth: archil._models.RegistryAuth | None = None, vcpu_count: int | None = None, mem_size_mib: int | None = None, timeout: float = 1800.0) -> archil._models.Image:
+        async def aio(self, /, *, source: str, registry_auth: typing.Optional[archil._models.RegistryAuth] = None, vcpu_count: typing.Optional[int] = None, mem_size_mib: typing.Optional[int] = None, timeout: float = 1800.0) -> archil._models.Image:
             """Build a sandbox image from an OCI reference and wait until it is ready.
 
             Returns at once when the image is already built from a digest reference
@@ -354,7 +355,7 @@ class Multipart:
         ...
 
     class __create_spec(typing_extensions.Protocol):
-        def __call__(self, /, key: str, content_type: str | None = None, *, mode: int | None = None, uid: int | None = None, gid: int | None = None, extra_headers: dict[str, str] | None = None) -> archil._models.MultipartUpload:
+        def __call__(self, /, key: str, content_type: typing.Optional[str] = None, *, mode: typing.Optional[int] = None, uid: typing.Optional[int] = None, gid: typing.Optional[int] = None, extra_headers: typing.Optional[dict[str, str]] = None) -> archil._models.MultipartUpload:
             """Start a multipart upload (CreateMultipartUpload) and return its
             ``upload_id``. Upload parts with ``upload_part``, then assemble with
             ``complete`` (or discard with ``abort``).
@@ -364,7 +365,7 @@ class Multipart:
             """
             ...
 
-        async def aio(self, /, key: str, content_type: str | None = None, *, mode: int | None = None, uid: int | None = None, gid: int | None = None, extra_headers: dict[str, str] | None = None) -> archil._models.MultipartUpload:
+        async def aio(self, /, key: str, content_type: typing.Optional[str] = None, *, mode: typing.Optional[int] = None, uid: typing.Optional[int] = None, gid: typing.Optional[int] = None, extra_headers: typing.Optional[dict[str, str]] = None) -> archil._models.MultipartUpload:
             """Start a multipart upload (CreateMultipartUpload) and return its
             ``upload_id``. Upload parts with ``upload_part``, then assemble with
             ``complete`` (or discard with ``abort``).
@@ -377,14 +378,14 @@ class Multipart:
     create: __create_spec
 
     class __upload_part_spec(typing_extensions.Protocol):
-        def __call__(self, /, key: str, upload_id: str, part_number: int, body: str | bytes | bytearray | memoryview) -> archil._models.UploadPart:
+        def __call__(self, /, key: str, upload_id: str, part_number: int, body: typing.Union[str, bytes, bytearray, memoryview]) -> archil._models.UploadPart:
             """Upload one part (UploadPart) and return its entity tag, which you must
             collect (with its part number) and pass to ``complete``. Every part except
             the last must be at least 5 MiB.
             """
             ...
 
-        async def aio(self, /, key: str, upload_id: str, part_number: int, body: str | bytes | bytearray | memoryview) -> archil._models.UploadPart:
+        async def aio(self, /, key: str, upload_id: str, part_number: int, body: typing.Union[str, bytes, bytearray, memoryview]) -> archil._models.UploadPart:
             """Upload one part (UploadPart) and return its entity tag, which you must
             collect (with its part number) and pass to ``complete``. Every part except
             the last must be at least 5 MiB.
@@ -440,14 +441,14 @@ class Multipart:
     abort: __abort_spec
 
     class __list_parts_spec(typing_extensions.Protocol):
-        def __call__(self, /, key: str, upload_id: str, *, max_parts: int | None = None, part_number_marker: int | None = None) -> archil._models.PartListing:
+        def __call__(self, /, key: str, upload_id: str, *, max_parts: typing.Optional[int] = None, part_number_marker: typing.Optional[int] = None) -> archil._models.PartListing:
             """List the parts already uploaded for an in-progress upload (ListParts).
             Returns a single page; follow ``next_part_number_marker`` (when
             ``is_truncated``) to page through the rest.
             """
             ...
 
-        async def aio(self, /, key: str, upload_id: str, *, max_parts: int | None = None, part_number_marker: int | None = None) -> archil._models.PartListing:
+        async def aio(self, /, key: str, upload_id: str, *, max_parts: typing.Optional[int] = None, part_number_marker: typing.Optional[int] = None) -> archil._models.PartListing:
             """List the parts already uploaded for an in-progress upload (ListParts).
             Returns a single page; follow ``next_part_number_marker`` (when
             ``is_truncated``) to page through the rest.
@@ -457,14 +458,14 @@ class Multipart:
     list_parts: __list_parts_spec
 
     class __list_uploads_spec(typing_extensions.Protocol):
-        def __call__(self, /, *, prefix: str | None = None, delimiter: str | None = None, key_marker: str | None = None, upload_id_marker: str | None = None, max_uploads: int | None = None) -> archil._models.MultipartUploadListing:
+        def __call__(self, /, *, prefix: typing.Optional[str] = None, delimiter: typing.Optional[str] = None, key_marker: typing.Optional[str] = None, upload_id_marker: typing.Optional[str] = None, max_uploads: typing.Optional[int] = None) -> archil._models.MultipartUploadListing:
             """List in-progress multipart uploads on the disk (ListMultipartUploads).
             Returns a single page; follow ``next_key_marker`` / ``next_upload_id_marker``
             (when ``is_truncated``) for the rest.
             """
             ...
 
-        async def aio(self, /, *, prefix: str | None = None, delimiter: str | None = None, key_marker: str | None = None, upload_id_marker: str | None = None, max_uploads: int | None = None) -> archil._models.MultipartUploadListing:
+        async def aio(self, /, *, prefix: typing.Optional[str] = None, delimiter: typing.Optional[str] = None, key_marker: typing.Optional[str] = None, upload_id_marker: typing.Optional[str] = None, max_uploads: typing.Optional[int] = None) -> archil._models.MultipartUploadListing:
             """List in-progress multipart uploads on the disk (ListMultipartUploads).
             Returns a single page; follow ``next_key_marker`` / ``next_upload_id_marker``
             (when ``is_truncated``) for the rest.
@@ -483,7 +484,7 @@ class Disk:
     directly to block (``disk.put_object(...)``), or use the ``.aio`` attribute
     to get a coroutine (``await disk.put_object.aio(...)``).
     """
-    def __init__(self, transport: archil._http._Transport, region: str, data: archil._models.DiskData, exec_stream: collections.abc.Callable[..., SandboxProcess] | None = None) -> None:
+    def __init__(self, transport: archil._http._Transport, region: str, data: archil._models.DiskData, exec_stream: typing.Optional[collections.abc.Callable[..., SandboxProcess]] = None) -> None:
         ...
 
     def __repr__(self) -> str:
@@ -518,67 +519,67 @@ class Disk:
         ...
 
     @property
-    def fs_handler_status(self) -> str | None:
+    def fs_handler_status(self) -> typing.Optional[str]:
         ...
 
     @property
-    def last_mounted_at(self) -> str | None:
+    def last_mounted_at(self) -> typing.Optional[str]:
         """Latest recorded time a client mounted the disk or refreshed its mount; a
         mounted client refreshes every few minutes. Reads and writes do not change it.
         """
         ...
 
     @property
-    def last_accessed(self) -> str | None:
+    def last_accessed(self) -> typing.Optional[str]:
         """Deprecated: the API no longer returns it; use ``last_mounted_at``."""
         ...
 
     @property
-    def active_data_bytes(self) -> int | None:
+    def active_data_bytes(self) -> typing.Optional[int]:
         ...
 
     @property
-    def total_data_bytes(self) -> int | None:
+    def total_data_bytes(self) -> typing.Optional[int]:
         ...
 
     @property
-    def monthly_usage(self) -> str | None:
+    def monthly_usage(self) -> typing.Optional[str]:
         ...
 
     @property
-    def mounts(self) -> list[archil._models.MountResponse] | None:
+    def mounts(self) -> typing.Optional[list[archil._models.MountResponse]]:
         ...
 
     @property
-    def metrics(self) -> archil._models.DiskMetrics | None:
+    def metrics(self) -> typing.Optional[archil._models.DiskMetrics]:
         ...
 
     @property
-    def connected_clients(self) -> list[archil._models.ConnectedClient] | None:
+    def connected_clients(self) -> typing.Optional[list[archil._models.ConnectedClient]]:
         ...
 
     @property
-    def authorized_users(self) -> list[archil._models.AuthorizedUser] | None:
+    def authorized_users(self) -> typing.Optional[list[archil._models.AuthorizedUser]]:
         ...
 
     @property
-    def allowed_ips(self) -> list[str] | None:
+    def allowed_ips(self) -> typing.Optional[list[str]]:
         ...
 
     @property
-    def root_attrs(self) -> archil._models.RootAttrs | None:
+    def root_attrs(self) -> typing.Optional[archil._models.RootAttrs]:
         """Root-directory POSIX attributes recorded at creation, if any."""
         ...
 
     @property
-    def capabilities(self) -> list[str] | None:
+    def capabilities(self) -> typing.Optional[list[str]]:
         ...
 
     class __add_user_spec(typing_extensions.Protocol):
-        def __call__(self, /, user: archil._models.TokenUser | archil._models.AwsStsUser | archil._models.S3User | dict) -> archil._models.AuthorizedUser:
+        def __call__(self, /, user: typing.Union[archil._models.TokenUser, archil._models.AwsStsUser, archil._models.S3User, dict]) -> archil._models.AuthorizedUser:
             ...
 
-        async def aio(self, /, user: archil._models.TokenUser | archil._models.AwsStsUser | archil._models.S3User | dict) -> archil._models.AuthorizedUser:
+        async def aio(self, /, user: typing.Union[archil._models.TokenUser, archil._models.AwsStsUser, archil._models.S3User, dict]) -> archil._models.AuthorizedUser:
             ...
 
     add_user: __add_user_spec
@@ -617,7 +618,7 @@ class Disk:
     remove_token_user: __remove_token_user_spec
 
     class __create_s3_credentials_spec(typing_extensions.Protocol):
-        def __call__(self, /, nickname: str | None = None, ttl: str | None = None, expires_at: str | None = None, read_only: bool | None = None) -> archil._models.AuthorizedUser:
+        def __call__(self, /, nickname: typing.Optional[str] = None, ttl: typing.Optional[str] = None, expires_at: typing.Optional[str] = None, read_only: typing.Optional[bool] = None) -> archil._models.AuthorizedUser:
             """Create an S3 access key pair for this disk's S3 API and return it,
             including the one-time ``s3_secret_key``. The keys reach the whole disk,
             read-write unless ``read_only`` is set, so keep them server-side and give
@@ -625,7 +626,7 @@ class Disk:
             """
             ...
 
-        async def aio(self, /, nickname: str | None = None, ttl: str | None = None, expires_at: str | None = None, read_only: bool | None = None) -> archil._models.AuthorizedUser:
+        async def aio(self, /, nickname: typing.Optional[str] = None, ttl: typing.Optional[str] = None, expires_at: typing.Optional[str] = None, read_only: typing.Optional[bool] = None) -> archil._models.AuthorizedUser:
             """Create an S3 access key pair for this disk's S3 API and return it,
             including the one-time ``s3_secret_key``. The keys reach the whole disk,
             read-write unless ``read_only`` is set, so keep them server-side and give
@@ -667,7 +668,7 @@ class Disk:
     revoke_delegation: __revoke_delegation_spec
 
     class __create_branch_spec(typing_extensions.Protocol):
-        def __call__(self, /, name: str, from_checkpoint: str, *, from_branch: str | None = None, idempotency_key: str | None = None) -> archil._models.Branch:
+        def __call__(self, /, name: str, from_checkpoint: str, *, from_branch: typing.Optional[str] = None, idempotency_key: typing.Optional[str] = None) -> archil._models.Branch:
             """Create a writable branch of this disk from a committed checkpoint.
 
             ``from_checkpoint`` names a checkpoint on the root disk, or on
@@ -680,7 +681,7 @@ class Disk:
             """
             ...
 
-        async def aio(self, /, name: str, from_checkpoint: str, *, from_branch: str | None = None, idempotency_key: str | None = None) -> archil._models.Branch:
+        async def aio(self, /, name: str, from_checkpoint: str, *, from_branch: typing.Optional[str] = None, idempotency_key: typing.Optional[str] = None) -> archil._models.Branch:
             """Create a writable branch of this disk from a committed checkpoint.
 
             ``from_checkpoint`` names a checkpoint on the root disk, or on
@@ -802,25 +803,25 @@ class Disk:
 
     class __exec_spec(typing_extensions.Protocol):
         @typing.overload
-        def __call__(self, /, command: str, *, base_image: str | None = None, image_id: str | None = None, vcpu_count: int | None = None, mem_size_mib: int | None = None, network: archil._models.SandboxNetwork | None = None, stream: typing.Literal[False] = False) -> archil._models.ExecResult:
+        def __call__(self, /, command: str, *, base_image: typing.Optional[str] = None, image_id: typing.Optional[str] = None, vcpu_count: typing.Optional[int] = None, mem_size_mib: typing.Optional[int] = None, network: typing.Optional[archil._models.SandboxNetwork] = None, stream: typing.Literal[False] = False) -> archil._models.ExecResult:
             ...
 
         @typing.overload
-        def __call__(self, /, command: str, *, stream: typing.Literal[True], base_image: str | None = None, image_id: str | None = None, vcpu_count: int | None = None, mem_size_mib: int | None = None, network: archil._models.SandboxNetwork | None = None, cwd: str | None = None, env: dict[str, str] | None = None, terminal: bool | archil._models.SandboxTerminal = False, timeout_seconds: int | None = None, collect_output: bool = True) -> SandboxProcess:
+        def __call__(self, /, command: str, *, stream: typing.Literal[True], base_image: typing.Optional[str] = None, image_id: typing.Optional[str] = None, vcpu_count: typing.Optional[int] = None, mem_size_mib: typing.Optional[int] = None, network: typing.Optional[archil._models.SandboxNetwork] = None, cwd: typing.Optional[str] = None, env: typing.Optional[dict[str, str]] = None, terminal: typing.Union[bool, archil._models.SandboxTerminal] = False, timeout_seconds: typing.Optional[int] = None, collect_output: bool = True) -> SandboxProcess:
             ...
 
         @typing.overload
-        async def aio(self, /, command: str, *, base_image: str | None = None, image_id: str | None = None, vcpu_count: int | None = None, mem_size_mib: int | None = None, network: archil._models.SandboxNetwork | None = None, stream: typing.Literal[False] = False) -> archil._models.ExecResult:
+        async def aio(self, /, command: str, *, base_image: typing.Optional[str] = None, image_id: typing.Optional[str] = None, vcpu_count: typing.Optional[int] = None, mem_size_mib: typing.Optional[int] = None, network: typing.Optional[archil._models.SandboxNetwork] = None, stream: typing.Literal[False] = False) -> archil._models.ExecResult:
             ...
 
         @typing.overload
-        async def aio(self, /, command: str, *, stream: typing.Literal[True], base_image: str | None = None, image_id: str | None = None, vcpu_count: int | None = None, mem_size_mib: int | None = None, network: archil._models.SandboxNetwork | None = None, cwd: str | None = None, env: dict[str, str] | None = None, terminal: bool | archil._models.SandboxTerminal = False, timeout_seconds: int | None = None, collect_output: bool = True) -> SandboxProcess:
+        async def aio(self, /, command: str, *, stream: typing.Literal[True], base_image: typing.Optional[str] = None, image_id: typing.Optional[str] = None, vcpu_count: typing.Optional[int] = None, mem_size_mib: typing.Optional[int] = None, network: typing.Optional[archil._models.SandboxNetwork] = None, cwd: typing.Optional[str] = None, env: typing.Optional[dict[str, str]] = None, terminal: typing.Union[bool, archil._models.SandboxTerminal] = False, timeout_seconds: typing.Optional[int] = None, collect_output: bool = True) -> SandboxProcess:
             ...
 
     exec: __exec_spec
 
     class __grep_spec(typing_extensions.Protocol):
-        def __call__(self, /, *, directory: str, pattern: str, recursive: bool = False, max_duration_seconds: int = 30, concurrency: int = 50, max_results: int = 1000, ignore_case: bool = False, multiline: bool = False, globs: typing.List[str] | None = None, types: typing.List[str] | None = None, types_not: typing.List[str] | None = None, context_before: int = 0, context_after: int = 0) -> archil._models.GrepResult:
+        def __call__(self, /, *, directory: str, pattern: str, recursive: bool = False, max_duration_seconds: int = 30, concurrency: int = 50, max_results: int = 1000, ignore_case: bool = False, multiline: bool = False, globs: typing.Optional[typing.List[str]] = None, types: typing.Optional[typing.List[str]] = None, types_not: typing.Optional[typing.List[str]] = None, context_before: int = 0, context_after: int = 0) -> archil._models.GrepResult:
             """Constant-time parallel grep across files on this disk. The returned
             ``stopped_reason`` says whether the search ran to completion or
             short-circuited on ``max_results`` / ``max_duration_seconds``.
@@ -834,7 +835,7 @@ class Disk:
             """
             ...
 
-        async def aio(self, /, *, directory: str, pattern: str, recursive: bool = False, max_duration_seconds: int = 30, concurrency: int = 50, max_results: int = 1000, ignore_case: bool = False, multiline: bool = False, globs: typing.List[str] | None = None, types: typing.List[str] | None = None, types_not: typing.List[str] | None = None, context_before: int = 0, context_after: int = 0) -> archil._models.GrepResult:
+        async def aio(self, /, *, directory: str, pattern: str, recursive: bool = False, max_duration_seconds: int = 30, concurrency: int = 50, max_results: int = 1000, ignore_case: bool = False, multiline: bool = False, globs: typing.Optional[typing.List[str]] = None, types: typing.Optional[typing.List[str]] = None, types_not: typing.Optional[typing.List[str]] = None, context_before: int = 0, context_after: int = 0) -> archil._models.GrepResult:
             """Constant-time parallel grep across files on this disk. The returned
             ``stopped_reason`` says whether the search ran to completion or
             short-circuited on ``max_results`` / ``max_duration_seconds``.
@@ -851,7 +852,7 @@ class Disk:
     grep: __grep_spec
 
     class __share_spec(typing_extensions.Protocol):
-        def __call__(self, /, key: str, *, expires_in: int | None = None) -> archil._models.ShareUrl:
+        def __call__(self, /, key: str, *, expires_in: typing.Optional[int] = None) -> archil._models.ShareUrl:
             """Create a signed, time-limited URL that lets anyone download a single
             file from this disk without authentication. The returned URL embeds a
             cryptographically signed token carrying the disk, the file's key, and an
@@ -864,7 +865,7 @@ class Disk:
             """
             ...
 
-        async def aio(self, /, key: str, *, expires_in: int | None = None) -> archil._models.ShareUrl:
+        async def aio(self, /, key: str, *, expires_in: typing.Optional[int] = None) -> archil._models.ShareUrl:
             """Create a signed, time-limited URL that lets anyone download a single
             file from this disk without authentication. The returned URL embeds a
             cryptographically signed token carrying the disk, the file's key, and an
@@ -879,7 +880,7 @@ class Disk:
 
     share: __share_spec
 
-    def agent_tools(self, *, tools: typing.List[str] | None = None) -> archil.agent_tools._toolset.AgentToolset:
+    def agent_tools(self, *, tools: typing.Optional[typing.List[str]] = None) -> archil.agent_tools._toolset.AgentToolset:
         """Build a filesystem toolset for this disk that drops into popular agent
         frameworks. The returned toolset exposes ``read_file``, ``write_file``,
         ``delete_file``, ``list_files``, ``glob``, ``grep``, and ``run_bash`` over the disk,
@@ -916,14 +917,14 @@ class Disk:
     get_object: __get_object_spec
 
     class __head_object_spec(typing_extensions.Protocol):
-        def __call__(self, /, key: str) -> archil._models.ObjectMetadata | None:
+        def __call__(self, /, key: str) -> typing.Optional[archil._models.ObjectMetadata]:
             """Fetch an object's metadata (size, etag, content type, last-modified)
             without downloading its contents. Returns ``None`` if the object does not
             exist.
             """
             ...
 
-        async def aio(self, /, key: str) -> archil._models.ObjectMetadata | None:
+        async def aio(self, /, key: str) -> typing.Optional[archil._models.ObjectMetadata]:
             """Fetch an object's metadata (size, etag, content type, last-modified)
             without downloading its contents. Returns ``None`` if the object does not
             exist.
@@ -942,7 +943,7 @@ class Disk:
     object_exists: __object_exists_spec
 
     class __put_object_spec(typing_extensions.Protocol):
-        def __call__(self, /, key: str, body: str | bytes | bytearray | memoryview, content_type: str | None = None, *, mode: int | None = None, uid: int | None = None, gid: int | None = None, multipart_threshold: int | None = None, part_size: int | None = None, concurrency: int = 4) -> archil._models.PutObjectResult:
+        def __call__(self, /, key: str, body: typing.Union[str, bytes, bytearray, memoryview], content_type: typing.Optional[str] = None, *, mode: typing.Optional[int] = None, uid: typing.Optional[int] = None, gid: typing.Optional[int] = None, multipart_threshold: typing.Optional[int] = None, part_size: typing.Optional[int] = None, concurrency: int = 4) -> archil._models.PutObjectResult:
             """Write an object via the S3-compatible API. Handles any size: small
             bodies go through a single PutObject request; bodies larger than
             ``multipart_threshold`` (defaults to ``part_size``, i.e. 16 MiB) are
@@ -970,7 +971,7 @@ class Disk:
             """
             ...
 
-        async def aio(self, /, key: str, body: str | bytes | bytearray | memoryview, content_type: str | None = None, *, mode: int | None = None, uid: int | None = None, gid: int | None = None, multipart_threshold: int | None = None, part_size: int | None = None, concurrency: int = 4) -> archil._models.PutObjectResult:
+        async def aio(self, /, key: str, body: typing.Union[str, bytes, bytearray, memoryview], content_type: typing.Optional[str] = None, *, mode: typing.Optional[int] = None, uid: typing.Optional[int] = None, gid: typing.Optional[int] = None, multipart_threshold: typing.Optional[int] = None, part_size: typing.Optional[int] = None, concurrency: int = 4) -> archil._models.PutObjectResult:
             """Write an object via the S3-compatible API. Handles any size: small
             bodies go through a single PutObject request; bodies larger than
             ``multipart_threshold`` (defaults to ``part_size``, i.e. 16 MiB) are
@@ -1001,14 +1002,14 @@ class Disk:
     put_object: __put_object_spec
 
     class ___put_multipart_spec(typing_extensions.Protocol):
-        def __call__(self, /, key: str, data: bytes, content_type: str | None, chunk_size: int, concurrency: int, posix_headers: dict[str, str] | None = None) -> archil._models.PutObjectResult:
+        def __call__(self, /, key: str, data: bytes, content_type: typing.Optional[str], chunk_size: int, concurrency: int, posix_headers: typing.Optional[dict[str, str]] = None) -> archil._models.PutObjectResult:
             """Upload ``data`` through the multipart lifecycle: split into ``chunk_size``
             parts, upload them with bounded concurrency, then complete — aborting the
             upload if any part fails so nothing is left half-staged.
             """
             ...
 
-        async def aio(self, /, key: str, data: bytes, content_type: str | None, chunk_size: int, concurrency: int, posix_headers: dict[str, str] | None = None) -> archil._models.PutObjectResult:
+        async def aio(self, /, key: str, data: bytes, content_type: typing.Optional[str], chunk_size: int, concurrency: int, posix_headers: typing.Optional[dict[str, str]] = None) -> archil._models.PutObjectResult:
             """Upload ``data`` through the multipart lifecycle: split into ``chunk_size``
             parts, upload them with bounded concurrency, then complete — aborting the
             upload if any part fails so nothing is left half-staged.
@@ -1018,7 +1019,7 @@ class Disk:
     _put_multipart: ___put_multipart_spec
 
     class __append_object_spec(typing_extensions.Protocol):
-        def __call__(self, /, key: str, body: str | bytes | bytearray | memoryview, content_type: str | None = None, *, mode: int | None = None, uid: int | None = None, gid: int | None = None) -> archil._models.PutObjectResult:
+        def __call__(self, /, key: str, body: typing.Union[str, bytes, bytearray, memoryview], content_type: typing.Optional[str] = None, *, mode: typing.Optional[int] = None, uid: typing.Optional[int] = None, gid: typing.Optional[int] = None) -> archil._models.PutObjectResult:
             """Append bytes to an object via the S3-compatible PutObject append
             extension (``?append=true``). If the object exists the bytes are appended
             to it; if it doesn't, it is created. Returns the entity tag of the full
@@ -1042,7 +1043,7 @@ class Disk:
             """
             ...
 
-        async def aio(self, /, key: str, body: str | bytes | bytearray | memoryview, content_type: str | None = None, *, mode: int | None = None, uid: int | None = None, gid: int | None = None) -> archil._models.PutObjectResult:
+        async def aio(self, /, key: str, body: typing.Union[str, bytes, bytearray, memoryview], content_type: typing.Optional[str] = None, *, mode: typing.Optional[int] = None, uid: typing.Optional[int] = None, gid: typing.Optional[int] = None) -> archil._models.PutObjectResult:
             """Append bytes to an object via the S3-compatible PutObject append
             extension (``?append=true``). If the object exists the bytes are appended
             to it; if it doesn't, it is created. Returns the entity tag of the full
@@ -1086,7 +1087,7 @@ class Disk:
     delete_object: __delete_object_spec
 
     class __list_objects_spec(typing_extensions.Protocol):
-        def __call__(self, /, prefix: str | None = None, *, recursive: bool = False, single_page: bool = False, limit: int | None = None, continuation_token: str | None = None, start_after: str | None = None) -> archil._models.ListObjectsResult:
+        def __call__(self, /, prefix: typing.Optional[str] = None, *, recursive: bool = False, single_page: bool = False, limit: typing.Optional[int] = None, continuation_token: typing.Optional[str] = None, start_after: typing.Optional[str] = None) -> archil._models.ListObjectsResult:
             """List objects via the S3-compatible ListObjectsV2 API. By default this
             follows continuation tokens until the listing is exhausted and returns
             every matching key. Use ``limit`` to cap the total, ``single_page`` for a
@@ -1096,7 +1097,7 @@ class Disk:
             """
             ...
 
-        async def aio(self, /, prefix: str | None = None, *, recursive: bool = False, single_page: bool = False, limit: int | None = None, continuation_token: str | None = None, start_after: str | None = None) -> archil._models.ListObjectsResult:
+        async def aio(self, /, prefix: typing.Optional[str] = None, *, recursive: bool = False, single_page: bool = False, limit: typing.Optional[int] = None, continuation_token: typing.Optional[str] = None, start_after: typing.Optional[str] = None) -> archil._models.ListObjectsResult:
             """List objects via the S3-compatible ListObjectsV2 API. By default this
             follows continuation tokens until the listing is exhausted and returns
             every matching key. Use ``limit`` to cap the total, ``single_page`` for a
@@ -1109,7 +1110,7 @@ class Disk:
     list_objects: __list_objects_spec
 
     class __list_objects_pages_spec(typing_extensions.Protocol):
-        def __call__(self, /, prefix: str | None = None, *, recursive: bool = False, continuation_token: str | None = None, start_after: str | None = None) -> typing.Iterator[archil._models.ListObjectsResult]:
+        def __call__(self, /, prefix: typing.Optional[str] = None, *, recursive: bool = False, continuation_token: typing.Optional[str] = None, start_after: typing.Optional[str] = None) -> typing.Iterator[archil._models.ListObjectsResult]:
             """Yield ListObjectsV2 pages lazily, following continuation tokens — a
             memory-friendly way to process a large listing without materializing it.
             ``limit`` / ``single_page`` don't apply here; control your own loop.
@@ -1119,7 +1120,7 @@ class Disk:
             """
             ...
 
-        def aio(self, /, prefix: str | None = None, *, recursive: bool = False, continuation_token: str | None = None, start_after: str | None = None) -> typing.AsyncIterator[archil._models.ListObjectsResult]:
+        def aio(self, /, prefix: typing.Optional[str] = None, *, recursive: bool = False, continuation_token: typing.Optional[str] = None, start_after: typing.Optional[str] = None) -> typing.AsyncIterator[archil._models.ListObjectsResult]:
             """Yield ListObjectsV2 pages lazily, following continuation tokens — a
             memory-friendly way to process a large listing without materializing it.
             ``limit`` / ``single_page`` don't apply here; control your own loop.
@@ -1132,10 +1133,10 @@ class Disk:
     list_objects_pages: __list_objects_pages_spec
 
     class ___list_objects_page_spec(typing_extensions.Protocol):
-        def __call__(self, /, prefix: str | None, *, recursive: bool, continuation_token: str | None, start_after: str | None) -> archil._models.ListObjectsResult:
+        def __call__(self, /, prefix: typing.Optional[str], *, recursive: bool, continuation_token: typing.Optional[str], start_after: typing.Optional[str]) -> archil._models.ListObjectsResult:
             ...
 
-        async def aio(self, /, prefix: str | None, *, recursive: bool, continuation_token: str | None, start_after: str | None) -> archil._models.ListObjectsResult:
+        async def aio(self, /, prefix: typing.Optional[str], *, recursive: bool, continuation_token: typing.Optional[str], start_after: typing.Optional[str]) -> archil._models.ListObjectsResult:
             ...
 
     _list_objects_page: ___list_objects_page_spec
@@ -1184,25 +1185,194 @@ class Disk:
         ...
 
 
+class SandboxFileStream:
+    """Pull-based streaming reader returned by ``sandbox.files.read(path)``.
+
+    Iterate over ``bytes`` chunks (``for chunk in stream:`` or ``async for chunk in stream:``),
+    or call ``stream.read()`` to drain the remaining bytes. Use as a context manager
+    (``with stream:`` / ``async with stream:``) or call ``close()`` to terminate early
+    reads promptly.
+    """
+    def __init__(self, process: SandboxProcess, reader: archil._sandbox_files._ProcessOutputReader, path: str) -> None:
+        ...
+
+    @property
+    def closed(self) -> bool:
+        ...
+
+    def __enter__(self) -> SandboxFileStream:
+        ...
+
+    async def __aenter__(self) -> SandboxFileStream:
+        ...
+
+    def __exit__(self, exc_type: typing.Any, exc: typing.Any, tb: typing.Any) -> None:
+        ...
+
+    async def __aexit__(self, exc_type: typing.Any, exc: typing.Any, tb: typing.Any) -> None:
+        ...
+
+    class __close_spec(typing_extensions.Protocol):
+        def __call__(self, /) -> None:
+            ...
+
+        async def aio(self, /) -> None:
+            ...
+
+    close: __close_spec
+
+    class __read_spec(typing_extensions.Protocol):
+        def __call__(self, /) -> bytes:
+            """Consume the stream and return all bytes, closing the stream when done."""
+            ...
+
+        async def aio(self, /) -> bytes:
+            """Consume the stream and return all bytes, closing the stream when done."""
+            ...
+
+    read: __read_spec
+
+    def __iter__(self) -> typing.Iterator[bytes]:
+        ...
+
+    def __aiter__(self) -> typing.AsyncIterator[bytes]:
+        ...
+
+
 class SandboxFiles:
 
     def __init__(self, sandbox: typing.Any) -> None:
         ...
 
-    class __upload_file_spec(typing_extensions.Protocol):
-        def __call__(self, /, local_path: str | os.PathLike, remote_path: str, *, mode: int | None = None) -> None:
+    class __stat_spec(typing_extensions.Protocol):
+        def __call__(self, /, path: str) -> typing.Optional[archil._sandbox_files.SandboxFileStat]:
+            """Return type and size for ``path`` (following symlinks), or ``None`` when missing."""
             ...
 
-        async def aio(self, /, local_path: str | os.PathLike, remote_path: str, *, mode: int | None = None) -> None:
+        async def aio(self, /, path: str) -> typing.Optional[archil._sandbox_files.SandboxFileStat]:
+            """Return type and size for ``path`` (following symlinks), or ``None`` when missing."""
+            ...
+
+    stat: __stat_spec
+
+    class __list_spec(typing_extensions.Protocol):
+        def __call__(self, /, path: str) -> typing.Optional[list[archil._sandbox_files.SandboxDirectoryEntry]]:
+            """List direct entries of a directory without following entry symlinks, or ``None`` when missing."""
+            ...
+
+        async def aio(self, /, path: str) -> typing.Optional[list[archil._sandbox_files.SandboxDirectoryEntry]]:
+            """List direct entries of a directory without following entry symlinks, or ``None`` when missing."""
+            ...
+
+    list: __list_spec
+
+    class __read_spec(typing_extensions.Protocol):
+        def __call__(self, /, path: str) -> typing.Optional[SandboxFileStream]:
+            """Open a pull-based streaming read of a file's contents, or return ``None``
+            when missing. Rejects directories.
+            """
+            ...
+
+        async def aio(self, /, path: str) -> typing.Optional[SandboxFileStream]:
+            """Open a pull-based streaming read of a file's contents, or return ``None``
+            when missing. Rejects directories.
+            """
+            ...
+
+    read: __read_spec
+
+    class __read_text_spec(typing_extensions.Protocol):
+        def __call__(self, /, path: str, *, encoding: str = 'utf-8') -> typing.Optional[str]:
+            """Read a text file, or ``None`` when missing. Rejects directories."""
+            ...
+
+        async def aio(self, /, path: str, *, encoding: str = 'utf-8') -> typing.Optional[str]:
+            """Read a text file, or ``None`` when missing. Rejects directories."""
+            ...
+
+    read_text: __read_text_spec
+
+    class __write_spec(typing_extensions.Protocol):
+        def __call__(self, /, path: str, content: typing.Union[bytes, bytearray, memoryview, str, typing.IO[bytes], typing.IO[str], collections.abc.Iterable[typing.Union[bytes, bytearray, memoryview, str]], typing.Iterable[typing.Union[bytes, bytearray, memoryview, str]]], *, mode: typing.Optional[int] = None, encoding: str = 'utf-8') -> None:
+            """Atomically write bytes, text, or a stream to a file inside the sandbox,
+            creating parent directories and following symlinks so symlink targets are
+            updated without replacing links.
+            """
+            ...
+
+        async def aio(self, /, path: str, content: typing.Union[bytes, bytearray, memoryview, str, typing.IO[bytes], typing.IO[str], collections.abc.Iterable[typing.Union[bytes, bytearray, memoryview, str]], collections.abc.AsyncIterable[typing.Union[bytes, bytearray, memoryview, str]]], *, mode: typing.Optional[int] = None, encoding: str = 'utf-8') -> None:
+            """Atomically write bytes, text, or a stream to a file inside the sandbox,
+            creating parent directories and following symlinks so symlink targets are
+            updated without replacing links.
+            """
+            ...
+
+    write: __write_spec
+
+    class __delete_spec(typing_extensions.Protocol):
+        def __call__(self, /, path: str, *, recursive: bool = False) -> bool:
+            """Delete a file, symlink, or (when ``recursive=True``) directory tree.
+            Returns ``True`` if removed and ``False`` if the path did not exist.
+            """
+            ...
+
+        async def aio(self, /, path: str, *, recursive: bool = False) -> bool:
+            """Delete a file, symlink, or (when ``recursive=True``) directory tree.
+            Returns ``True`` if removed and ``False`` if the path did not exist.
+            """
+            ...
+
+    delete: __delete_spec
+
+    class __mkdir_spec(typing_extensions.Protocol):
+        def __call__(self, /, path: str) -> None:
+            """Create ``path`` and any missing parent directories (``mkdir -p``)."""
+            ...
+
+        async def aio(self, /, path: str) -> None:
+            """Create ``path`` and any missing parent directories (``mkdir -p``)."""
+            ...
+
+    mkdir: __mkdir_spec
+
+    class __upload_file_spec(typing_extensions.Protocol):
+        def __call__(self, /, local_path: typing.Union[str, os.PathLike], remote_path: str, *, mode: typing.Optional[int] = None) -> None:
+            """Stream a local file to ``remote_path``.
+
+            .. deprecated::
+                Prefer ``sandbox.files.write(remote_path, file_obj)``, which streams from
+                any readable file object, iterable, or bytes/str directly.
+            """
+            ...
+
+        async def aio(self, /, local_path: typing.Union[str, os.PathLike], remote_path: str, *, mode: typing.Optional[int] = None) -> None:
+            """Stream a local file to ``remote_path``.
+
+            .. deprecated::
+                Prefer ``sandbox.files.write(remote_path, file_obj)``, which streams from
+                any readable file object, iterable, or bytes/str directly.
+            """
             ...
 
     upload_file: __upload_file_spec
 
     class __download_file_spec(typing_extensions.Protocol):
-        def __call__(self, /, remote_path: str, local_path: str | os.PathLike) -> None:
+        def __call__(self, /, remote_path: str, local_path: typing.Union[str, os.PathLike]) -> None:
+            """Stream ``remote_path`` to ``local_path``.
+
+            .. deprecated::
+                Prefer ``sandbox.files.read(remote_path)``, which returns a streaming
+                :class:`SandboxFileStream` that can be written to any local file or sink.
+            """
             ...
 
-        async def aio(self, /, remote_path: str, local_path: str | os.PathLike) -> None:
+        async def aio(self, /, remote_path: str, local_path: typing.Union[str, os.PathLike]) -> None:
+            """Stream ``remote_path`` to ``local_path``.
+
+            .. deprecated::
+                Prefer ``sandbox.files.read(remote_path)``, which returns a streaming
+                :class:`SandboxFileStream` that can be written to any local file or sink.
+            """
             ...
 
     download_file: __download_file_spec
@@ -1366,10 +1536,10 @@ class SandboxDesktop:
     launch: __launch_spec
 
     class ___run_spec(typing_extensions.Protocol):
-        def __call__(self, /, command: str, env: dict[str, str] | None = None) -> str:
+        def __call__(self, /, command: str, env: typing.Optional[dict[str, str]] = None) -> str:
             ...
 
-        async def aio(self, /, command: str, env: dict[str, str] | None = None) -> str:
+        async def aio(self, /, command: str, env: typing.Optional[dict[str, str]] = None) -> str:
             ...
 
     _run: ___run_spec
@@ -1406,11 +1576,11 @@ class SandboxProcess:
         ...
 
     class __send_input_spec(typing_extensions.Protocol):
-        def __call__(self, /, data: str | bytes | bytearray | memoryview) -> None:
+        def __call__(self, /, data: typing.Union[str, bytes, bytearray, memoryview]) -> None:
             """Returns once the runtime has accepted the input; waits while the process is not reading."""
             ...
 
-        async def aio(self, /, data: str | bytes | bytearray | memoryview) -> None:
+        async def aio(self, /, data: typing.Union[str, bytes, bytearray, memoryview]) -> None:
             """Returns once the runtime has accepted the input; waits while the process is not reading."""
             ...
 
@@ -1517,7 +1687,7 @@ class SandboxProcess:
             """Feed the output to ``handler``, waiting for each call that returns an awaitable."""
             ...
 
-        def aio(self, /, handler: collections.abc.Callable[[archil._models.SandboxProcessOutput], typing.Awaitable[None] | None]) -> None:
+        def aio(self, /, handler: collections.abc.Callable[[archil._models.SandboxProcessOutput], typing.Optional[typing.Awaitable[None]]]) -> None:
             """Feed the output to ``handler``, waiting for each call that returns an awaitable."""
             ...
 
@@ -1573,22 +1743,22 @@ class SandboxProcesses:
     disconnect: __disconnect_spec
 
     class __start_spec(typing_extensions.Protocol):
-        def __call__(self, /, command: str, *, cwd: str | None = None, terminal: bool | archil._models.SandboxTerminal = False, env: dict[str, str] | None = None, timeout_seconds: int | None = None, on_output: collections.abc.Callable[[archil._models.SandboxProcessOutput], None] | None = None, collect_output: bool = True) -> SandboxProcess:
+        def __call__(self, /, command: str, *, cwd: typing.Optional[str] = None, terminal: typing.Union[bool, archil._models.SandboxTerminal] = False, env: typing.Optional[dict[str, str]] = None, timeout_seconds: typing.Optional[int] = None, on_output: typing.Optional[collections.abc.Callable[[archil._models.SandboxProcessOutput], None]] = None, collect_output: bool = True) -> SandboxProcess:
             """Deprecated: use sandbox.run(); removed in the next version."""
             ...
 
-        async def aio(self, /, command: str, *, cwd: str | None = None, terminal: bool | archil._models.SandboxTerminal = False, env: dict[str, str] | None = None, timeout_seconds: int | None = None, on_output: collections.abc.Callable[[archil._models.SandboxProcessOutput], typing.Awaitable[None] | None] | None = None, collect_output: bool = True) -> SandboxProcess:
+        async def aio(self, /, command: str, *, cwd: typing.Optional[str] = None, terminal: typing.Union[bool, archil._models.SandboxTerminal] = False, env: typing.Optional[dict[str, str]] = None, timeout_seconds: typing.Optional[int] = None, on_output: typing.Optional[collections.abc.Callable[[archil._models.SandboxProcessOutput], typing.Optional[typing.Awaitable[None]]]] = None, collect_output: bool = True) -> SandboxProcess:
             """Deprecated: use sandbox.run(); removed in the next version."""
             ...
 
     start: __start_spec
 
     class __connect_spec(typing_extensions.Protocol):
-        def __call__(self, /, process_id: str, *, offset: int = 0, on_output: collections.abc.Callable[[archil._models.SandboxProcessOutput], None] | None = None, collect_output: bool = True) -> SandboxProcess:
+        def __call__(self, /, process_id: str, *, offset: int = 0, on_output: typing.Optional[collections.abc.Callable[[archil._models.SandboxProcessOutput], None]] = None, collect_output: bool = True) -> SandboxProcess:
             """Deprecated: use sandbox.attach(); removed in the next version."""
             ...
 
-        async def aio(self, /, process_id: str, *, offset: int = 0, on_output: collections.abc.Callable[[archil._models.SandboxProcessOutput], typing.Awaitable[None] | None] | None = None, collect_output: bool = True) -> SandboxProcess:
+        async def aio(self, /, process_id: str, *, offset: int = 0, on_output: typing.Optional[collections.abc.Callable[[archil._models.SandboxProcessOutput], typing.Optional[typing.Awaitable[None]]]] = None, collect_output: bool = True) -> SandboxProcess:
             """Deprecated: use sandbox.attach(); removed in the next version."""
             ...
 
@@ -1640,7 +1810,7 @@ class Sandbox:
         ...
 
     @property
-    def checkpoint(self) -> str | None:
+    def checkpoint(self) -> typing.Optional[str]:
         ...
 
     @property
@@ -1658,7 +1828,7 @@ class Sandbox:
         ...
 
     @property
-    def platform(self) -> typing.Literal['arm64', 'amd64'] | None:
+    def platform(self) -> typing.Optional[typing.Literal['arm64', 'amd64']]:
         ...
 
     @property
@@ -1686,7 +1856,7 @@ class Sandbox:
         ...
 
     @property
-    def exit_reason(self) -> str | None:
+    def exit_reason(self) -> typing.Optional[str]:
         ...
 
     @property
@@ -1704,7 +1874,7 @@ class Sandbox:
         ...
 
     class __run_spec(typing_extensions.Protocol):
-        def __call__(self, /, command: str, *, cwd: str | None = None, terminal: bool | archil._models.SandboxTerminal = False, env: dict[str, str] | None = None, timeout_seconds: int | None = None, on_output: collections.abc.Callable[[archil._models.SandboxProcessOutput], None] | None = None, collect_output: bool = True) -> SandboxProcess:
+        def __call__(self, /, command: str, *, cwd: typing.Optional[str] = None, terminal: typing.Union[bool, archil._models.SandboxTerminal] = False, env: typing.Optional[dict[str, str]] = None, timeout_seconds: typing.Optional[int] = None, on_output: typing.Optional[collections.abc.Callable[[archil._models.SandboxProcessOutput], None]] = None, collect_output: bool = True) -> SandboxProcess:
             """Start a process and return its handle without waiting for exit.
 
             ``on_output`` is deprecated: iterate ``process.output()`` instead. It
@@ -1713,7 +1883,7 @@ class Sandbox:
             """
             ...
 
-        async def aio(self, /, command: str, *, cwd: str | None = None, terminal: bool | archil._models.SandboxTerminal = False, env: dict[str, str] | None = None, timeout_seconds: int | None = None, on_output: collections.abc.Callable[[archil._models.SandboxProcessOutput], typing.Awaitable[None] | None] | None = None, collect_output: bool = True) -> SandboxProcess:
+        async def aio(self, /, command: str, *, cwd: typing.Optional[str] = None, terminal: typing.Union[bool, archil._models.SandboxTerminal] = False, env: typing.Optional[dict[str, str]] = None, timeout_seconds: typing.Optional[int] = None, on_output: typing.Optional[collections.abc.Callable[[archil._models.SandboxProcessOutput], typing.Optional[typing.Awaitable[None]]]] = None, collect_output: bool = True) -> SandboxProcess:
             """Start a process and return its handle without waiting for exit.
 
             ``on_output`` is deprecated: iterate ``process.output()`` instead. It
@@ -1725,7 +1895,7 @@ class Sandbox:
     run: __run_spec
 
     class __attach_spec(typing_extensions.Protocol):
-        def __call__(self, /, process_id: str, *, offset: int = 0, on_output: collections.abc.Callable[[archil._models.SandboxProcessOutput], None] | None = None, collect_output: bool = True, shared: bool = False) -> SandboxProcess:
+        def __call__(self, /, process_id: str, *, offset: int = 0, on_output: typing.Optional[collections.abc.Callable[[archil._models.SandboxProcessOutput], None]] = None, collect_output: bool = True, shared: bool = False) -> SandboxProcess:
             """Reattach to a process, optionally resuming output from a cursor.
 
             Attaching takes the process over: the handle that held it fails with a
@@ -1735,7 +1905,7 @@ class Sandbox:
             """
             ...
 
-        async def aio(self, /, process_id: str, *, offset: int = 0, on_output: collections.abc.Callable[[archil._models.SandboxProcessOutput], typing.Awaitable[None] | None] | None = None, collect_output: bool = True, shared: bool = False) -> SandboxProcess:
+        async def aio(self, /, process_id: str, *, offset: int = 0, on_output: typing.Optional[collections.abc.Callable[[archil._models.SandboxProcessOutput], typing.Optional[typing.Awaitable[None]]]] = None, collect_output: bool = True, shared: bool = False) -> SandboxProcess:
             """Reattach to a process, optionally resuming output from a cursor.
 
             Attaching takes the process over: the handle that held it fails with a
@@ -1779,10 +1949,10 @@ class Sandbox:
     _control: ___control_spec
 
     class __exec_spec(typing_extensions.Protocol):
-        def __call__(self, /, command: str, *, cwd: str | None = None, terminal: bool | archil._models.SandboxTerminal = False, env: dict[str, str] | None = None, timeout_seconds: int | None = None, on_output: collections.abc.Callable[[archil._models.SandboxProcessOutput], None] | None = None, collect_output: bool = True) -> archil._models.SandboxProcessResult:
+        def __call__(self, /, command: str, *, cwd: typing.Optional[str] = None, terminal: typing.Union[bool, archil._models.SandboxTerminal] = False, env: typing.Optional[dict[str, str]] = None, timeout_seconds: typing.Optional[int] = None, on_output: typing.Optional[collections.abc.Callable[[archil._models.SandboxProcessOutput], None]] = None, collect_output: bool = True) -> archil._models.SandboxProcessResult:
             ...
 
-        async def aio(self, /, command: str, *, cwd: str | None = None, terminal: bool | archil._models.SandboxTerminal = False, env: dict[str, str] | None = None, timeout_seconds: int | None = None, on_output: collections.abc.Callable[[archil._models.SandboxProcessOutput], typing.Awaitable[None] | None] | None = None, collect_output: bool = True) -> archil._models.SandboxProcessResult:
+        async def aio(self, /, command: str, *, cwd: typing.Optional[str] = None, terminal: typing.Union[bool, archil._models.SandboxTerminal] = False, env: typing.Optional[dict[str, str]] = None, timeout_seconds: typing.Optional[int] = None, on_output: typing.Optional[collections.abc.Callable[[archil._models.SandboxProcessOutput], typing.Optional[typing.Awaitable[None]]]] = None, collect_output: bool = True) -> archil._models.SandboxProcessResult:
             ...
 
     exec: __exec_spec
@@ -1815,10 +1985,10 @@ class Sandbox:
     _wait_while: ___wait_while_spec
 
     class __start_spec(typing_extensions.Protocol):
-        def __call__(self, /, *, mounts: list[archil._models.SandboxMountSpec] | None = None, wait: bool = True) -> Sandbox:
+        def __call__(self, /, *, mounts: typing.Optional[list[archil._models.SandboxMountSpec]] = None, wait: bool = True) -> Sandbox:
             ...
 
-        async def aio(self, /, *, mounts: list[archil._models.SandboxMountSpec] | None = None, wait: bool = True) -> Sandbox:
+        async def aio(self, /, *, mounts: typing.Optional[list[archil._models.SandboxMountSpec]] = None, wait: bool = True) -> Sandbox:
             ...
 
     start: __start_spec
@@ -1851,7 +2021,7 @@ class Sandbox:
     resume: __resume_spec
 
     class __fork_spec(typing_extensions.Protocol):
-        def __call__(self, /, *, name: str | None = None, labels: dict[str, str] | None = None, wait: bool = True) -> Sandbox:
+        def __call__(self, /, *, name: typing.Optional[str] = None, labels: typing.Optional[dict[str, str]] = None, wait: bool = True) -> Sandbox:
             """Fork this sandbox's current state. A running sandbox is paused for the
             snapshot and resumed once the fork is accepted; a paused or stopped
             sandbox is left as it is. The fork names the checkpoint the pause
@@ -1863,7 +2033,7 @@ class Sandbox:
             """
             ...
 
-        async def aio(self, /, *, name: str | None = None, labels: dict[str, str] | None = None, wait: bool = True) -> Sandbox:
+        async def aio(self, /, *, name: typing.Optional[str] = None, labels: typing.Optional[dict[str, str]] = None, wait: bool = True) -> Sandbox:
             """Fork this sandbox's current state. A running sandbox is paused for the
             snapshot and resumed once the fork is accepted; a paused or stopped
             sandbox is left as it is. The fork names the checkpoint the pause
@@ -1911,7 +2081,7 @@ class Sandbox:
     unexpose_port: __unexpose_port_spec
 
     class __create_port_token_spec(typing_extensions.Protocol):
-        def __call__(self, /, port: int, *, ttl: str | None = None) -> archil._models.CreatedSandboxPortToken:
+        def __call__(self, /, port: int, *, ttl: typing.Optional[str] = None) -> archil._models.CreatedSandboxPortToken:
             """Authorize HTTP access to one port without making it public.
 
             ``ttl`` is a duration such as "1h" or "30m", up to "8760h" (365 days).
@@ -1920,7 +2090,7 @@ class Sandbox:
             """
             ...
 
-        async def aio(self, /, port: int, *, ttl: str | None = None) -> archil._models.CreatedSandboxPortToken:
+        async def aio(self, /, port: int, *, ttl: typing.Optional[str] = None) -> archil._models.CreatedSandboxPortToken:
             """Authorize HTTP access to one port without making it public.
 
             ``ttl`` is a duration such as "1h" or "30m", up to "8760h" (365 days).
@@ -1943,34 +2113,34 @@ class Sandbox:
     get_port_token: __get_port_token_spec
 
     class ___port_token_page_spec(typing_extensions.Protocol):
-        def __call__(self, /, *, limit: int, cursor: str | None) -> archil._models.SandboxPortTokenPage:
+        def __call__(self, /, *, limit: int, cursor: typing.Optional[str]) -> archil._models.SandboxPortTokenPage:
             ...
 
-        async def aio(self, /, *, limit: int, cursor: str | None) -> archil._models.SandboxPortTokenPage:
+        async def aio(self, /, *, limit: int, cursor: typing.Optional[str]) -> archil._models.SandboxPortTokenPage:
             ...
 
     _port_token_page: ___port_token_page_spec
 
     class __list_port_tokens_spec(typing_extensions.Protocol):
-        def __call__(self, /, *, limit: int | None = None, cursor: str | None = None) -> list[archil._models.SandboxPortToken]:
+        def __call__(self, /, *, limit: typing.Optional[int] = None, cursor: typing.Optional[str] = None) -> list[archil._models.SandboxPortToken]:
             """List token metadata across pages. ``limit`` caps the total returned."""
             ...
 
-        async def aio(self, /, *, limit: int | None = None, cursor: str | None = None) -> list[archil._models.SandboxPortToken]:
+        async def aio(self, /, *, limit: typing.Optional[int] = None, cursor: typing.Optional[str] = None) -> list[archil._models.SandboxPortToken]:
             """List token metadata across pages. ``limit`` caps the total returned."""
             ...
 
     list_port_tokens: __list_port_tokens_spec
 
     class __list_port_token_pages_spec(typing_extensions.Protocol):
-        def __call__(self, /, *, cursor: str | None = None, page_size: int = 100) -> typing.Iterator[archil._models.SandboxPortTokenPage]:
+        def __call__(self, /, *, cursor: typing.Optional[str] = None, page_size: int = 100) -> typing.Iterator[archil._models.SandboxPortTokenPage]:
             """Yield token metadata pages. Use each page's ``next_cursor`` to resume.
 
             Async iteration: ``async for page in sandbox.list_port_token_pages.aio(): ...``.
             """
             ...
 
-        def aio(self, /, *, cursor: str | None = None, page_size: int = 100) -> typing.AsyncIterator[archil._models.SandboxPortTokenPage]:
+        def aio(self, /, *, cursor: typing.Optional[str] = None, page_size: int = 100) -> typing.AsyncIterator[archil._models.SandboxPortTokenPage]:
             """Yield token metadata pages. Use each page's ``next_cursor`` to resume.
 
             Async iteration: ``async for page in sandbox.list_port_token_pages.aio(): ...``.
@@ -1980,11 +2150,11 @@ class Sandbox:
     list_port_token_pages: __list_port_token_pages_spec
 
     class __delete_port_token_spec(typing_extensions.Protocol):
-        def __call__(self, /, token: archil._models.SandboxPortToken | str) -> None:
+        def __call__(self, /, token: typing.Union[archil._models.SandboxPortToken, str]) -> None:
             """Revoke a token for new connections. Existing connections remain open."""
             ...
 
-        async def aio(self, /, token: archil._models.SandboxPortToken | str) -> None:
+        async def aio(self, /, token: typing.Union[archil._models.SandboxPortToken, str]) -> None:
             """Revoke a token for new connections. Existing connections remain open."""
             ...
 
@@ -2009,10 +2179,10 @@ class Sandbox:
     update_network: __update_network_spec
 
     class __set_timeout_spec(typing_extensions.Protocol):
-        def __call__(self, /, timeout: int | None = None, *, idle_ttl_seconds: int | None = None) -> Sandbox:
+        def __call__(self, /, timeout: typing.Optional[int] = None, *, idle_ttl_seconds: typing.Optional[int] = None) -> Sandbox:
             ...
 
-        async def aio(self, /, timeout: int | None = None, *, idle_ttl_seconds: int | None = None) -> Sandbox:
+        async def aio(self, /, timeout: typing.Optional[int] = None, *, idle_ttl_seconds: typing.Optional[int] = None) -> Sandbox:
             ...
 
     set_timeout: __set_timeout_spec
@@ -2033,7 +2203,7 @@ class Sandboxes:
         ...
 
     class __list_spec(typing_extensions.Protocol):
-        def __call__(self, /, *, disk: object | str | None = None, labels: dict[str, str] | None = None, name: str | None = None, name_prefix: str | None = None) -> list[Sandbox]:
+        def __call__(self, /, *, disk: typing.Union[object, str, None] = None, labels: typing.Optional[dict[str, str]] = None, name: typing.Optional[str] = None, name_prefix: typing.Optional[str] = None) -> list[Sandbox]:
             """List the account's sandboxes that match every filter given: mounting
             ``disk``, carrying each of ``labels``, named ``name``, or with a name
             starting with ``name_prefix``. Follows the server's pages until none
@@ -2041,7 +2211,7 @@ class Sandboxes:
             """
             ...
 
-        async def aio(self, /, *, disk: object | str | None = None, labels: dict[str, str] | None = None, name: str | None = None, name_prefix: str | None = None) -> list[Sandbox]:
+        async def aio(self, /, *, disk: typing.Union[object, str, None] = None, labels: typing.Optional[dict[str, str]] = None, name: typing.Optional[str] = None, name_prefix: typing.Optional[str] = None) -> list[Sandbox]:
             """List the account's sandboxes that match every filter given: mounting
             ``disk``, carrying each of ``labels``, named ``name``, or with a name
             starting with ``name_prefix``. Follows the server's pages until none
@@ -2061,7 +2231,7 @@ class Sandboxes:
     get: __get_spec
 
     class __create_spec(typing_extensions.Protocol):
-        def __call__(self, /, *, name: str | None = None, vcpu_count: int | None = None, mem_size_mib: int | None = None, base_image: str | None = None, image_id: str | None = None, env: dict[str, str] | None = None, max_ttl_seconds: int | None = None, idle_ttl_seconds: int | None = None, on_timeout: typing.Literal['pause', 'delete'] | None = None, max_concurrent_execs: int | None = None, network: archil._models.SandboxNetwork | None = None, ports: list[int] | None = None, mounts: list[archil._models.SandboxMountSpec] | None = None, labels: dict[str, str] | None = None, desktop: bool = False, wait: bool = True) -> Sandbox:
+        def __call__(self, /, *, name: typing.Optional[str] = None, vcpu_count: typing.Optional[int] = None, mem_size_mib: typing.Optional[int] = None, base_image: typing.Optional[str] = None, image_id: typing.Optional[str] = None, env: typing.Optional[dict[str, str]] = None, max_ttl_seconds: typing.Optional[int] = None, idle_ttl_seconds: typing.Optional[int] = None, on_timeout: typing.Optional[typing.Literal['pause', 'delete']] = None, max_concurrent_execs: typing.Optional[int] = None, network: typing.Optional[archil._models.SandboxNetwork] = None, ports: typing.Optional[list[int]] = None, mounts: typing.Optional[list[archil._models.SandboxMountSpec]] = None, labels: typing.Optional[dict[str, str]] = None, desktop: bool = False, wait: bool = True) -> Sandbox:
             """Create a sandbox. ``desktop=True`` creates a desktop sandbox: unless
             set here, it uses the desktop image, 2 vCPUs, 4 GiB, no idle expiry
             (viewer traffic doesn't count as activity), and a 4-hour session cap.
@@ -2069,7 +2239,7 @@ class Sandboxes:
             """
             ...
 
-        async def aio(self, /, *, name: str | None = None, vcpu_count: int | None = None, mem_size_mib: int | None = None, base_image: str | None = None, image_id: str | None = None, env: dict[str, str] | None = None, max_ttl_seconds: int | None = None, idle_ttl_seconds: int | None = None, on_timeout: typing.Literal['pause', 'delete'] | None = None, max_concurrent_execs: int | None = None, network: archil._models.SandboxNetwork | None = None, ports: list[int] | None = None, mounts: list[archil._models.SandboxMountSpec] | None = None, labels: dict[str, str] | None = None, desktop: bool = False, wait: bool = True) -> Sandbox:
+        async def aio(self, /, *, name: typing.Optional[str] = None, vcpu_count: typing.Optional[int] = None, mem_size_mib: typing.Optional[int] = None, base_image: typing.Optional[str] = None, image_id: typing.Optional[str] = None, env: typing.Optional[dict[str, str]] = None, max_ttl_seconds: typing.Optional[int] = None, idle_ttl_seconds: typing.Optional[int] = None, on_timeout: typing.Optional[typing.Literal['pause', 'delete']] = None, max_concurrent_execs: typing.Optional[int] = None, network: typing.Optional[archil._models.SandboxNetwork] = None, ports: typing.Optional[list[int]] = None, mounts: typing.Optional[list[archil._models.SandboxMountSpec]] = None, labels: typing.Optional[dict[str, str]] = None, desktop: bool = False, wait: bool = True) -> Sandbox:
             """Create a sandbox. ``desktop=True`` creates a desktop sandbox: unless
             set here, it uses the desktop image, 2 vCPUs, 4 GiB, no idle expiry
             (viewer traffic doesn't count as activity), and a 4-hour session cap.
@@ -2092,19 +2262,19 @@ class Tokens:
         ...
 
     class __list_spec(typing_extensions.Protocol):
-        def __call__(self, /, *, limit: int | None = None, cursor: str | None = None) -> list[archil._models.ApiTokenResponse]:
+        def __call__(self, /, *, limit: typing.Optional[int] = None, cursor: typing.Optional[str] = None) -> list[archil._models.ApiTokenResponse]:
             ...
 
-        async def aio(self, /, *, limit: int | None = None, cursor: str | None = None) -> list[archil._models.ApiTokenResponse]:
+        async def aio(self, /, *, limit: typing.Optional[int] = None, cursor: typing.Optional[str] = None) -> list[archil._models.ApiTokenResponse]:
             ...
 
     list: __list_spec
 
     class __create_spec(typing_extensions.Protocol):
-        def __call__(self, /, *, name: str, description: str | None = None) -> archil._models.ApiTokenResponse:
+        def __call__(self, /, *, name: str, description: typing.Optional[str] = None) -> archil._models.ApiTokenResponse:
             ...
 
-        async def aio(self, /, *, name: str, description: str | None = None) -> archil._models.ApiTokenResponse:
+        async def aio(self, /, *, name: str, description: typing.Optional[str] = None) -> archil._models.ApiTokenResponse:
             ...
 
     create: __create_spec
@@ -2182,10 +2352,10 @@ class Workspace:
     get_object: __get_object_spec
 
     class __put_object_spec(typing_extensions.Protocol):
-        def __call__(self, /, key: str, body: str | bytes | bytearray | memoryview, content_type: str | None = None, *, mode: int | None = None, uid: int | None = None, gid: int | None = None) -> archil._models.PutObjectResult:
+        def __call__(self, /, key: str, body: typing.Union[str, bytes, bytearray, memoryview], content_type: typing.Optional[str] = None, *, mode: typing.Optional[int] = None, uid: typing.Optional[int] = None, gid: typing.Optional[int] = None) -> archil._models.PutObjectResult:
             ...
 
-        async def aio(self, /, key: str, body: str | bytes | bytearray | memoryview, content_type: str | None = None, *, mode: int | None = None, uid: int | None = None, gid: int | None = None) -> archil._models.PutObjectResult:
+        async def aio(self, /, key: str, body: typing.Union[str, bytes, bytearray, memoryview], content_type: typing.Optional[str] = None, *, mode: typing.Optional[int] = None, uid: typing.Optional[int] = None, gid: typing.Optional[int] = None) -> archil._models.PutObjectResult:
             ...
 
     put_object: __put_object_spec
@@ -2200,10 +2370,10 @@ class Workspace:
     delete_object: __delete_object_spec
 
     class __list_objects_spec(typing_extensions.Protocol):
-        def __call__(self, /, prefix: str | None = None, *, recursive: bool = False) -> archil._models.ListObjectsResult:
+        def __call__(self, /, prefix: typing.Optional[str] = None, *, recursive: bool = False) -> archil._models.ListObjectsResult:
             ...
 
-        async def aio(self, /, prefix: str | None = None, *, recursive: bool = False) -> archil._models.ListObjectsResult:
+        async def aio(self, /, prefix: typing.Optional[str] = None, *, recursive: bool = False) -> archil._models.ListObjectsResult:
             ...
 
     list_objects: __list_objects_spec
@@ -2218,7 +2388,7 @@ class Workspace:
     _list_one: ___list_one_spec
 
     class __grep_spec(typing_extensions.Protocol):
-        def __call__(self, /, *, directory: str, pattern: str, recursive: bool = False, max_duration_seconds: int = 30, concurrency: int = 50, max_results: int = 1000, ignore_case: bool = False, multiline: bool = False, globs: typing.List[str] | None = None, types: typing.List[str] | None = None, types_not: typing.List[str] | None = None, context_before: int = 0, context_after: int = 0) -> archil._models.GrepResult:
+        def __call__(self, /, *, directory: str, pattern: str, recursive: bool = False, max_duration_seconds: int = 30, concurrency: int = 50, max_results: int = 1000, ignore_case: bool = False, multiline: bool = False, globs: typing.Optional[typing.List[str]] = None, types: typing.Optional[typing.List[str]] = None, types_not: typing.Optional[typing.List[str]] = None, context_before: int = 0, context_after: int = 0) -> archil._models.GrepResult:
             """Grep the disks ``directory`` covers in parallel and merge their
             results. At the workspace root, a glob with a ``/`` must start with a
             mount name, like ``data/src/**``, which applies to that mount only, or
@@ -2230,7 +2400,7 @@ class Workspace:
             """
             ...
 
-        async def aio(self, /, *, directory: str, pattern: str, recursive: bool = False, max_duration_seconds: int = 30, concurrency: int = 50, max_results: int = 1000, ignore_case: bool = False, multiline: bool = False, globs: typing.List[str] | None = None, types: typing.List[str] | None = None, types_not: typing.List[str] | None = None, context_before: int = 0, context_after: int = 0) -> archil._models.GrepResult:
+        async def aio(self, /, *, directory: str, pattern: str, recursive: bool = False, max_duration_seconds: int = 30, concurrency: int = 50, max_results: int = 1000, ignore_case: bool = False, multiline: bool = False, globs: typing.Optional[typing.List[str]] = None, types: typing.Optional[typing.List[str]] = None, types_not: typing.Optional[typing.List[str]] = None, context_before: int = 0, context_after: int = 0) -> archil._models.GrepResult:
             """Grep the disks ``directory`` covers in parallel and merge their
             results. At the workspace root, a glob with a ``/`` must start with a
             mount name, like ``data/src/**``, which applies to that mount only, or
@@ -2246,24 +2416,24 @@ class Workspace:
 
     class __exec_spec(typing_extensions.Protocol):
         @typing.overload
-        def __call__(self, /, command: str, *, base_image: str | None = None, image_id: str | None = None, vcpu_count: int | None = None, mem_size_mib: int | None = None, network: archil._models.SandboxNetwork | None = None, stream: typing.Literal[False] = False) -> archil._models.ExecResult:
+        def __call__(self, /, command: str, *, base_image: typing.Optional[str] = None, image_id: typing.Optional[str] = None, vcpu_count: typing.Optional[int] = None, mem_size_mib: typing.Optional[int] = None, network: typing.Optional[archil._models.SandboxNetwork] = None, stream: typing.Literal[False] = False) -> archil._models.ExecResult:
             ...
 
         @typing.overload
-        def __call__(self, /, command: str, *, stream: typing.Literal[True], base_image: str | None = None, image_id: str | None = None, vcpu_count: int | None = None, mem_size_mib: int | None = None, network: archil._models.SandboxNetwork | None = None, cwd: str | None = None, env: dict[str, str] | None = None, terminal: bool | archil._models.SandboxTerminal = False, timeout_seconds: int | None = None, collect_output: bool = True) -> SandboxProcess:
+        def __call__(self, /, command: str, *, stream: typing.Literal[True], base_image: typing.Optional[str] = None, image_id: typing.Optional[str] = None, vcpu_count: typing.Optional[int] = None, mem_size_mib: typing.Optional[int] = None, network: typing.Optional[archil._models.SandboxNetwork] = None, cwd: typing.Optional[str] = None, env: typing.Optional[dict[str, str]] = None, terminal: typing.Union[bool, archil._models.SandboxTerminal] = False, timeout_seconds: typing.Optional[int] = None, collect_output: bool = True) -> SandboxProcess:
             ...
 
         @typing.overload
-        async def aio(self, /, command: str, *, base_image: str | None = None, image_id: str | None = None, vcpu_count: int | None = None, mem_size_mib: int | None = None, network: archil._models.SandboxNetwork | None = None, stream: typing.Literal[False] = False) -> archil._models.ExecResult:
+        async def aio(self, /, command: str, *, base_image: typing.Optional[str] = None, image_id: typing.Optional[str] = None, vcpu_count: typing.Optional[int] = None, mem_size_mib: typing.Optional[int] = None, network: typing.Optional[archil._models.SandboxNetwork] = None, stream: typing.Literal[False] = False) -> archil._models.ExecResult:
             ...
 
         @typing.overload
-        async def aio(self, /, command: str, *, stream: typing.Literal[True], base_image: str | None = None, image_id: str | None = None, vcpu_count: int | None = None, mem_size_mib: int | None = None, network: archil._models.SandboxNetwork | None = None, cwd: str | None = None, env: dict[str, str] | None = None, terminal: bool | archil._models.SandboxTerminal = False, timeout_seconds: int | None = None, collect_output: bool = True) -> SandboxProcess:
+        async def aio(self, /, command: str, *, stream: typing.Literal[True], base_image: typing.Optional[str] = None, image_id: typing.Optional[str] = None, vcpu_count: typing.Optional[int] = None, mem_size_mib: typing.Optional[int] = None, network: typing.Optional[archil._models.SandboxNetwork] = None, cwd: typing.Optional[str] = None, env: typing.Optional[dict[str, str]] = None, terminal: typing.Union[bool, archil._models.SandboxTerminal] = False, timeout_seconds: typing.Optional[int] = None, collect_output: bool = True) -> SandboxProcess:
             ...
 
     exec: __exec_spec
 
-    def agent_tools(self, *, tools: typing.List[str] | None = None) -> archil.agent_tools._toolset.AgentToolset:
+    def agent_tools(self, *, tools: typing.Optional[typing.List[str]] = None) -> archil.agent_tools._toolset.AgentToolset:
         """Build a filesystem toolset for this workspace that drops into popular
         agent frameworks, exactly like :meth:`Disk.agent_tools` — but operations
         route to the right disk by key and ``grep`` / ``list_objects`` fan out
