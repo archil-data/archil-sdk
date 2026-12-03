@@ -469,11 +469,12 @@ export class ClaudeManagedAgentRuntime {
         env.ANTHROPIC_BASE_URL = this.baseUrl;
       }
 
+      const launchToken = randomLaunchToken();
       let secretFilePath: string | undefined;
       if (secretDelivery === "file" && work.secret != null) {
         // Include a unique per-launch suffix so concurrent retries for the same
         // work ID never share or delete each other's secret file.
-        secretFilePath = `/tmp/.archil-claude-work-${shortHash(work.id)}-${randomLaunchToken()}.secret`;
+        secretFilePath = `/tmp/.archil-claude-work-${shortHash(work.id)}-${launchToken}.secret`;
         const secretPayload =
           typeof work.secret === "string" ? work.secret : JSON.stringify(work.secret);
         await sandbox.files.write(secretFilePath, secretPayload, {
@@ -482,6 +483,7 @@ export class ClaudeManagedAgentRuntime {
         });
       }
 
+      const launchMarker = `/tmp/.archil-claude-launch-${launchToken}.status`;
       const command = buildAntWorkerRunCommand({
         binary: this.antBinary,
         environmentId,
@@ -491,6 +493,7 @@ export class ClaudeManagedAgentRuntime {
         extraArgs: this.extraArgs,
         secretFile: secretFilePath,
         pidFile,
+        launchMarker,
       });
 
       const proc = await sandbox.run(command, {
@@ -499,6 +502,19 @@ export class ClaudeManagedAgentRuntime {
         onOutput: options.onOutput,
         collectOutput: options.collectOutput ?? false,
       });
+
+      const outcome = await waitForLaunchOutcome(sandbox, proc, launchMarker);
+      if (outcome === "reused") {
+        await proc.disconnect().catch(() => {});
+        return new ClaudeManagedAgentRun({
+          sandbox,
+          work,
+          sessionId,
+          environmentId,
+          workspaceDir,
+          reusedProcess: true,
+        });
+      }
 
       if (secretDelivery === "stdin") {
         await proc.sendInput(`${JSON.stringify(work)}\n`);
@@ -634,6 +650,7 @@ export class ClaudeManagedAgentRuntime {
         env.ANTHROPIC_BASE_URL = this.baseUrl;
       }
 
+      const launchMarker = `/tmp/.archil-claude-launch-${randomLaunchToken()}.status`;
       const command = buildAntWorkerPollCommand({
         binary: this.antBinary,
         environmentId,
@@ -642,6 +659,7 @@ export class ClaudeManagedAgentRuntime {
         logFormat: this.logFormat,
         extraArgs: this.extraArgs,
         pidFile,
+        launchMarker,
       });
 
       const proc = await sandbox.run(command, {
@@ -650,6 +668,17 @@ export class ClaudeManagedAgentRuntime {
         onOutput: options.onOutput,
         collectOutput: options.collectOutput ?? false,
       });
+
+      const outcome = await waitForLaunchOutcome(sandbox, proc, launchMarker);
+      if (outcome === "reused") {
+        await proc.disconnect().catch(() => {});
+        return new ClaudeManagedAgentPollerSandbox({
+          sandbox,
+          environmentId,
+          workspaceDir,
+          reusedProcess: true,
+        });
+      }
 
       const handle = new ClaudeManagedAgentPollerSandbox({
         sandbox,
@@ -967,6 +996,7 @@ export function buildAntWorkerRunCommand(options: {
    */
   secretFile?: string;
   pidFile?: string;
+  launchMarker?: string;
 }): string {
   const binary = options.binary ?? DEFAULT_ANT_BINARY;
   const args = [
@@ -986,6 +1016,7 @@ export function buildAntWorkerRunCommand(options: {
   return wrapLaunchCommand(`exec ${args.join(" ")}`, {
     pidFile: options.pidFile,
     secretFile: options.secretFile,
+    launchMarker: options.launchMarker,
   });
 }
 
@@ -998,6 +1029,7 @@ export function buildAntWorkerPollCommand(options: {
   logFormat?: "text" | "json";
   extraArgs?: ReadonlyArray<string>;
   pidFile?: string;
+  launchMarker?: string;
 }): string {
   const binary = options.binary ?? DEFAULT_ANT_BINARY;
   const args = [
@@ -1016,6 +1048,7 @@ export function buildAntWorkerPollCommand(options: {
   ];
   return wrapLaunchCommand(`exec ${args.join(" ")}`, {
     pidFile: options.pidFile,
+    launchMarker: options.launchMarker,
   });
 }
 
@@ -1027,22 +1060,38 @@ function randomLaunchToken(): string {
 
 function wrapLaunchCommand(
   execCmd: string,
-  options: { pidFile?: string; secretFile?: string },
+  options: { pidFile?: string; secretFile?: string; launchMarker?: string },
 ): string {
   const qSecret = options.secretFile ? shellQuote(options.secretFile) : undefined;
   const qPid = options.pidFile ? shellQuote(options.pidFile) : undefined;
   const qLock = options.pidFile ? shellQuote(`${options.pidFile}.lock`) : undefined;
+  const qLockDir = options.pidFile ? shellQuote(`${options.pidFile}.lock.d`) : undefined;
+  const qMarker = options.launchMarker ? shellQuote(options.launchMarker) : undefined;
+  const qMarkerTmp = options.launchMarker ? shellQuote(`${options.launchMarker}.tmp`) : undefined;
+
+  const cleanupParts: string[] = [];
+  if (qSecret) cleanupParts.push(`rm -f ${qSecret}`);
+  if (qLockDir) cleanupParts.push(`[ "$_locked" = 1 ] && rmdir ${qLockDir} 2>/dev/null || true`);
+  if (qMarker && qMarkerTmp) {
+    cleanupParts.push(`rm -f ${qMarkerTmp} 2>/dev/null || true`);
+    cleanupParts.push(`[ -f ${qMarker} ] || { printf 'failed\\n' > ${qMarkerTmp} && mv -f ${qMarkerTmp} ${qMarker}; }`);
+  }
 
   const prefixParts: string[] = [];
-  if (qSecret) {
-    prefixParts.push(`trap ${shellQuote(`rm -f ${qSecret}`)} EXIT`);
+  if (qLockDir) prefixParts.push(`_locked=0`);
+  if (cleanupParts.length > 0) {
+    prefixParts.push(`trap ${shellQuote(cleanupParts.join("; "))} EXIT`);
   }
-  if (qPid && qLock) {
-    // Use kernel-managed flock during the millisecond-long PID check + write
-    // (auto-released on exit/crash with zero stale locks) and close FD 9 before exec.
-    prefixParts.push(`if command -v flock >/dev/null 2>&1; then exec 9>${qLock}; flock 9 || exit 1; fi`);
+  if (qPid && qLock && qLockDir) {
+    const reusedWrite =
+      qMarker && qMarkerTmp ? `printf 'reused\\n' > ${qMarkerTmp} && mv -f ${qMarkerTmp} ${qMarker}; ` : "";
+    // Use kernel-managed flock during the millisecond-long PID check + write when
+    // available, falling back to an atomic mkdir lockdir on images without flock.
     prefixParts.push(
-      `if [ -f ${qPid} ]; then p=$(cat ${qPid} 2>/dev/null || true); [ -n "$p" ] && kill -0 "$p" 2>/dev/null && { echo "Worker already running" >&2; exit ${WORKER_ALREADY_RUNNING_EXIT_CODE}; }; fi`,
+      `if command -v flock >/dev/null 2>&1; then exec 9>${qLock}; flock 9 || exit 1; else _i=0; while ! mkdir ${qLockDir} 2>/dev/null; do _i=$((_i+1)); if [ "$_i" -ge 50 ]; then echo "Timed out waiting for launch lock" >&2; exit 1; fi; sleep 0.1; done; _locked=1; fi`,
+    );
+    prefixParts.push(
+      `if [ -f ${qPid} ]; then p=$(cat ${qPid} 2>/dev/null || true); if [ -n "$p" ] && kill -0 "$p" 2>/dev/null; then ${reusedWrite}echo "Worker already running" >&2; exit ${WORKER_ALREADY_RUNNING_EXIT_CODE}; fi; fi`,
     );
   }
 
@@ -1052,15 +1101,54 @@ function wrapLaunchCommand(
       `ANTHROPIC_WORK_SECRET=$(cat ${qSecret}) && rm -f ${qSecret} && export ANTHROPIC_WORK_SECRET`,
     );
   }
-  if (qPid) {
-    launchParts.push(`echo $$ > ${qPid}`);
-    launchParts.push(`{ exec 9>&- 2>/dev/null || true; }`);
+  if (qPid) launchParts.push(`echo $$ > ${qPid}`);
+  if (qMarker && qMarkerTmp) {
+    launchParts.push(`printf 'started\\n' > ${qMarkerTmp} && mv -f ${qMarkerTmp} ${qMarker}`);
   }
-  if (qSecret) launchParts.push(`trap - EXIT`);
+  if (qPid && qLockDir) {
+    launchParts.push(`{ exec 9>&- 2>/dev/null || true; }`);
+    launchParts.push(`{ [ "$_locked" = 1 ] && rmdir ${qLockDir} 2>/dev/null || true; }`);
+    launchParts.push(`_locked=0`);
+  }
+  if (cleanupParts.length > 0) launchParts.push(`trap - EXIT`);
   launchParts.push(execCmd);
 
   prefixParts.push(launchParts.join(" && "));
   return prefixParts.join("; ");
+}
+
+async function waitForLaunchOutcome(
+  sandbox: Sandbox,
+  proc: SandboxProcess,
+  markerPath: string,
+): Promise<"started" | "reused"> {
+  const qMarker = shellQuote(markerPath);
+  const script = `_i=0; while [ ! -f ${qMarker} ]; do _i=$((_i+1)); if [ "$_i" -ge 200 ]; then exit 1; fi; sleep 0.05; done; cat ${qMarker}; rm -f ${qMarker}`;
+  let res: Awaited<ReturnType<Sandbox["exec"]>>;
+  try {
+    res = await sandbox.exec(script);
+  } catch (error) {
+    await proc.disconnect().catch(() => {});
+    throw error;
+  }
+  const outcome = res.stdout.trim();
+  if (outcome === "started") return "started";
+  if (outcome === "reused") return "reused";
+  if (outcome === "failed") {
+    const procRes = await proc.wait();
+    await proc.disconnect().catch(() => {});
+    if (procRes.exitCode === WORKER_ALREADY_RUNNING_EXIT_CODE) return "reused";
+    const detail =
+      procRes.stderr.trim() ||
+      procRes.exitReason ||
+      res.stderr.trim() ||
+      `exit ${procRes.exitCode ?? procRes.status}`;
+    throw new Error(`Failed to start ant beta:worker: ${detail}`);
+  }
+  await proc.kill().catch(() => {});
+  await proc.disconnect().catch(() => {});
+  const detail = proc.stderr.trim() || res.stderr.trim() || "timed out waiting for launch outcome";
+  throw new Error(`Failed to start ant beta:worker: ${detail}`);
 }
 
 function workerPidFile(sessionId: string): string {

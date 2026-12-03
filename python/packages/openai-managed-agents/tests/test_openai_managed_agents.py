@@ -43,9 +43,13 @@ def _sign(body: str, secret: str, msg_id: str = "msg_1", ts: str = "1750287018")
 @dataclass
 class _FakeProcess:
     state: "_FakeSandbox"
+    stderr: str = ""
 
     def disconnect(self) -> None:
         self.state.disconnected += 1
+
+    def kill(self) -> None:
+        self.state.executor_running = False
 
     def wait(self) -> SandboxProcessResult:
         return SandboxProcessResult(status="completed", exit_code=0, exit_reason=None, stdout="", stderr="")
@@ -61,6 +65,7 @@ class _FakeSandbox:
     codex_installed: bool = False
     setup_done: bool = False
     executor_running: bool = False
+    launch_outcome: str = "started"
     exec_calls: list[dict[str, Any]] = field(default_factory=list)
     run_calls: list[dict[str, Any]] = field(default_factory=list)
     disconnected: int = 0
@@ -100,6 +105,16 @@ class _FakeSandbox:
         if command.startswith("touch "):
             self.setup_done = True
             return SandboxProcessResult(status="completed", exit_code=0, exit_reason=None, stdout="", stderr="")
+        if ".archil-openai-launch-" in command:
+            out = self.launch_outcome
+            ok = out in ("started", "reused")
+            return SandboxProcessResult(
+                status="completed" if ok else "failed",
+                exit_code=0 if ok else 1,
+                exit_reason=None,
+                stdout=f"{out}\n" if out else "",
+                stderr="",
+            )
         if "kill -0" in command:
             not_running_code = 10 if "exit 10" in command else 1
             return SandboxProcessResult(
@@ -392,3 +407,25 @@ def test_sync_connect_starts_process_outside_temporary_event_loop() -> None:
     assert wh_res.action == "connected"
     assert isinstance(wh_res.session, OpenAIManagedAgentSession)
     assert wh_res.session.reused_process is False
+
+
+@pytest.mark.asyncio
+async def test_guest_launch_race_loser_returns_reused_process() -> None:
+    client = _fake_client()
+    runtime = AsyncOpenAIManagedAgentRuntime(client=client, executor_api_key="sk-exec", codex_package=None)
+    sb_name = runtime.sandbox_name("sess_loser")
+    sb = client.sandboxes.create(name=sb_name)
+    sb.launch_outcome = "reused"
+
+    session = await runtime.connect(
+        {
+            "session_id": "sess_loser",
+            "environment_id": "ccarenv_loser",
+            "remote_url": "https://api.openai.com/v1/agents/api",
+        }
+    )
+    assert session.reused_process is True
+    assert session.process is None
+    assert sb.disconnected == 1
+    assert "flock 9" in sb.run_calls[0]["command"]
+    assert "mkdir " in sb.run_calls[0]["command"]

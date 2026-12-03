@@ -102,6 +102,7 @@ def build_ant_worker_run_command(
     extra_args: Sequence[str] = (),
     secret_file: Optional[str] = None,
     pid_file: Optional[str] = None,
+    launch_marker: Optional[str] = None,
 ) -> str:
     """Build the command line for ``ant beta:worker run``."""
     parts = [
@@ -122,6 +123,7 @@ def build_ant_worker_run_command(
         f"exec {' '.join(parts)}",
         pid_file=pid_file,
         secret_file=secret_file,
+        launch_marker=launch_marker,
     )
 
 
@@ -134,6 +136,7 @@ def build_ant_worker_poll_command(
     log_format: ClaudeLogFormat = DEFAULT_LOG_FORMAT,
     extra_args: Sequence[str] = (),
     pid_file: Optional[str] = None,
+    launch_marker: Optional[str] = None,
 ) -> str:
     """Build the command line for ``ant beta:worker poll``."""
     parts = [
@@ -153,6 +156,7 @@ def build_ant_worker_poll_command(
     return _wrap_launch_command(
         f"exec {' '.join(parts)}",
         pid_file=pid_file,
+        launch_marker=launch_marker,
     )
 
 
@@ -164,21 +168,45 @@ def _wrap_launch_command(
     *,
     pid_file: Optional[str] = None,
     secret_file: Optional[str] = None,
+    launch_marker: Optional[str] = None,
 ) -> str:
     q_secret = shlex.quote(secret_file) if secret_file else None
     q_pid = shlex.quote(pid_file) if pid_file else None
     q_lock = shlex.quote(f"{pid_file}.lock") if pid_file else None
+    q_lock_dir = shlex.quote(f"{pid_file}.lock.d") if pid_file else None
+    q_marker = shlex.quote(launch_marker) if launch_marker else None
+    q_marker_tmp = shlex.quote(f"{launch_marker}.tmp") if launch_marker else None
+
+    cleanup_parts: list[str] = []
+    if q_secret:
+        cleanup_parts.append(f"rm -f {q_secret}")
+    if q_lock_dir:
+        cleanup_parts.append(f'[ "$_locked" = 1 ] && rmdir {q_lock_dir} 2>/dev/null || true')
+    if q_marker and q_marker_tmp:
+        cleanup_parts.append(f"rm -f {q_marker_tmp} 2>/dev/null || true")
+        cleanup_parts.append(
+            f"[ -f {q_marker} ] || {{ printf 'failed\\n' > {q_marker_tmp} && mv -f {q_marker_tmp} {q_marker}; }}"
+        )
 
     prefix_parts: list[str] = []
-    if q_secret:
-        prefix_parts.append(f"trap {shlex.quote(f'rm -f {q_secret}')} EXIT")
-    if q_pid and q_lock:
-        # Use kernel-managed flock during the millisecond-long PID check + write
-        # (auto-released on exit/crash with zero stale locks) and close FD 9 before exec.
-        prefix_parts.append(f"if command -v flock >/dev/null 2>&1; then exec 9>{q_lock}; flock 9 || exit 1; fi")
+    if q_lock_dir:
+        prefix_parts.append("_locked=0")
+    if cleanup_parts:
+        prefix_parts.append(f"trap {shlex.quote('; '.join(cleanup_parts))} EXIT")
+    if q_pid and q_lock and q_lock_dir:
+        reused_write = (
+            f"printf 'reused\\n' > {q_marker_tmp} && mv -f {q_marker_tmp} {q_marker}; "
+            if q_marker and q_marker_tmp
+            else ""
+        )
+        # Use kernel-managed flock during the millisecond-long PID check + write when
+        # available, falling back to an atomic mkdir lockdir on images without flock.
+        prefix_parts.append(
+            f'if command -v flock >/dev/null 2>&1; then exec 9>{q_lock}; flock 9 || exit 1; else _i=0; while ! mkdir {q_lock_dir} 2>/dev/null; do _i=$((_i+1)); if [ "$_i" -ge 50 ]; then echo "Timed out waiting for launch lock" >&2; exit 1; fi; sleep 0.1; done; _locked=1; fi'
+        )
         prefix_parts.append(
             f'if [ -f {q_pid} ]; then p=$(cat {q_pid} 2>/dev/null || true); '
-            f'[ -n "$p" ] && kill -0 "$p" 2>/dev/null && {{ echo "Worker already running" >&2; exit {_WORKER_ALREADY_RUNNING_EXIT_CODE}; }}; fi'
+            f'if [ -n "$p" ] && kill -0 "$p" 2>/dev/null; then {reused_write}echo "Worker already running" >&2; exit {_WORKER_ALREADY_RUNNING_EXIT_CODE}; fi; fi'
         )
 
     launch_parts: list[str] = []
@@ -188,13 +216,116 @@ def _wrap_launch_command(
         )
     if q_pid:
         launch_parts.append(f"echo $$ > {q_pid}")
+    if q_marker and q_marker_tmp:
+        launch_parts.append(f"printf 'started\\n' > {q_marker_tmp} && mv -f {q_marker_tmp} {q_marker}")
+    if q_pid and q_lock_dir:
         launch_parts.append("{ exec 9>&- 2>/dev/null || true; }")
-    if q_secret:
+        launch_parts.append(f'{{ [ "$_locked" = 1 ] && rmdir {q_lock_dir} 2>/dev/null || true; }}')
+        launch_parts.append("_locked=0")
+    if cleanup_parts:
         launch_parts.append("trap - EXIT")
     launch_parts.append(exec_cmd)
 
     prefix_parts.append(" && ".join(launch_parts))
     return "; ".join(prefix_parts)
+
+
+def _launch_outcome_script(marker_path: str) -> str:
+    q_marker = shlex.quote(marker_path)
+    return (
+        f'_i=0; while [ ! -f {q_marker} ]; do _i=$((_i+1)); '
+        f'if [ "$_i" -ge 200 ]; then exit 1; fi; sleep 0.05; done; cat {q_marker}; rm -f {q_marker}'
+    )
+
+
+async def _wait_for_launch_outcome_async(
+    sandbox: Sandbox,
+    proc: SandboxProcess,
+    marker_path: str,
+) -> Literal["started", "reused"]:
+    try:
+        res = await call_async(sandbox.exec, _launch_outcome_script(marker_path))
+    except BaseException:
+        try:
+            await call_async(proc.disconnect)
+        except Exception:
+            pass
+        raise
+    outcome = (res.stdout or "").strip()
+    if outcome == "started":
+        return "started"
+    if outcome == "reused":
+        return "reused"
+    if outcome == "failed":
+        proc_res = await call_async(proc.wait)
+        try:
+            await call_async(proc.disconnect)
+        except Exception:
+            pass
+        if proc_res.exit_code == _WORKER_ALREADY_RUNNING_EXIT_CODE:
+            return "reused"
+        detail = (
+            (proc_res.stderr or "").strip()
+            or proc_res.exit_reason
+            or (res.stderr or "").strip()
+            or f"exit {proc_res.exit_code}"
+        )
+        raise RuntimeError(f"Failed to start ant beta:worker: {detail}")
+    try:
+        await call_async(proc.kill)
+    except Exception:
+        pass
+    try:
+        await call_async(proc.disconnect)
+    except Exception:
+        pass
+    detail = (proc.stderr or "").strip() or (res.stderr or "").strip() or "timed out waiting for launch outcome"
+    raise RuntimeError(f"Failed to start ant beta:worker: {detail}")
+
+
+def _wait_for_launch_outcome_sync(
+    sandbox: Sandbox,
+    proc: SandboxProcess,
+    marker_path: str,
+) -> Literal["started", "reused"]:
+    try:
+        res = sandbox.exec(_launch_outcome_script(marker_path))
+    except BaseException:
+        try:
+            proc.disconnect()
+        except Exception:
+            pass
+        raise
+    outcome = (res.stdout or "").strip()
+    if outcome == "started":
+        return "started"
+    if outcome == "reused":
+        return "reused"
+    if outcome == "failed":
+        proc_res = proc.wait()
+        try:
+            proc.disconnect()
+        except Exception:
+            pass
+        if proc_res.exit_code == _WORKER_ALREADY_RUNNING_EXIT_CODE:
+            return "reused"
+        detail = (
+            (proc_res.stderr or "").strip()
+            or proc_res.exit_reason
+            or (res.stderr or "").strip()
+            or f"exit {proc_res.exit_code}"
+        )
+        raise RuntimeError(f"Failed to start ant beta:worker: {detail}")
+    try:
+        proc.kill()
+    except Exception:
+        pass
+    try:
+        proc.disconnect()
+    except Exception:
+        pass
+    detail = (proc.stderr or "").strip() or (res.stderr or "").strip() or "timed out waiting for launch outcome"
+    raise RuntimeError(f"Failed to start ant beta:worker: {detail}")
 
 
 @dataclass
@@ -496,7 +627,7 @@ class AsyncClaudeManagedAgentRuntime:
         max_idle: Optional[str] = None,
         secret_delivery: Optional[ClaudeSecretDelivery] = None,
         env: Optional[Mapping[str, str]] = None,
-    ) -> tuple[Sandbox, ClaudeWorkItem, str, ClaudeSecretDelivery, Optional[str], Optional[dict[str, str]]]:
+    ) -> tuple[Sandbox, ClaudeWorkItem, str, ClaudeSecretDelivery, Optional[str], Optional[dict[str, str]], Optional[str]]:
         item = parse_work_item(work)
         workdir = workspace_dir or self._workspace_dir
         idle = max_idle or self._max_idle
@@ -513,7 +644,7 @@ class AsyncClaudeManagedAgentRuntime:
 
         pid_file = _worker_pid_file(item.session_id)
         if await is_pid_file_running(sandbox, pid_file):
-            return sandbox, item, workdir, delivery, None, None
+            return sandbox, item, workdir, delivery, None, None, None
 
         proc_env: dict[str, str] = {
             **(dict(env) if env else {}),
@@ -524,14 +655,16 @@ class AsyncClaudeManagedAgentRuntime:
         if self._base_url != DEFAULT_ANTHROPIC_BASE_URL:
             proc_env["ANTHROPIC_BASE_URL"] = self._base_url
 
+        launch_token = uuid.uuid4().hex[:12]
         secret_file: Optional[str] = None
         if delivery == "file" and item.secret is not None:
             # Include a unique per-launch suffix so concurrent retries for the same
             # work ID never share or delete each other's secret file.
-            secret_file = f"/tmp/.archil-claude-work-{short_hash(item.id)}-{uuid.uuid4().hex[:12]}.secret"
+            secret_file = f"/tmp/.archil-claude-work-{short_hash(item.id)}-{launch_token}.secret"
             payload_str = item.secret if isinstance(item.secret, str) else json.dumps(item.secret)
             await call_async(sandbox.files.write, secret_file, payload_str, mode=0o600)
 
+        launch_marker = f"/tmp/.archil-claude-launch-{launch_token}.status"
         command = build_ant_worker_run_command(
             binary=self._ant_binary,
             environment_id=item.environment_id,
@@ -541,8 +674,9 @@ class AsyncClaudeManagedAgentRuntime:
             extra_args=self._extra_args,
             secret_file=secret_file,
             pid_file=pid_file,
+            launch_marker=launch_marker,
         )
-        return sandbox, item, workdir, delivery, command, proc_env
+        return sandbox, item, workdir, delivery, command, proc_env, launch_marker
 
     async def dispatch_work(
         self,
@@ -558,7 +692,7 @@ class AsyncClaudeManagedAgentRuntime:
     ) -> AsyncClaudeManagedAgentRun:
         parsed = parse_work_item(work)
         async with self._sandbox_lock(self.sandbox_name(parsed.session_id)):
-            sandbox, item, workdir, delivery, command, proc_env = await self._prepare_dispatch(
+            sandbox, item, workdir, delivery, command, proc_env, launch_marker = await self._prepare_dispatch(
                 parsed,
                 workspace_dir=workspace_dir,
                 max_idle=max_idle,
@@ -584,6 +718,22 @@ class AsyncClaudeManagedAgentRuntime:
                 on_output=on_output,
                 collect_output=collect_output,
             )
+            if launch_marker is not None:
+                outcome = await _wait_for_launch_outcome_async(sandbox, proc, launch_marker)
+                if outcome == "reused":
+                    try:
+                        await call_async(proc.disconnect)
+                    except Exception:
+                        pass
+                    return AsyncClaudeManagedAgentRun(
+                        sandbox=sandbox,
+                        process=None,
+                        work=item,
+                        session_id=item.session_id,
+                        environment_id=item.environment_id,
+                        workspace_dir=workdir,
+                        reused_process=True,
+                    )
             if delivery == "stdin":
                 await call_async(proc.send_input, f"{json.dumps(item.to_dict())}\n")
                 await call_async(proc.close_stdin)
@@ -733,7 +883,7 @@ class AsyncClaudeManagedAgentRuntime:
         workspace_dir: Optional[str] = None,
         max_idle: Optional[str] = None,
         env: Optional[Mapping[str, str]] = None,
-    ) -> tuple[Sandbox, str, str, Optional[str], Optional[dict[str, str]]]:
+    ) -> tuple[Sandbox, str, str, Optional[str], Optional[dict[str, str]], Optional[str]]:
         env_id = self._environment_id or os.environ.get("ANTHROPIC_ENVIRONMENT_ID")
         env_key = environment_key or self._environment_key or os.environ.get("ANTHROPIC_ENVIRONMENT_KEY")
         if not env_id:
@@ -752,7 +902,7 @@ class AsyncClaudeManagedAgentRuntime:
 
         pid_file = _poller_pid_file(env_id)
         if await is_pid_file_running(sandbox, pid_file):
-            return sandbox, env_id, workdir, None, None
+            return sandbox, env_id, workdir, None, None, None
 
         proc_env: dict[str, str] = {
             **(dict(env) if env else {}),
@@ -762,6 +912,7 @@ class AsyncClaudeManagedAgentRuntime:
         if self._base_url != DEFAULT_ANTHROPIC_BASE_URL:
             proc_env["ANTHROPIC_BASE_URL"] = self._base_url
 
+        launch_marker = f"/tmp/.archil-claude-launch-{uuid.uuid4().hex[:12]}.status"
         command = build_ant_worker_poll_command(
             binary=self._ant_binary,
             environment_id=env_id,
@@ -770,8 +921,9 @@ class AsyncClaudeManagedAgentRuntime:
             log_format=self._log_format,
             extra_args=self._extra_args,
             pid_file=pid_file,
+            launch_marker=launch_marker,
         )
-        return sandbox, env_id, workdir, command, proc_env
+        return sandbox, env_id, workdir, command, proc_env, launch_marker
 
     async def start_poller_sandbox(
         self,
@@ -787,7 +939,7 @@ class AsyncClaudeManagedAgentRuntime:
     ) -> AsyncClaudeManagedAgentPollerSandbox:
         poller_name = name or f"{self._namespace}-poller"
         async with self._sandbox_lock(poller_name):
-            sandbox, env_id, workdir, command, proc_env = await self._prepare_poller_sandbox(
+            sandbox, env_id, workdir, command, proc_env, launch_marker = await self._prepare_poller_sandbox(
                 name=poller_name,
                 environment_key=environment_key,
                 workspace_dir=workspace_dir,
@@ -811,6 +963,20 @@ class AsyncClaudeManagedAgentRuntime:
                 on_output=on_output,
                 collect_output=collect_output,
             )
+            if launch_marker is not None:
+                outcome = await _wait_for_launch_outcome_async(sandbox, proc, launch_marker)
+                if outcome == "reused":
+                    try:
+                        await call_async(proc.disconnect)
+                    except Exception:
+                        pass
+                    return AsyncClaudeManagedAgentPollerSandbox(
+                        sandbox=sandbox,
+                        process=None,
+                        environment_id=env_id,
+                        workspace_dir=workdir,
+                        reused_process=True,
+                    )
             handle = AsyncClaudeManagedAgentPollerSandbox(
                 sandbox=sandbox,
                 process=proc,
@@ -1108,7 +1274,7 @@ class ClaudeManagedAgentRuntime:
     ) -> ClaudeManagedAgentRun:
         parsed = parse_work_item(work)
         with self._sandbox_lock(self.sandbox_name(parsed.session_id)):
-            sandbox, item, workdir, delivery, command, proc_env = asyncio.run(
+            sandbox, item, workdir, delivery, command, proc_env, launch_marker = asyncio.run(
                 self._async._prepare_dispatch(
                     parsed,
                     workspace_dir=workspace_dir,
@@ -1137,6 +1303,22 @@ class ClaudeManagedAgentRuntime:
                 on_output=on_output,
                 collect_output=collect_output,
             )
+            if launch_marker is not None:
+                outcome = _wait_for_launch_outcome_sync(sandbox, proc, launch_marker)
+                if outcome == "reused":
+                    try:
+                        proc.disconnect()
+                    except Exception:
+                        pass
+                    return ClaudeManagedAgentRun(
+                        sandbox=sandbox,
+                        process=None,
+                        work=item,
+                        session_id=item.session_id,
+                        environment_id=item.environment_id,
+                        workspace_dir=workdir,
+                        reused_process=True,
+                    )
             if delivery == "stdin":
                 proc.send_input(f"{json.dumps(item.to_dict())}\n")
                 proc.close_stdin()
@@ -1236,7 +1418,7 @@ class ClaudeManagedAgentRuntime:
     ) -> ClaudeManagedAgentPollerSandbox:
         poller_name = name or f"{self._async._namespace}-poller"
         with self._sandbox_lock(poller_name):
-            sandbox, env_id, workdir, command, proc_env = asyncio.run(
+            sandbox, env_id, workdir, command, proc_env, launch_marker = asyncio.run(
                 self._async._prepare_poller_sandbox(
                     name=poller_name,
                     environment_key=environment_key,
@@ -1261,6 +1443,20 @@ class ClaudeManagedAgentRuntime:
                 on_output=on_output,
                 collect_output=collect_output,
             )
+            if launch_marker is not None:
+                outcome = _wait_for_launch_outcome_sync(sandbox, proc, launch_marker)
+                if outcome == "reused":
+                    try:
+                        proc.disconnect()
+                    except Exception:
+                        pass
+                    return ClaudeManagedAgentPollerSandbox(
+                        sandbox=sandbox,
+                        process=None,
+                        environment_id=env_id,
+                        workspace_dir=workdir,
+                        reused_process=True,
+                    )
             handle = ClaudeManagedAgentPollerSandbox(
                 sandbox=sandbox,
                 process=proc,

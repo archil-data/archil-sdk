@@ -12,6 +12,7 @@ interface FakeSandboxState {
   codexInstalled: boolean;
   setupDone: boolean;
   executorRunning: boolean;
+  launchOutcome?: string;
   execCalls: Array<{ command: string; cwd?: string }>;
   runCalls: Array<{ command: string; cwd?: string; env?: Record<string, string> }>;
   disconnectedProcesses: number;
@@ -60,6 +61,15 @@ function createFakeArchil(initial: FakeSandboxState[] = []) {
           state.setupDone = true;
           return { status: "completed", exitCode: 0, stdout: "", stderr: "" };
         }
+        if (command.includes(".archil-openai-launch-")) {
+          const out = state.launchOutcome ?? "started";
+          return {
+            status: out === "started" || out === "reused" ? "completed" : "failed",
+            exitCode: out === "started" || out === "reused" ? 0 : 1,
+            stdout: out ? `${out}\n` : "",
+            stderr: "",
+          };
+        }
         if (command.includes("kill -0")) {
           const notRunningCode = command.includes("exit 10") ? 10 : 1;
           return {
@@ -93,6 +103,7 @@ function createFakeArchil(initial: FakeSandboxState[] = []) {
         return {
           id: `proc_${state.runCalls.length}`,
           status: "running",
+          stderr: "",
           async sendInput() {},
           async closeStdin() {},
           async disconnect() {
@@ -399,6 +410,28 @@ describe("OpenAIManagedAgentRuntime", () => {
     const state = fake.sandboxes.get(runtime.sandboxName("sess_concurrent"))!;
     expect(state.runCalls).toHaveLength(1);
     expect(state.runCalls[0]?.command).toContain("flock 9");
+    expect(state.runCalls[0]?.command).toContain("mkdir ");
     expect(state.runCalls[0]?.command).toContain("exec 9>&-");
+  });
+
+  it("treats a cross-replica guest launch race loser as reusedProcess without leaking a process", async () => {
+    const fake = createFakeArchil();
+    const runtime = createOpenAIManagedAgentRuntime({
+      client: fake.client,
+      executorApiKey: "sk-exec-loser",
+      codexPackage: false,
+    });
+    const sandboxName = runtime.sandboxName("sess_loser");
+    await fake.client.sandboxes.create({ name: sandboxName });
+    fake.sandboxes.get(sandboxName)!.launchOutcome = "reused";
+
+    const session = await runtime.connect({
+      sessionId: "sess_loser",
+      environmentId: "ccarenv_loser",
+      remoteUrl: "https://api.openai.com/v1/agents/api",
+    });
+    expect(session.reusedProcess).toBe(true);
+    expect(session.process).toBeUndefined();
+    expect(fake.sandboxes.get(sandboxName)!.disconnectedProcesses).toBe(1);
   });
 });

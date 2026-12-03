@@ -12,6 +12,7 @@ interface FakeSandboxState {
   antInstalled: boolean;
   setupDone: boolean;
   workerRunning: boolean;
+  launchOutcome?: string;
   writtenFiles: Map<string, { content: string; mode?: number }>;
   execCalls: Array<{ command: string; cwd?: string }>;
   runCalls: Array<{ command: string; cwd?: string; env?: Record<string, string>; stdin: string[]; stdinClosed: boolean }>;
@@ -67,6 +68,15 @@ function createFakeArchil() {
           state.setupDone = true;
           return { status: "completed", exitCode: 0, stdout: "", stderr: "" };
         }
+        if (command.includes(".archil-claude-launch-")) {
+          const out = state.launchOutcome ?? "started";
+          return {
+            status: out === "started" || out === "reused" ? "completed" : "failed",
+            exitCode: out === "started" || out === "reused" ? 0 : 1,
+            stdout: out ? `${out}\n` : "",
+            stderr: "",
+          };
+        }
         if (command.includes("kill -0")) {
           const notRunningCode = command.includes("exit 10") ? 10 : 1;
           return {
@@ -101,6 +111,7 @@ function createFakeArchil() {
         return {
           id: `proc_${state.runCalls.length}`,
           status: "running",
+          stderr: "",
           async sendInput(data: string | Uint8Array) {
             record.stdin.push(typeof data === "string" ? data : Buffer.from(data).toString("utf8"));
           },
@@ -495,6 +506,38 @@ describe("ClaudeManagedAgentRuntime", () => {
     const state = fake.sandboxes.get(runtime.sandboxName("sess_xyz"))!;
     expect(state.runCalls).toHaveLength(1);
     expect(state.runCalls[0]?.command).toContain("flock 9");
+    expect(state.runCalls[0]?.command).toContain("mkdir ");
     expect(state.runCalls[0]?.command).toContain("exec 9>&-");
+  });
+
+  it("treats a cross-replica guest launch race loser as reusedProcess in dispatchWork and startPollerSandbox", async () => {
+    const fake = createFakeArchil();
+    const runtime = createClaudeManagedAgentRuntime({
+      client: fake.client,
+      environmentId: "env_123",
+      environmentKey: "sk-ant-oat01-key",
+      installAnt: false,
+      secretDelivery: "stdin",
+    });
+    const sessionSandbox = runtime.sandboxName("sess_xyz");
+    await fake.client.sandboxes.create({ name: sessionSandbox });
+    const sessionState = fake.sandboxes.get(sessionSandbox)!;
+    sessionState.launchOutcome = "reused";
+
+    const run = await runtime.dispatchWork(sampleWork);
+    expect(run.reusedProcess).toBe(true);
+    expect(run.process).toBeUndefined();
+    expect(sessionState.disconnectedProcesses).toBe(1);
+    // Secret must not be written to stdin when the guest lost the launch race.
+    expect(sessionState.runCalls[0]?.stdin).toEqual([]);
+
+    await fake.client.sandboxes.create({ name: "claude-managed-agent-poller" });
+    const pollerState = fake.sandboxes.get("claude-managed-agent-poller")!;
+    pollerState.launchOutcome = "reused";
+
+    const poller = await runtime.startPollerSandbox();
+    expect(poller.reusedProcess).toBe(true);
+    expect(poller.process).toBeUndefined();
+    expect(pollerState.disconnectedProcesses).toBe(1);
   });
 });

@@ -51,6 +51,7 @@ def _sign(body: str, secret: str, msg_id: str = "msg_1", ts: str = "1750287018")
 class _FakeProcess:
     state: "_FakeSandbox"
     record: dict[str, Any]
+    stderr: str = ""
 
     def send_input(self, data: str | bytes) -> None:
         text = data.decode("utf-8") if isinstance(data, bytes) else data
@@ -64,6 +65,9 @@ class _FakeProcess:
 
     def disconnect(self) -> None:
         self.state.disconnected += 1
+
+    def kill(self) -> None:
+        self.state.worker_running = False
 
     def wait(self) -> SandboxProcessResult:
         if "beta:worker run" in self.record["command"]:
@@ -81,6 +85,7 @@ class _FakeSandbox:
     ant_installed: bool = False
     setup_done: bool = False
     worker_running: bool = False
+    launch_outcome: str = "started"
     written_files: dict[str, str] = field(default_factory=dict)
     written_modes: dict[str, Optional[int]] = field(default_factory=dict)
     exec_calls: list[dict[str, Any]] = field(default_factory=list)
@@ -127,6 +132,16 @@ class _FakeSandbox:
         if command.startswith("touch "):
             self.setup_done = True
             return SandboxProcessResult(status="completed", exit_code=0, exit_reason=None, stdout="", stderr="")
+        if ".archil-claude-launch-" in command:
+            out = self.launch_outcome
+            ok = out in ("started", "reused")
+            return SandboxProcessResult(
+                status="completed" if ok else "failed",
+                exit_code=0 if ok else 1,
+                exit_reason=None,
+                stdout=f"{out}\n" if out else "",
+                stderr="",
+            )
         if "kill -0" in command:
             not_running_code = 10 if "exit 10" in command else 1
             return SandboxProcessResult(
@@ -683,3 +698,33 @@ async def test_async_concurrent_dispatch_and_poller_cancellation_cleanup() -> No
     with pytest.raises(asyncio.CancelledError):
         await asyncio.wait_for(poller_task, timeout=1.0)
     assert dispatch_cancelled is True
+
+
+@pytest.mark.asyncio
+async def test_guest_launch_race_loser_returns_reused_process() -> None:
+    client = _fake_client()
+    runtime = AsyncClaudeManagedAgentRuntime(
+        client=client,
+        environment_id="env_123",
+        environment_key="sk-ant-oat01-key",
+        install_ant=False,
+        secret_delivery="stdin",
+    )
+    sb_name = runtime.sandbox_name("sess_xyz")
+    sb = client.sandboxes.create(name=sb_name)
+    sb.launch_outcome = "reused"
+
+    run = await runtime.dispatch_work(SAMPLE_WORK)
+    assert run.reused_process is True
+    assert run.process is None
+    assert sb.disconnected == 1
+    assert sb.run_calls[0]["stdin"] == []
+    assert "flock 9" in sb.run_calls[0]["command"]
+    assert "mkdir " in sb.run_calls[0]["command"]
+
+    poller_sb = client.sandboxes.create(name="claude-managed-agent-poller")
+    poller_sb.launch_outcome = "reused"
+    poller = await runtime.start_poller_sandbox()
+    assert poller.reused_process is True
+    assert poller.process is None
+    assert poller_sb.disconnected == 1

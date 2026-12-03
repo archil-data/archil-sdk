@@ -340,12 +340,14 @@ export class OpenAIManagedAgentRuntime {
         });
       }
 
+      const launchMarker = `/tmp/.archil-openai-launch-${randomLaunchToken()}.status`;
       const command = buildCodexExecServerCommand({
         binary: this.codexBinary,
         remoteUrl: target.remoteUrl,
         environmentId: target.environmentId,
         extraArgs: this.extraArgs,
         pidFile,
+        launchMarker,
       });
 
       const proc = await sandbox.run(command, {
@@ -354,6 +356,19 @@ export class OpenAIManagedAgentRuntime {
         onOutput: options.onOutput,
         collectOutput: options.collectOutput ?? false,
       });
+
+      const outcome = await waitForLaunchOutcome(sandbox, proc, launchMarker);
+      if (outcome === "reused") {
+        await proc.disconnect().catch(() => {});
+        return new OpenAIManagedAgentSession({
+          sandbox,
+          environmentId: target.environmentId,
+          remoteUrl: target.remoteUrl,
+          sessionId: target.sessionId,
+          workspaceDir,
+          reusedProcess: true,
+        });
+      }
 
       const session = new OpenAIManagedAgentSession({
         sandbox,
@@ -662,6 +677,10 @@ export function createOpenAIManagedAgentRuntime(
 
 const EXECUTOR_ALREADY_RUNNING_EXIT_CODE = 75;
 
+function randomLaunchToken(): string {
+  return shortHash(`${Date.now()}-${Math.random()}-${process.pid}`, 12);
+}
+
 /** Build the shell command that records its PID and execs `codex exec-server`. */
 export function buildCodexExecServerCommand(options: {
   binary?: string;
@@ -669,6 +688,7 @@ export function buildCodexExecServerCommand(options: {
   environmentId: string;
   extraArgs?: ReadonlyArray<string>;
   pidFile?: string;
+  launchMarker?: string;
 }): string {
   const binary = options.binary ?? DEFAULT_CODEX_BINARY;
   const args = [
@@ -684,13 +704,64 @@ export function buildCodexExecServerCommand(options: {
   if (!options.pidFile) return execCmd;
   const qPid = shellQuote(options.pidFile);
   const qLock = shellQuote(`${options.pidFile}.lock`);
-  // Use kernel-managed flock during the millisecond-long PID check + write
-  // (auto-released on exit/crash with zero stale locks) and close FD 9 before exec.
+  const qLockDir = shellQuote(`${options.pidFile}.lock.d`);
+  const qMarker = options.launchMarker ? shellQuote(options.launchMarker) : undefined;
+  const qMarkerTmp = options.launchMarker ? shellQuote(`${options.launchMarker}.tmp`) : undefined;
+
+  const cleanupParts = [`[ "$_locked" = 1 ] && rmdir ${qLockDir} 2>/dev/null || true`];
+  if (qMarker && qMarkerTmp) {
+    cleanupParts.push(`rm -f ${qMarkerTmp} 2>/dev/null || true`);
+    cleanupParts.push(`[ -f ${qMarker} ] || { printf 'failed\\n' > ${qMarkerTmp} && mv -f ${qMarkerTmp} ${qMarker}; }`);
+  }
+
+  const reusedWrite =
+    qMarker && qMarkerTmp ? `printf 'reused\\n' > ${qMarkerTmp} && mv -f ${qMarkerTmp} ${qMarker}; ` : "";
+  const startedWrite =
+    qMarker && qMarkerTmp ? `printf 'started\\n' > ${qMarkerTmp} && mv -f ${qMarkerTmp} ${qMarker} && ` : "";
+
+  // Use kernel-managed flock during the millisecond-long PID check + write when
+  // available, falling back to an atomic mkdir lockdir on images without flock.
   return [
-    `if command -v flock >/dev/null 2>&1; then exec 9>${qLock}; flock 9 || exit 1; fi`,
-    `if [ -f ${qPid} ]; then p=$(cat ${qPid} 2>/dev/null || true); [ -n "$p" ] && kill -0 "$p" 2>/dev/null && { echo "Executor already running" >&2; exit ${EXECUTOR_ALREADY_RUNNING_EXIT_CODE}; }; fi`,
-    `echo $$ > ${qPid} && { exec 9>&- 2>/dev/null || true; } && ${execCmd}`,
+    `_locked=0`,
+    `trap ${shellQuote(cleanupParts.join("; "))} EXIT`,
+    `if command -v flock >/dev/null 2>&1; then exec 9>${qLock}; flock 9 || exit 1; else _i=0; while ! mkdir ${qLockDir} 2>/dev/null; do _i=$((_i+1)); if [ "$_i" -ge 50 ]; then echo "Timed out waiting for launch lock" >&2; exit 1; fi; sleep 0.1; done; _locked=1; fi`,
+    `if [ -f ${qPid} ]; then p=$(cat ${qPid} 2>/dev/null || true); if [ -n "$p" ] && kill -0 "$p" 2>/dev/null; then ${reusedWrite}echo "Executor already running" >&2; exit ${EXECUTOR_ALREADY_RUNNING_EXIT_CODE}; fi; fi`,
+    `echo $$ > ${qPid} && ${startedWrite}{ exec 9>&- 2>/dev/null || true; } && { [ "$_locked" = 1 ] && rmdir ${qLockDir} 2>/dev/null || true; } && _locked=0 && trap - EXIT && ${execCmd}`,
   ].join("; ");
+}
+
+async function waitForLaunchOutcome(
+  sandbox: Sandbox,
+  proc: SandboxProcess,
+  markerPath: string,
+): Promise<"started" | "reused"> {
+  const qMarker = shellQuote(markerPath);
+  const script = `_i=0; while [ ! -f ${qMarker} ]; do _i=$((_i+1)); if [ "$_i" -ge 200 ]; then exit 1; fi; sleep 0.05; done; cat ${qMarker}; rm -f ${qMarker}`;
+  let res: Awaited<ReturnType<Sandbox["exec"]>>;
+  try {
+    res = await sandbox.exec(script);
+  } catch (error) {
+    await proc.disconnect().catch(() => {});
+    throw error;
+  }
+  const outcome = res.stdout.trim();
+  if (outcome === "started") return "started";
+  if (outcome === "reused") return "reused";
+  if (outcome === "failed") {
+    const procRes = await proc.wait();
+    await proc.disconnect().catch(() => {});
+    if (procRes.exitCode === EXECUTOR_ALREADY_RUNNING_EXIT_CODE) return "reused";
+    const detail =
+      procRes.stderr.trim() ||
+      procRes.exitReason ||
+      res.stderr.trim() ||
+      `exit ${procRes.exitCode ?? procRes.status}`;
+    throw new Error(`Failed to start codex exec-server: ${detail}`);
+  }
+  await proc.kill().catch(() => {});
+  await proc.disconnect().catch(() => {});
+  const detail = proc.stderr.trim() || res.stderr.trim() || "timed out waiting for launch outcome";
+  throw new Error(`Failed to start codex exec-server: ${detail}`);
 }
 
 function executorPidFile(environmentId: string): string {

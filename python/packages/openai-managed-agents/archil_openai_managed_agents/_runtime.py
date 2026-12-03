@@ -5,6 +5,7 @@ import json
 import os
 import shlex
 import threading
+import uuid
 from dataclasses import dataclass
 from typing import Any, Callable, Literal, Mapping, Optional, Sequence, Union
 
@@ -66,6 +67,7 @@ def build_codex_exec_server_command(
     binary: str = DEFAULT_CODEX_BINARY,
     extra_args: Sequence[str] = (),
     pid_file: Optional[str] = None,
+    launch_marker: Optional[str] = None,
 ) -> str:
     """Build the shell command that records its PID and execs ``codex exec-server``."""
     parts = [
@@ -82,15 +84,137 @@ def build_codex_exec_server_command(
         return exec_cmd
     q_pid = shlex.quote(pid_file)
     q_lock = shlex.quote(f"{pid_file}.lock")
-    # Use kernel-managed flock during the millisecond-long PID check + write
-    # (auto-released on exit/crash with zero stale locks) and close FD 9 before exec.
+    q_lock_dir = shlex.quote(f"{pid_file}.lock.d")
+    q_marker = shlex.quote(launch_marker) if launch_marker else None
+    q_marker_tmp = shlex.quote(f"{launch_marker}.tmp") if launch_marker else None
+
+    cleanup_parts = [f'[ "$_locked" = 1 ] && rmdir {q_lock_dir} 2>/dev/null || true']
+    if q_marker and q_marker_tmp:
+        cleanup_parts.append(f"rm -f {q_marker_tmp} 2>/dev/null || true")
+        cleanup_parts.append(
+            f"[ -f {q_marker} ] || {{ printf 'failed\\n' > {q_marker_tmp} && mv -f {q_marker_tmp} {q_marker}; }}"
+        )
+
+    reused_write = (
+        f"printf 'reused\\n' > {q_marker_tmp} && mv -f {q_marker_tmp} {q_marker}; "
+        if q_marker and q_marker_tmp
+        else ""
+    )
+    started_write = (
+        f"printf 'started\\n' > {q_marker_tmp} && mv -f {q_marker_tmp} {q_marker} && "
+        if q_marker and q_marker_tmp
+        else ""
+    )
+
+    # Use kernel-managed flock during the millisecond-long PID check + write when
+    # available, falling back to an atomic mkdir lockdir on images without flock.
     return "; ".join(
         [
-            f"if command -v flock >/dev/null 2>&1; then exec 9>{q_lock}; flock 9 || exit 1; fi",
-            f'if [ -f {q_pid} ]; then p=$(cat {q_pid} 2>/dev/null || true); [ -n "$p" ] && kill -0 "$p" 2>/dev/null && {{ echo "Executor already running" >&2; exit {_EXECUTOR_ALREADY_RUNNING_EXIT_CODE}; }}; fi',
-            f"echo $$ > {q_pid} && {{ exec 9>&- 2>/dev/null || true; }} && {exec_cmd}",
+            "_locked=0",
+            f"trap {shlex.quote('; '.join(cleanup_parts))} EXIT",
+            f'if command -v flock >/dev/null 2>&1; then exec 9>{q_lock}; flock 9 || exit 1; else _i=0; while ! mkdir {q_lock_dir} 2>/dev/null; do _i=$((_i+1)); if [ "$_i" -ge 50 ]; then echo "Timed out waiting for launch lock" >&2; exit 1; fi; sleep 0.1; done; _locked=1; fi',
+            f'if [ -f {q_pid} ]; then p=$(cat {q_pid} 2>/dev/null || true); if [ -n "$p" ] && kill -0 "$p" 2>/dev/null; then {reused_write}echo "Executor already running" >&2; exit {_EXECUTOR_ALREADY_RUNNING_EXIT_CODE}; fi; fi',
+            f'echo $$ > {q_pid} && {started_write}{{ exec 9>&- 2>/dev/null || true; }} && {{ [ "$_locked" = 1 ] && rmdir {q_lock_dir} 2>/dev/null || true; }} && _locked=0 && trap - EXIT && {exec_cmd}',
         ]
     )
+
+
+def _launch_outcome_script(marker_path: str) -> str:
+    q_marker = shlex.quote(marker_path)
+    return (
+        f'_i=0; while [ ! -f {q_marker} ]; do _i=$((_i+1)); '
+        f'if [ "$_i" -ge 200 ]; then exit 1; fi; sleep 0.05; done; cat {q_marker}; rm -f {q_marker}'
+    )
+
+
+async def _wait_for_launch_outcome_async(
+    sandbox: Sandbox,
+    proc: SandboxProcess,
+    marker_path: str,
+) -> Literal["started", "reused"]:
+    try:
+        res = await call_async(sandbox.exec, _launch_outcome_script(marker_path))
+    except BaseException:
+        try:
+            await call_async(proc.disconnect)
+        except Exception:
+            pass
+        raise
+    outcome = (res.stdout or "").strip()
+    if outcome == "started":
+        return "started"
+    if outcome == "reused":
+        return "reused"
+    if outcome == "failed":
+        proc_res = await call_async(proc.wait)
+        try:
+            await call_async(proc.disconnect)
+        except Exception:
+            pass
+        if proc_res.exit_code == _EXECUTOR_ALREADY_RUNNING_EXIT_CODE:
+            return "reused"
+        detail = (
+            (proc_res.stderr or "").strip()
+            or proc_res.exit_reason
+            or (res.stderr or "").strip()
+            or f"exit {proc_res.exit_code}"
+        )
+        raise RuntimeError(f"Failed to start codex exec-server: {detail}")
+    try:
+        await call_async(proc.kill)
+    except Exception:
+        pass
+    try:
+        await call_async(proc.disconnect)
+    except Exception:
+        pass
+    detail = (proc.stderr or "").strip() or (res.stderr or "").strip() or "timed out waiting for launch outcome"
+    raise RuntimeError(f"Failed to start codex exec-server: {detail}")
+
+
+def _wait_for_launch_outcome_sync(
+    sandbox: Sandbox,
+    proc: SandboxProcess,
+    marker_path: str,
+) -> Literal["started", "reused"]:
+    try:
+        res = sandbox.exec(_launch_outcome_script(marker_path))
+    except BaseException:
+        try:
+            proc.disconnect()
+        except Exception:
+            pass
+        raise
+    outcome = (res.stdout or "").strip()
+    if outcome == "started":
+        return "started"
+    if outcome == "reused":
+        return "reused"
+    if outcome == "failed":
+        proc_res = proc.wait()
+        try:
+            proc.disconnect()
+        except Exception:
+            pass
+        if proc_res.exit_code == _EXECUTOR_ALREADY_RUNNING_EXIT_CODE:
+            return "reused"
+        detail = (
+            (proc_res.stderr or "").strip()
+            or proc_res.exit_reason
+            or (res.stderr or "").strip()
+            or f"exit {proc_res.exit_code}"
+        )
+        raise RuntimeError(f"Failed to start codex exec-server: {detail}")
+    try:
+        proc.kill()
+    except Exception:
+        pass
+    try:
+        proc.disconnect()
+    except Exception:
+        pass
+    detail = (proc.stderr or "").strip() or (res.stderr or "").strip() or "timed out waiting for launch outcome"
+    raise RuntimeError(f"Failed to start codex exec-server: {detail}")
 
 
 @dataclass
@@ -296,7 +420,7 @@ class AsyncOpenAIManagedAgentRuntime:
         executor_api_key: Optional[str] = None,
         workspace_dir: Optional[str] = None,
         env: Optional[Mapping[str, str]] = None,
-    ) -> tuple[Sandbox, OpenAIConnectionTarget, str, Optional[str], Optional[dict[str, str]]]:
+    ) -> tuple[Sandbox, OpenAIConnectionTarget, str, Optional[str], Optional[dict[str, str]], Optional[str]]:
         resolved = extract_openai_connection_target(target)
         key = self._resolve_executor_api_key(executor_api_key)
         workdir = workspace_dir or self._workspace_dir
@@ -309,17 +433,19 @@ class AsyncOpenAIManagedAgentRuntime:
 
         pid_file = _executor_pid_file(resolved.environment_id)
         if await is_pid_file_running(sandbox, pid_file):
-            return sandbox, resolved, workdir, None, None
+            return sandbox, resolved, workdir, None, None, None
 
+        launch_marker = f"/tmp/.archil-openai-launch-{uuid.uuid4().hex[:12]}.status"
         command = build_codex_exec_server_command(
             binary=self._codex_binary,
             remote_url=resolved.remote_url,
             environment_id=resolved.environment_id,
             extra_args=self._extra_args,
             pid_file=pid_file,
+            launch_marker=launch_marker,
         )
         proc_env = {**(dict(env) if env else {}), "CODEX_API_KEY": key}
-        return sandbox, resolved, workdir, command, proc_env
+        return sandbox, resolved, workdir, command, proc_env, launch_marker
 
     async def connect(
         self,
@@ -335,7 +461,7 @@ class AsyncOpenAIManagedAgentRuntime:
         resolved_target = extract_openai_connection_target(target)
         lock_name = resolved_target.name or self.sandbox_name(resolved_target.session_id or resolved_target.environment_id)
         async with self._sandbox_lock(lock_name):
-            sandbox, resolved, workdir, command, proc_env = await self._prepare_connect(
+            sandbox, resolved, workdir, command, proc_env, launch_marker = await self._prepare_connect(
                 resolved_target,
                 executor_api_key=executor_api_key,
                 workspace_dir=workspace_dir,
@@ -360,6 +486,22 @@ class AsyncOpenAIManagedAgentRuntime:
                 on_output=on_output,
                 collect_output=collect_output,
             )
+            if launch_marker is not None:
+                outcome = await _wait_for_launch_outcome_async(sandbox, proc, launch_marker)
+                if outcome == "reused":
+                    try:
+                        await call_async(proc.disconnect)
+                    except Exception:
+                        pass
+                    return AsyncOpenAIManagedAgentSession(
+                        sandbox=sandbox,
+                        process=None,
+                        environment_id=resolved.environment_id,
+                        remote_url=resolved.remote_url,
+                        session_id=resolved.session_id,
+                        workspace_dir=workdir,
+                        reused_process=True,
+                    )
             session = AsyncOpenAIManagedAgentSession(
                 sandbox=sandbox,
                 process=proc,
@@ -608,7 +750,7 @@ class OpenAIManagedAgentRuntime:
         resolved_target = extract_openai_connection_target(target)
         lock_name = resolved_target.name or self.sandbox_name(resolved_target.session_id or resolved_target.environment_id)
         with self._sandbox_lock(lock_name):
-            sandbox, resolved, workdir, command, proc_env = asyncio.run(
+            sandbox, resolved, workdir, command, proc_env, launch_marker = asyncio.run(
                 self._async._prepare_connect(
                     resolved_target,
                     executor_api_key=executor_api_key,
@@ -636,6 +778,22 @@ class OpenAIManagedAgentRuntime:
                 on_output=on_output,
                 collect_output=collect_output,
             )
+            if launch_marker is not None:
+                outcome = _wait_for_launch_outcome_sync(sandbox, proc, launch_marker)
+                if outcome == "reused":
+                    try:
+                        proc.disconnect()
+                    except Exception:
+                        pass
+                    return OpenAIManagedAgentSession(
+                        sandbox=sandbox,
+                        process=None,
+                        environment_id=resolved.environment_id,
+                        remote_url=resolved.remote_url,
+                        session_id=resolved.session_id,
+                        workspace_dir=workdir,
+                        reused_process=True,
+                    )
             session = OpenAIManagedAgentSession(
                 sandbox=sandbox,
                 process=proc,
