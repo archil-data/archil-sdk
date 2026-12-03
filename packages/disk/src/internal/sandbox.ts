@@ -4,6 +4,8 @@ import type { Sandbox, SandboxEgressRule, SandboxNetwork } from "../sandbox.js";
 import type { SandboxProcess, SandboxProcessResult } from "../sandbox-process.js";
 import type { CreateSandboxRequest } from "../sandboxes.js";
 
+export { readStreamToBytes } from "../sandbox-files.js";
+
 /** Sandbox statuses that cannot be started or resumed and require creating a fresh sandbox. */
 export const GONE_SANDBOX_STATUSES: ReadonlySet<string> = new Set(["failed", "deleting", "deleted"]);
 

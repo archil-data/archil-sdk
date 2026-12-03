@@ -1185,6 +1185,60 @@ class Disk:
         ...
 
 
+class SandboxFileStream:
+    """Pull-based streaming reader returned by ``sandbox.files.read(path)``.
+
+    Iterate over ``bytes`` chunks (``for chunk in stream:`` or ``async for chunk in stream:``),
+    or call ``stream.read()`` to drain the remaining bytes. Use as a context manager
+    (``with stream:`` / ``async with stream:``) or call ``close()`` to terminate early
+    reads promptly.
+    """
+    def __init__(self, process: SandboxProcess, reader: archil._sandbox_files._ProcessOutputReader, path: str) -> None:
+        ...
+
+    @property
+    def closed(self) -> bool:
+        ...
+
+    def __enter__(self) -> SandboxFileStream:
+        ...
+
+    async def __aenter__(self) -> SandboxFileStream:
+        ...
+
+    def __exit__(self, exc_type: typing.Any, exc: typing.Any, tb: typing.Any) -> None:
+        ...
+
+    async def __aexit__(self, exc_type: typing.Any, exc: typing.Any, tb: typing.Any) -> None:
+        ...
+
+    class __close_spec(typing_extensions.Protocol):
+        def __call__(self, /) -> None:
+            ...
+
+        async def aio(self, /) -> None:
+            ...
+
+    close: __close_spec
+
+    class __read_spec(typing_extensions.Protocol):
+        def __call__(self, /) -> bytes:
+            """Consume the stream and return all bytes, closing the stream when done."""
+            ...
+
+        async def aio(self, /) -> bytes:
+            """Consume the stream and return all bytes, closing the stream when done."""
+            ...
+
+    read: __read_spec
+
+    def __iter__(self) -> typing.Iterator[bytes]:
+        ...
+
+    def __aiter__(self) -> typing.AsyncIterator[bytes]:
+        ...
+
+
 class SandboxFiles:
 
     def __init__(self, sandbox: typing.Any) -> None:
@@ -1213,12 +1267,16 @@ class SandboxFiles:
     list: __list_spec
 
     class __read_spec(typing_extensions.Protocol):
-        def __call__(self, /, path: str) -> typing.Optional[bytes]:
-            """Read a file's contents as bytes, or ``None`` when missing. Rejects directories."""
+        def __call__(self, /, path: str) -> typing.Optional[SandboxFileStream]:
+            """Open a pull-based streaming read of a file's contents, or return ``None``
+            when missing. Rejects directories.
+            """
             ...
 
-        async def aio(self, /, path: str) -> typing.Optional[bytes]:
-            """Read a file's contents as bytes, or ``None`` when missing. Rejects directories."""
+        async def aio(self, /, path: str) -> typing.Optional[SandboxFileStream]:
+            """Open a pull-based streaming read of a file's contents, or return ``None``
+            when missing. Rejects directories.
+            """
             ...
 
     read: __read_spec
@@ -1235,15 +1293,17 @@ class SandboxFiles:
     read_text: __read_text_spec
 
     class __write_spec(typing_extensions.Protocol):
-        def __call__(self, /, path: str, content: typing.Union[bytes, bytearray, memoryview, str], *, mode: typing.Optional[int] = None, encoding: str = 'utf-8') -> None:
-            """Atomically write a file inside the sandbox, creating parent directories and
-            following symlinks so symlink targets are updated without replacing links.
+        def __call__(self, /, path: str, content: typing.Union[bytes, bytearray, memoryview, str, typing.IO[bytes], typing.IO[str], collections.abc.Iterable[typing.Union[bytes, bytearray, memoryview, str]], typing.Iterable[typing.Union[bytes, bytearray, memoryview, str]]], *, mode: typing.Optional[int] = None, encoding: str = 'utf-8') -> None:
+            """Atomically write bytes, text, or a stream to a file inside the sandbox,
+            creating parent directories and following symlinks so symlink targets are
+            updated without replacing links.
             """
             ...
 
-        async def aio(self, /, path: str, content: typing.Union[bytes, bytearray, memoryview, str], *, mode: typing.Optional[int] = None, encoding: str = 'utf-8') -> None:
-            """Atomically write a file inside the sandbox, creating parent directories and
-            following symlinks so symlink targets are updated without replacing links.
+        async def aio(self, /, path: str, content: typing.Union[bytes, bytearray, memoryview, str, typing.IO[bytes], typing.IO[str], collections.abc.Iterable[typing.Union[bytes, bytearray, memoryview, str]], collections.abc.AsyncIterable[typing.Union[bytes, bytearray, memoryview, str]]], *, mode: typing.Optional[int] = None, encoding: str = 'utf-8') -> None:
+            """Atomically write bytes, text, or a stream to a file inside the sandbox,
+            creating parent directories and following symlinks so symlink targets are
+            updated without replacing links.
             """
             ...
 
@@ -1277,18 +1337,42 @@ class SandboxFiles:
 
     class __upload_file_spec(typing_extensions.Protocol):
         def __call__(self, /, local_path: typing.Union[str, os.PathLike], remote_path: str, *, mode: typing.Optional[int] = None) -> None:
+            """Stream a local file to ``remote_path``.
+
+            .. deprecated::
+                Prefer ``sandbox.files.write(remote_path, file_obj)``, which streams from
+                any readable file object, iterable, or bytes/str directly.
+            """
             ...
 
         async def aio(self, /, local_path: typing.Union[str, os.PathLike], remote_path: str, *, mode: typing.Optional[int] = None) -> None:
+            """Stream a local file to ``remote_path``.
+
+            .. deprecated::
+                Prefer ``sandbox.files.write(remote_path, file_obj)``, which streams from
+                any readable file object, iterable, or bytes/str directly.
+            """
             ...
 
     upload_file: __upload_file_spec
 
     class __download_file_spec(typing_extensions.Protocol):
         def __call__(self, /, remote_path: str, local_path: typing.Union[str, os.PathLike]) -> None:
+            """Stream ``remote_path`` to ``local_path``.
+
+            .. deprecated::
+                Prefer ``sandbox.files.read(remote_path)``, which returns a streaming
+                :class:`SandboxFileStream` that can be written to any local file or sink.
+            """
             ...
 
         async def aio(self, /, remote_path: str, local_path: typing.Union[str, os.PathLike]) -> None:
+            """Stream ``remote_path`` to ``local_path``.
+
+            .. deprecated::
+                Prefer ``sandbox.files.read(remote_path)``, which returns a streaming
+                :class:`SandboxFileStream` that can be written to any local file or sink.
+            """
             ...
 
     download_file: __download_file_spec

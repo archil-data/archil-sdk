@@ -1,15 +1,16 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import os
 import stat as stat_mod
 from typing import Any, Optional
 
 import pytest
 
-from archil import SandboxDirectoryEntry, SandboxFiles, SandboxFileStat
+from archil import SandboxDirectoryEntry, SandboxFiles, SandboxFileStat, SandboxFileStream
 from archil._models import SandboxProcessOutput, SandboxProcessResult
-from archil._sandbox_files import _DOWNLOAD_COMMAND, _SandboxFiles
+from archil._sandbox_files import _DOWNLOAD_COMMAND, _SandboxFiles, _SandboxFileStream
 from archil.errors import SandboxFileTransferError
 from conftest import ok_envelope
 
@@ -320,13 +321,58 @@ async def test_filesystem_operations_over_posix_shell(tmp_path):
     assert secret_path.read_text() == "updated"
     assert stat_mod.S_IMODE(secret_path.lstat().st_mode) == 0o600
 
-    # Empty files, missing files, and directory rejection on read.
+    # Empty files, streaming reads, missing files, and directory rejection on read.
     empty_path = base / "a" / "b" / "empty"
     await files.write(str(empty_path), b"")
-    assert await files.read(str(empty_path)) == b""
+    empty_stream = await files.read(str(empty_path))
+    assert empty_stream is not None
+    assert await empty_stream.read() == b""
+    assert empty_stream.closed
     assert await files.read(str(base / "a" / "b" / "nope")) is None
     with pytest.raises(RuntimeError, match="is a directory"):
         await files.read(str(base / "a" / "b"))
+
+    # Streaming write (file-like, sync iterable, async iterable) + multi-chunk streaming read.
+    large = bytes(i & 0xFF for i in range(600 * 1024))
+    large_path = base / "a" / "b" / "large.bin"
+    await files.write(str(large_path), io.BytesIO(large))
+    large_stream = await files.read(str(large_path))
+    assert large_stream is not None
+    chunks: list[bytes] = []
+    async with large_stream:
+        async for chunk in large_stream:
+            chunks.append(chunk)
+    assert len(chunks) >= 2
+    assert b"".join(chunks) == large
+    assert large_stream.closed
+
+    # Write from sync iterable, text file object, and async iterable.
+    sync_iter_path = base / "a" / "b" / "iter.txt"
+    await files.write(str(sync_iter_path), (part for part in [b"hello ", "world"]))
+    assert await files.read_text(str(sync_iter_path)) == "hello world"
+
+    async def _async_chunks():
+        yield b"async-"
+        yield "stream"
+
+    async_iter_path = base / "a" / "b" / "async.txt"
+    await files.write(str(async_iter_path), _async_chunks())
+    assert await files.read_text(str(async_iter_path)) == "async-stream"
+
+    local_src = tmp_path / "host-source.bin"
+    local_src.write_bytes(b"from-host-file")
+    host_copy_path = base / "a" / "b" / "from-host.bin"
+    with local_src.open("rb") as fh:
+        await files.write(str(host_copy_path), fh)
+    copied_stream = await files.read(str(host_copy_path))
+    assert copied_stream is not None
+    assert await copied_stream.read() == b"from-host-file"
+
+    with pytest.raises(TypeError, match="content must be"):
+        await files.write(str(host_copy_path), 12345)  # type: ignore[arg-type]
+
+    for extra in (large_path, sync_iter_path, async_iter_path, host_copy_path):
+        assert await files.delete(str(extra)) is True
 
     entries = await files.list(str(base / "a" / "b"))
     assert entries is not None
@@ -444,3 +490,61 @@ async def test_cancelled_write_read_and_delete_kill_processes_and_clean_up():
         await task
     assert del_sbx.processes[0].killed is True
     assert del_sbx.processes[0].disconnected is True
+
+
+@pytest.mark.asyncio
+async def test_closing_read_stream_early_kills_and_disconnects_process():
+    class _HandshakeOnlyProcess:
+        def __init__(self) -> None:
+            self.killed = False
+            self.disconnected = False
+            self._never = asyncio.get_running_loop().create_future()
+
+        async def send_input(self, _data: str | bytes) -> None:
+            pass
+
+        async def close_stdin(self) -> None:
+            pass
+
+        async def output(self):
+            yield SandboxProcessOutput(stream="stdout", offset=0, data=b"ok\n")
+            await self._never
+
+        async def wait(self) -> SandboxProcessResult:
+            return await self._never
+
+        async def kill(self) -> None:
+            self.killed = True
+
+        async def disconnect(self) -> None:
+            self.disconnected = True
+
+    proc = _HandshakeOnlyProcess()
+
+    class _Sandbox:
+        async def run(self, *_args: Any, **_kwargs: Any) -> Any:
+            return proc
+
+    stream = await _SandboxFiles(_Sandbox()).read("/workspace/large.bin")
+    assert isinstance(stream, _SandboxFileStream)
+    await stream.close()
+    assert stream.closed is True
+    assert proc.killed is True
+    assert proc.disconnected is True
+
+
+def test_sync_wrapped_sandbox_files_stream_read_and_write(tmp_path):
+    files = SandboxFiles(_LocalShellSandbox())
+    target = tmp_path.resolve() / "sync.bin"
+    payload = b"sync-stream-payload"
+    files.write(str(target), io.BytesIO(payload))
+    stream = files.read(str(target))
+    assert isinstance(stream, SandboxFileStream)
+    with stream:
+        received = b"".join(stream)
+    assert received == payload
+    assert stream.closed is True
+    stream2 = files.read(str(target))
+    assert stream2 is not None
+    assert stream2.read() == payload
+    assert stream2.closed is True

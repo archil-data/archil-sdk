@@ -1,11 +1,21 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import os
+from collections.abc import AsyncIterable, Iterable
 from dataclasses import dataclass
 from os import PathLike
 from pathlib import Path, PurePosixPath
-from typing import Any, AsyncIterator, Callable, Literal, Optional, Union
+from typing import (
+    IO,
+    Any,
+    AsyncIterator,
+    Callable,
+    Literal,
+    Optional,
+    Union,
+)
 from uuid import uuid4
 
 from ._models import SandboxProcessOutput, SandboxProcessResult
@@ -14,6 +24,18 @@ from .errors import SandboxFileTransferError
 
 SandboxFileType = Literal["file", "directory", "other"]
 SandboxDirectoryEntryType = Literal["file", "directory", "symlink", "other"]
+SandboxFileWriteChunk = Union[bytes, bytearray, memoryview, str]
+SandboxFileWriteSource = Union[
+    bytes,
+    bytearray,
+    memoryview,
+    str,
+    IO[bytes],
+    IO[str],
+    Iterable[SandboxFileWriteChunk],
+    AsyncIterable[SandboxFileWriteChunk],
+]
+_ITER_END = object()
 
 
 @dataclass
@@ -73,6 +95,25 @@ exit_missing() {{
 }}
 p=${_PATH_ENV}
 """
+
+_READ_STREAM_COMMAND = f"""{_EXIT_MISSING_FUNCTION}
+if [ -d "$p" ]; then
+  echo "Is a directory" >&2
+  exit {_WRONG_TYPE_EXIT_CODE}
+fi
+[ -e "$p" ] || exit_missing "$p"
+set -eu
+trap 'rm -f "$ARCHIL_FILE_TEMP"' EXIT HUP INT TERM
+exec 3< "$p"
+printf 'ok\\n'
+while IFS= read -r count; do
+    dd bs="$count" count=1 <&3 > "$ARCHIL_FILE_TEMP" 2>/dev/null
+    size=$(wc -c < "$ARCHIL_FILE_TEMP")
+    printf '%s\\n' "$size"
+    cat "$ARCHIL_FILE_TEMP"
+    rm -f "$ARCHIL_FILE_TEMP"
+    [ "$size" -eq "$count" ] || break
+done"""
 
 _STAT_COMMAND = f"""{_EXIT_MISSING_FUNCTION}
 [ -e "$p" ] || exit_missing "$p"
@@ -179,6 +220,18 @@ class _ProcessOutputReader:
                 return line
             self._buffer.extend(await self._next_chunk())
 
+    async def read_line_or_exit(self) -> Union[bytes, tuple[SandboxProcessResult, str]]:
+        while True:
+            newline = self._buffer.find(b"\n")
+            if newline >= 0:
+                line = bytes(self._buffer[:newline])
+                del self._buffer[: newline + 1]
+                return line
+            chunk = await self._next_chunk_or_exit()
+            if not isinstance(chunk, bytes):
+                return chunk
+            self._buffer.extend(chunk)
+
     async def read(self, size: int) -> bytes:
         while len(self._buffer) < size:
             self._buffer.extend(await self._next_chunk())
@@ -188,8 +241,9 @@ class _ProcessOutputReader:
 
     async def wait(self) -> None:
         assert self._process is not None and self._output is not None
-        async for _output in self._output:
-            pass  # Drain trailing diagnostics.
+        async for output in self._output:
+            if output.stream == "stderr":
+                self._stderr.extend(output.data)
         _raise_for_result(await self._process.wait(), self._stderr.decode(errors="replace"))
 
     async def close(self) -> None:
@@ -197,13 +251,21 @@ class _ProcessOutputReader:
             await self._output.aclose()  # type: ignore[attr-defined]
 
     async def _next_chunk(self) -> bytes:
+        chunk = await self._next_chunk_or_exit()
+        if not isinstance(chunk, bytes):
+            result, stderr = chunk
+            _raise_for_result(result, stderr)
+            raise RuntimeError("Sandbox process exited before file transfer completed")
+        return chunk
+
+    async def _next_chunk_or_exit(self) -> Union[bytes, tuple[SandboxProcessResult, str]]:
         assert self._process is not None and self._output is not None
         while True:
             try:
                 output = await self._output.__anext__()
             except StopAsyncIteration:
-                _raise_for_result(await self._process.wait(), self._stderr.decode(errors="replace"))
-                raise RuntimeError("Sandbox process exited before file transfer completed") from None
+                result = await self._process.wait()
+                return (result, self._stderr.decode(errors="replace"))
             if output.offset != self._cursor:
                 raise RuntimeError(
                     f"Sandbox process output gap: expected offset {self._cursor}, received {output.offset}"
@@ -212,6 +274,95 @@ class _ProcessOutputReader:
             if output.stream == "stdout":
                 return output.data
             self._stderr.extend(output.data)
+
+
+class _SandboxFileStream:
+    """Pull-based streaming reader returned by ``sandbox.files.read(path)``.
+
+    Iterate over ``bytes`` chunks (``for chunk in stream:`` or ``async for chunk in stream:``),
+    or call ``stream.read()`` to drain the remaining bytes. Use as a context manager
+    (``with stream:`` / ``async with stream:``) or call ``close()`` to terminate early
+    reads promptly.
+    """
+
+    def __init__(
+        self,
+        process: _SandboxProcess,
+        reader: _ProcessOutputReader,
+        path: str,
+    ) -> None:
+        self._process = process
+        self._reader = reader
+        self._path = path
+        self._started = False
+        self._finished = False
+        self._closed = False
+
+    @property
+    def closed(self) -> bool:
+        return self._closed
+
+    async def __aenter__(self) -> _SandboxFileStream:
+        return self
+
+    async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        await self.close()
+
+    async def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            if not self._finished:
+                await _abort(self._process)
+        finally:
+            try:
+                await self._process.disconnect()
+            except Exception:
+                pass
+            try:
+                await self._reader.close()
+            except Exception:
+                pass
+
+    async def read(self) -> bytes:
+        """Consume the stream and return all bytes, closing the stream when done."""
+        buf = bytearray()
+        async with self:
+            async for chunk in self:
+                buf.extend(chunk)
+        return bytes(buf)
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        if self._closed:
+            raise ValueError("Cannot iterate a closed SandboxFileStream")
+        if self._started:
+            raise RuntimeError("SandboxFileStream can only be iterated once")
+        self._started = True
+        try:
+            while not self._closed:
+                await self._process.send_input(f"{_DOWNLOAD_CHUNK_BYTES}\n")
+                size_line = await self._reader.read_line()
+                try:
+                    size = int(size_line.strip())
+                except ValueError as exc:
+                    raise RuntimeError(
+                        f"Sandbox returned an invalid chunk size: {size_line!r}"
+                    ) from exc
+                if not 0 <= size <= _DOWNLOAD_CHUNK_BYTES:
+                    raise RuntimeError(f"Sandbox returned an invalid chunk size: {size}")
+                if size > 0:
+                    yield await self._reader.read(size)
+                if size < _DOWNLOAD_CHUNK_BYTES:
+                    try:
+                        await self._process.close_stdin()
+                    except Exception:
+                        pass
+                    await self._reader.wait()
+                    self._finished = True
+                    break
+        finally:
+            await self.close()
 
 
 class _SandboxFiles:
@@ -249,46 +400,78 @@ class _SandboxFiles:
             entries.append(SandboxDirectoryEntry(name=name, type=entry_type))
         return entries
 
-    async def read(self, path: str) -> Optional[bytes]:
-        """Read a file's contents as bytes, or ``None`` when missing. Rejects directories."""
+    async def read(self, path: str) -> Optional[_SandboxFileStream]:
+        """Open a pull-based streaming read of a file's contents, or return ``None``
+        when missing. Rejects directories."""
         target = _absolute_path(path)
-        buf = bytearray()
-        failure: Optional[Exception] = None
+        reader = _ProcessOutputReader()
+        process: Optional[_SandboxProcess] = None
+        handed_off = False
         try:
-            await _download_stream(self._sandbox, target, buf.extend)
-        except Exception as exc:
-            failure = exc
-        if failure is not None or len(buf) == 0:
-            info = await self.stat(target)
-            if info is None:
-                return None
-            if info.type == "directory":
-                raise RuntimeError(f"Cannot read {target}: is a directory") from failure
-            if failure is not None:
-                raise failure
-        return bytes(buf)
+            transfer: _SandboxProcess = await self._sandbox.run(
+                _READ_STREAM_COMMAND,
+                cwd="/",
+                env={
+                    _PATH_ENV: target,
+                    "ARCHIL_FILE_TEMP": f"/tmp/.archil-read-{uuid4().hex}",
+                },
+                collect_output=False,
+            )
+            process = transfer
+            reader.attach(transfer)
+            handshake = await reader.read_line_or_exit()
+            if not isinstance(handshake, bytes):
+                result, stderr = handshake
+                if result.exit_code == _NOT_FOUND_EXIT_CODE:
+                    return None
+                if result.exit_code == _WRONG_TYPE_EXIT_CODE:
+                    raise RuntimeError(f"Cannot read {target}: is a directory")
+                detail = stderr.strip() or result.stderr.strip() or result.exit_reason or f"exit {result.exit_code}"
+                raise RuntimeError(f"Failed to read {target}: {detail}")
+            tag = handshake.decode(errors="replace").strip()
+            if tag != "ok":
+                raise RuntimeError(f"Unexpected read handshake for {target}: {tag!r}")
+            handed_off = True
+            return _SandboxFileStream(transfer, reader, target)
+        except BaseException:
+            if process is not None and not handed_off:
+                await _abort(process)
+            raise
+        finally:
+            if not handed_off:
+                if process is not None:
+                    try:
+                        await process.disconnect()
+                    except Exception:
+                        pass
+                try:
+                    await reader.close()
+                except Exception:
+                    pass
 
     async def read_text(self, path: str, *, encoding: str = "utf-8") -> Optional[str]:
         """Read a text file, or ``None`` when missing. Rejects directories."""
-        data = await self.read(path)
-        if data is None:
+        stream = await self.read(path)
+        if stream is None:
             return None
+        data = await stream.read()
         return data.decode(encoding)
 
     async def write(
         self,
         path: str,
-        content: Union[bytes, bytearray, memoryview, str],
+        content: SandboxFileWriteSource,
         *,
         mode: Optional[int] = None,
         encoding: str = "utf-8",
     ) -> None:
-        """Atomically write a file inside the sandbox, creating parent directories and
-        following symlinks so symlink targets are updated without replacing links."""
+        """Atomically write bytes, text, or a stream to a file inside the sandbox,
+        creating parent directories and following symlinks so symlink targets are
+        updated without replacing links."""
         target = _absolute_path(path)
         if mode is not None and not 0 <= mode <= 0o7777:
             raise ValueError("mode must be between 0 and 0o7777")
-        payload = content.encode(encoding) if isinstance(content, str) else bytes(content)
+        _validate_write_source(content)
         env: dict[str, str] = {
             _PATH_ENV: target,
             _TEMP_ENV: f".archil-write-{uuid4().hex}",
@@ -300,8 +483,8 @@ class _SandboxFiles:
         try:
             process = await self._sandbox.run(_WRITE_COMMAND, cwd="/", env=env, collect_output=True)
             assert process is not None
-            for offset in range(0, len(payload), _UPLOAD_CHUNK_BYTES):
-                await process.send_input(payload[offset : offset + _UPLOAD_CHUNK_BYTES])
+            async for chunk in _iter_write_chunks(content, encoding):
+                await process.send_input(chunk)
             await process.close_stdin()
             result = await process.wait()
             if result.exit_code == _WRONG_TYPE_EXIT_CODE:
@@ -350,6 +533,12 @@ class _SandboxFiles:
         *,
         mode: Optional[int] = None,
     ) -> None:
+        """Stream a local file to ``remote_path``.
+
+        .. deprecated::
+            Prefer ``sandbox.files.write(remote_path, file_obj)``, which streams from
+            any readable file object, iterable, or bytes/str directly.
+        """
         source = Path(local_path)
         remote = _remote_file_path(remote_path)
         file_mode = source.stat().st_mode & 0o777 if mode is None else mode
@@ -391,6 +580,12 @@ class _SandboxFiles:
         remote_path: str,
         local_path: Union[str, PathLike],
     ) -> None:
+        """Stream ``remote_path`` to ``local_path``.
+
+        .. deprecated::
+            Prefer ``sandbox.files.read(remote_path)``, which returns a streaming
+            :class:`SandboxFileStream` that can be written to any local file or sink.
+        """
         remote = _remote_file_path(remote_path)
         target = Path(local_path)
         if not target.name:
@@ -518,6 +713,79 @@ def _remote_file_path(path: str) -> PurePosixPath:
     if not remote.is_absolute() or not remote.name:
         raise ValueError("remote path must be an absolute file path")
     return remote
+
+
+def _validate_write_source(content: Any) -> None:
+    if isinstance(content, (bytes, bytearray, memoryview, str)):
+        return
+    if callable(getattr(content, "read", None)):
+        return
+    if isinstance(content, (AsyncIterable, Iterable)):
+        return
+    raise TypeError(
+        "content must be bytes, str, a readable file-like object, or an iterable of bytes/str chunks"
+    )
+
+
+def _coerce_write_chunk(chunk: Any, encoding: str) -> bytes:
+    if isinstance(chunk, bytes):
+        return chunk
+    if isinstance(chunk, (bytearray, memoryview)):
+        return bytes(chunk)
+    if isinstance(chunk, str):
+        return chunk.encode(encoding)
+    raise TypeError(f"write stream chunk must be bytes or str, got {type(chunk).__name__}")
+
+
+def _slice_chunks(data: bytes) -> list[bytes]:
+    if not data:
+        return []
+    if len(data) <= _UPLOAD_CHUNK_BYTES:
+        return [data]
+    return [data[i : i + _UPLOAD_CHUNK_BYTES] for i in range(0, len(data), _UPLOAD_CHUNK_BYTES)]
+
+
+async def _iter_write_chunks(content: Any, encoding: str) -> AsyncIterator[bytes]:
+    if isinstance(content, (bytes, bytearray, memoryview, str)):
+        payload = content.encode(encoding) if isinstance(content, str) else bytes(content)
+        for chunk in _slice_chunks(payload):
+            yield chunk
+        return
+
+    read_fn = getattr(content, "read", None)
+    if callable(read_fn):
+        is_async_read = inspect.iscoroutinefunction(read_fn)
+        while True:
+            if is_async_read:
+                raw = await read_fn(_UPLOAD_CHUNK_BYTES)
+            else:
+                raw = await asyncio.to_thread(read_fn, _UPLOAD_CHUNK_BYTES)
+                if inspect.isawaitable(raw):
+                    raw = await raw
+            if not raw:
+                return
+            for chunk in _slice_chunks(_coerce_write_chunk(raw, encoding)):
+                yield chunk
+
+    if isinstance(content, AsyncIterable):
+        async for item in content:
+            for chunk in _slice_chunks(_coerce_write_chunk(item, encoding)):
+                yield chunk
+        return
+
+    if isinstance(content, Iterable):
+        iterator = iter(content)
+        while True:
+            item = await asyncio.to_thread(next, iterator, _ITER_END)
+            if item is _ITER_END:
+                return
+            for chunk in _slice_chunks(_coerce_write_chunk(item, encoding)):
+                yield chunk
+        return
+
+    raise TypeError(
+        "content must be bytes, str, a readable file-like object, or an iterable of bytes/str chunks"
+    )
 
 
 def _flush_and_sync(file) -> None:

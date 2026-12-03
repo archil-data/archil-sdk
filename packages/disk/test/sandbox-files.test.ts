@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { test } from "vitest";
 import { SandboxFileTransferError } from "../src/errors.js";
 import {
+  readStreamToBytes,
   SandboxFiles,
   sandboxFileCommands,
 } from "../src/sandbox-files.js";
@@ -307,11 +308,24 @@ test("stat, list, read, readText, write, delete, and mkdir work over POSIX shell
     assert.equal(readFileSync(join(root, "a/b/secret.txt"), "utf8"), "updated");
     assert.equal(lstatSync(join(root, "a/b/secret.txt")).mode & 0o777, 0o600);
 
-    // Empty files and missing files.
+    // Empty files, multi-chunk streaming reads, missing files, and directory rejection.
     await sf.write(join(root, "a/b/empty"), new Uint8Array());
-    assert.deepEqual(await sf.read(join(root, "a/b/empty")), new Uint8Array());
+    const emptyStream = await sf.read(join(root, "a/b/empty"));
+    assert.ok(emptyStream instanceof ReadableStream);
+    assert.deepEqual(await readStreamToBytes(emptyStream), new Uint8Array());
     assert.equal(await sf.read(join(root, "a/b/nope")), null);
     await assert.rejects(sf.read(join(root, "a/b")), /is a directory/);
+
+    const large = new Uint8Array(600 * 1024);
+    for (let i = 0; i < large.length; i++) large[i] = i & 0xff;
+    await sf.write(join(root, "a/b/large.bin"), large);
+    const largeStream = await sf.read(join(root, "a/b/large.bin"));
+    assert.ok(largeStream instanceof ReadableStream);
+    const streamedChunks: Uint8Array[] = [];
+    for await (const chunk of largeStream) streamedChunks.push(chunk);
+    assert.ok(streamedChunks.length >= 2);
+    assert.deepEqual(Buffer.concat(streamedChunks), Buffer.from(large));
+    assert.equal(await sf.delete(join(root, "a/b/large.bin")), true);
 
     const entries = (await sf.list(join(root, "a/b")))!;
     assert.deepEqual(
@@ -405,4 +419,64 @@ test("aborting uploadFile interrupts a stalled ReadableStream or AsyncIterable s
     assert.equal(processes.started[0]?.killed, true);
     assert.equal(processes.started[0]?.disconnected, true);
   }
+});
+
+test("cancelling or aborting a returned read stream kills and disconnects the process", async () => {
+  const makeHangingStreamSandbox = () => {
+    let killed = false;
+    let disconnected = false;
+    let pullRequested!: () => void;
+    const pullPromise = new Promise<void>((resolve) => (pullRequested = resolve));
+
+    const sandbox = {
+      async run(): Promise<SandboxProcess> {
+        return {
+          output: {
+            async *[Symbol.asyncIterator]() {
+              const ok = new TextEncoder().encode("ok\n");
+              yield { stream: "stdout", offset: 0, data: ok } as SandboxProcessOutput;
+              await new Promise<void>(() => {});
+            },
+          },
+          async sendInput() {
+            pullRequested();
+          },
+          async closeStdin() {},
+          async wait() {
+            return new Promise<SandboxProcessResult>(() => {});
+          },
+          async kill() {
+            killed = true;
+          },
+          async disconnect() {
+            disconnected = true;
+          },
+        } as unknown as SandboxProcess;
+      },
+    };
+    return { sandbox, pullPromise, state: () => ({ killed, disconnected }) };
+  };
+
+  // 1. Explicit stream.cancel() kills and disconnects.
+  const c1 = makeHangingStreamSandbox();
+  const s1 = await new SandboxFiles(c1.sandbox).read("/workspace/large.bin");
+  assert.ok(s1 instanceof ReadableStream);
+  await s1.cancel();
+  assert.deepEqual(c1.state(), { killed: true, disconnected: true });
+
+  // 2. Aborting abortSignal mid-read errors the stream, kills, and disconnects.
+  const c2 = makeHangingStreamSandbox();
+  const ac = new AbortController();
+  const reason = new Error("mid-stream abort");
+  const s2 = await new SandboxFiles(c2.sandbox).read("/workspace/large.bin", {
+    abortSignal: ac.signal,
+  });
+  assert.ok(s2 instanceof ReadableStream);
+  const reader = s2.getReader();
+  const nextChunk = reader.read();
+  await c2.pullPromise;
+  ac.abort(reason);
+  await assert.rejects(nextChunk, (error: unknown) => error === reason);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.deepEqual(c2.state(), { killed: true, disconnected: true });
 });

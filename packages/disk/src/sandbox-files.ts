@@ -94,6 +94,25 @@ exit_missing() {
 p=$${PATH_ENV}
 `;
 
+const READ_STREAM_COMMAND = `${EXIT_MISSING_FUNCTION}
+if [ -d "$p" ]; then
+  echo "Is a directory" >&2
+  exit ${WRONG_TYPE_EXIT_CODE}
+fi
+[ -e "$p" ] || exit_missing "$p"
+set -eu
+trap 'rm -f "$ARCHIL_FILE_TEMP"' EXIT HUP INT TERM
+exec 3< "$p"
+printf 'ok\\n'
+while IFS= read -r count; do
+    dd bs="$count" count=1 <&3 > "$ARCHIL_FILE_TEMP" 2>/dev/null
+    size=$(wc -c < "$ARCHIL_FILE_TEMP")
+    printf '%s\\n' "$size"
+    cat "$ARCHIL_FILE_TEMP"
+    rm -f "$ARCHIL_FILE_TEMP"
+    [ "$size" -eq "$count" ] || break
+done`;
+
 const STAT_COMMAND = `${EXIT_MISSING_FUNCTION}
 [ -e "$p" ] || exit_missing "$p"
 if [ -f "$p" ]; then type=file; elif [ -d "$p" ]; then type=directory; else type=other; fi
@@ -199,6 +218,22 @@ class ProcessOutputReader {
       this._buffer = concat(this._buffer, await this._nextChunk());
     }
   }
+  async readLineOrExit(): Promise<
+    | { ok: true; line: Uint8Array }
+    | { ok: false; result: SandboxProcessResult; stderr: string }
+  > {
+    while (true) {
+      const newline = this._buffer.indexOf(10);
+      if (newline >= 0) {
+        const line = this._buffer.slice(0, newline);
+        this._buffer = this._buffer.slice(newline + 1);
+        return { ok: true, line };
+      }
+      const chunk = await this._nextChunkOrExit();
+      if (!chunk.ok) return chunk;
+      this._buffer = concat(this._buffer, chunk.data);
+    }
+  }
   async read(size: number): Promise<Uint8Array> {
     while (this._buffer.length < size) this._buffer = concat(this._buffer, await this._nextChunk());
     const data = this._buffer.slice(0, size);
@@ -206,21 +241,38 @@ class ProcessOutputReader {
     return data;
   }
   async wait(): Promise<void> {
-    while (!(await this._output.next()).done) { /* Drain trailing diagnostics. */ }
+    while (true) {
+      const next = await this._output.next();
+      if (next.done) break;
+      if (next.value.stream === "stderr") {
+        this._stderr += this._stderrDecoder.decode(next.value.data, { stream: true });
+      }
+    }
     assertSuccessful(await this._process.wait(), this._stderr + this._stderrDecoder.decode());
   }
   private async _nextChunk(): Promise<Uint8Array> {
+    const chunk = await this._nextChunkOrExit();
+    if (!chunk.ok) {
+      assertSuccessful(chunk.result, chunk.stderr);
+      throw new Error("Sandbox process exited before file transfer completed");
+    }
+    return chunk.data;
+  }
+  private async _nextChunkOrExit(): Promise<
+    | { ok: true; data: Uint8Array }
+    | { ok: false; result: SandboxProcessResult; stderr: string }
+  > {
     while (true) {
       const next = await this._output.next();
       if (next.done) {
-        assertSuccessful(await this._process.wait(), this._stderr + this._stderrDecoder.decode());
-        throw new Error("Sandbox process exited before file transfer completed");
+        const result = await this._process.wait();
+        return { ok: false, result, stderr: this._stderr + this._stderrDecoder.decode() };
       }
       const output = next.value;
       if (output.offset !== this._cursor) throw new Error(
         `Sandbox process output gap: expected offset ${this._cursor}, received ${output.offset}`);
       this._cursor += output.data.length;
-      if (output.stream === "stdout") return output.data;
+      if (output.stream === "stdout") return { ok: true, data: output.data };
       this._stderr += this._stderrDecoder.decode(output.data, { stream: true });
     }
   }
@@ -278,45 +330,133 @@ export class SandboxFiles {
       });
   }
 
-  /** Read a file's contents as bytes, or `null` when missing. Rejects directories. */
+  /**
+   * Open a pull-based streaming read of a file's contents, or return `null` when missing.
+   * Rejects directories. Cancel the returned stream (or abort `options.abortSignal`) to
+   * stop early and terminate the underlying transfer process.
+   */
   async read(
     path: string,
     options: SandboxFileOptions = {},
-  ): Promise<Uint8Array | null> {
+  ): Promise<ReadableStream<Uint8Array> | null> {
     const target = absolutePath(path);
-    options.abortSignal?.throwIfAborted();
-    const chunks: Uint8Array[] = [];
-    let length = 0;
-    let failure: unknown;
+    const signal = options.abortSignal;
+    signal?.throwIfAborted();
+    const reader = new ProcessOutputReader();
+    const process = await this._sandbox.run(READ_STREAM_COMMAND, {
+      cwd: "/",
+      env: {
+        [PATH_ENV]: target,
+        ARCHIL_FILE_TEMP: `/tmp/.archil-read-${transferId()}`,
+      },
+      collectOutput: false,
+    });
+    let removeAbortListener = onAbort(signal, () => {
+      void process.kill().catch(() => {});
+    });
+    reader.attach(process);
+
     try {
-      await this.downloadFile(
-        target,
-        (chunk) => {
-          chunks.push(chunk);
-          length += chunk.byteLength;
-        },
-        options,
-      );
-    } catch (error) {
-      if (options.abortSignal?.aborted) throw error;
-      failure = error;
-    }
-    options.abortSignal?.throwIfAborted();
-    if (failure !== undefined || length === 0) {
-      const info = await this.stat(target, options);
-      if (info === null) return null;
-      if (info.type === "directory") {
-        throw new Error(`Cannot read ${target}: is a directory`);
+      signal?.throwIfAborted();
+      const handshake = await raceAbort(reader.readLineOrExit(), signal);
+      if (!handshake.ok) {
+        removeAbortListener();
+        await process.disconnect().catch(() => {});
+        if (handshake.result.exitCode === NOT_FOUND_EXIT_CODE) return null;
+        if (handshake.result.exitCode === WRONG_TYPE_EXIT_CODE) {
+          throw new Error(`Cannot read ${target}: is a directory`);
+        }
+        assertScriptOk(
+          { ...handshake.result, stderr: handshake.stderr || handshake.result.stderr },
+          `read ${target}`,
+        );
+        throw new Error(`Failed to read ${target}: stream ended unexpectedly`);
       }
-      if (failure !== undefined) throw failure;
+      const tag = new TextDecoder().decode(handshake.line).trim();
+      if (tag !== "ok") {
+        throw new Error(`Unexpected read handshake for ${target}: ${JSON.stringify(tag)}`);
+      }
+    } catch (error) {
+      removeAbortListener();
+      await abort(process);
+      await process.disconnect().catch(() => {});
+      if (signal?.aborted) throw abortReason(signal);
+      throw error;
     }
-    const out = new Uint8Array(length);
-    let offset = 0;
-    for (const chunk of chunks) {
-      out.set(chunk, offset);
-      offset += chunk.byteLength;
-    }
-    return out;
+
+    removeAbortListener();
+    removeAbortListener = () => {};
+
+    let cancelled = false;
+    let finished = false;
+    let cleanupPromise: Promise<void> | undefined;
+
+    const cleanup = (kill: boolean): Promise<void> => {
+      if (kill) cancelled = true;
+      removeAbortListener();
+      if (!cleanupPromise) {
+        cleanupPromise = (async () => {
+          if (kill && !finished) await abort(process);
+          await process.disconnect().catch(() => {});
+        })();
+      }
+      return cleanupPromise;
+    };
+
+    return new ReadableStream<Uint8Array>({
+      start(controller) {
+        removeAbortListener = onAbort(signal, () => {
+          const reason = abortReason(signal!);
+          void cleanup(true);
+          try {
+            controller.error(reason);
+          } catch {}
+        });
+      },
+      async pull(controller) {
+        if (cancelled || finished) return;
+        try {
+          signal?.throwIfAborted();
+          await raceAbort(process.sendInput(`${DOWNLOAD_CHUNK_BYTES}\n`), signal);
+          const sizeText = new TextDecoder()
+            .decode(await raceAbort(reader.readLine(), signal))
+            .trim();
+          const size = Number(sizeText);
+          if (
+            !Number.isSafeInteger(size) ||
+            size < 0 ||
+            size > DOWNLOAD_CHUNK_BYTES
+          ) {
+            throw new Error(
+              `Sandbox returned an invalid chunk size: ${JSON.stringify(sizeText)}`,
+            );
+          }
+          if (size > 0) {
+            const data = await raceAbort(reader.read(size), signal);
+            if (cancelled) return;
+            controller.enqueue(data);
+          }
+          if (size < DOWNLOAD_CHUNK_BYTES) {
+            await raceAbort(process.closeStdin().catch(() => {}), signal);
+            await raceAbort(reader.wait(), signal);
+            finished = true;
+            await cleanup(false);
+            if (!cancelled) {
+              try {
+                controller.close();
+              } catch {}
+            }
+          }
+        } catch (error) {
+          await cleanup(true);
+          if (cancelled || signal?.aborted) return;
+          throw error;
+        }
+      },
+      async cancel() {
+        await cleanup(true);
+      },
+    });
   }
 
   /** Read a UTF-8 text file, or `null` when missing. Rejects directories. */
@@ -324,8 +464,9 @@ export class SandboxFiles {
     path: string,
     options: SandboxFileOptions = {},
   ): Promise<string | null> {
-    const bytes = await this.read(path, options);
-    if (bytes === null) return null;
+    const stream = await this.read(path, options);
+    if (stream === null) return null;
+    const bytes = await readStreamToBytes(stream);
     return new TextDecoder().decode(bytes);
   }
 
@@ -408,6 +549,7 @@ export class SandboxFiles {
     assertScriptOk(result, `create directory ${target}`);
   }
 
+  /** @deprecated Prefer {@link write}, which accepts bytes, strings, and streams directly. */
   async uploadFile(
     source: SandboxFileSource,
     remotePath: string,
@@ -449,6 +591,7 @@ export class SandboxFiles {
     }
   }
 
+  /** @deprecated Prefer {@link read}, which returns a `ReadableStream<Uint8Array>`. */
   async downloadFile(
     remotePath: string,
     write: SandboxFileWriter,
@@ -668,6 +811,35 @@ function concat(left: Uint8Array, right: Uint8Array): Uint8Array {
   return result;
 }
 
+/** @internal */
+export async function readStreamToBytes(
+  stream: ReadableStream<Uint8Array>,
+): Promise<Uint8Array> {
+  const reader = stream.getReader();
+  const chunks: Uint8Array[] = [];
+  let length = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(value);
+      length += value.byteLength;
+    }
+  } catch (error) {
+    await reader.cancel().catch(() => {});
+    throw error;
+  } finally {
+    reader.releaseLock();
+  }
+  const out = new Uint8Array(length);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out;
+}
+
 function toError(error: unknown): Error {
   return error instanceof Error ? error : new Error(String(error));
 }
@@ -676,6 +848,7 @@ function toError(error: unknown): Error {
 export const sandboxFileCommands = {
   upload: UPLOAD_COMMAND,
   download: DOWNLOAD_COMMAND,
+  read: READ_STREAM_COMMAND,
   stat: STAT_COMMAND,
   list: LIST_COMMAND,
   write: WRITE_COMMAND,

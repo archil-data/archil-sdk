@@ -97,6 +97,7 @@ from ._wrapped import (
     Sandbox,
     SandboxDesktop,
     SandboxFiles,
+    SandboxFileStream,
     SandboxProcess,
     SandboxProcesses,
     Sandboxes,
@@ -121,6 +122,8 @@ from ._sandbox_files import (
     SandboxDirectoryEntryType,
     SandboxFileStat,
     SandboxFileType,
+    SandboxFileWriteChunk,
+    SandboxFileWriteSource,
 )
 from .errors import (
     ArchilApiError,
@@ -145,8 +148,11 @@ __all__ = [
     "Sandboxes",
     "Sandbox",
     "SandboxFiles",
+    "SandboxFileStream",
     "SandboxFileStat",
     "SandboxFileType",
+    "SandboxFileWriteChunk",
+    "SandboxFileWriteSource",
     "SandboxDirectoryEntry",
     "SandboxDirectoryEntryType",
     "SandboxDesktop",

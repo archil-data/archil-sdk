@@ -7,6 +7,7 @@ import {
   findSandboxByName,
   GONE_SANDBOX_STATUSES,
   pauseSandboxIdempotent,
+  readStreamToBytes,
   shortHash,
   statusOf,
   wrapSandboxProcess,
@@ -206,7 +207,10 @@ export function connectSandbox(sandbox: Sandbox, workspaceRoot: string = WORKSPA
   return {
     workspaceRoot,
     spawn: (options) => spawnProcess(sandbox, options),
-    readFile: ({ path, signal }) => sandbox.files.read(path, { abortSignal: signal }),
+    readFile: async ({ path, signal }) => {
+      const stream = await sandbox.files.read(path, { abortSignal: signal });
+      return stream === null ? null : readStreamToBytes(stream);
+    },
     writeFiles: (options) => writeFiles(sandbox, options),
     removePath: (options) => removePath(sandbox, options),
     stop: async () => {

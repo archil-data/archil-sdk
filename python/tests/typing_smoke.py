@@ -7,6 +7,7 @@ types to users. Runtime is never executed; only static analysis matters here.
 """
 
 import asyncio
+import io
 from typing import Optional
 import archil
 from archil import (
@@ -25,6 +26,7 @@ from archil import (
     SandboxDirectoryEntry,
     SandboxEndpoint,
     SandboxFileStat,
+    SandboxFileStream,
     SandboxPortToken,
     CreatedSandboxPortToken,
     SandboxPortTokenPage,
@@ -136,12 +138,21 @@ def sync_usage() -> None:
     sandbox.files.download_file("/workspace/remote.txt", "downloaded.txt")
     sandbox.files.mkdir("/workspace/nested")
     sandbox.files.write("/workspace/nested/a.txt", "hello", mode=0o600)
+    sandbox.files.write("/workspace/nested/b.bin", io.BytesIO(b"streamed"))
+    sandbox.files.write("/workspace/nested/c.bin", (b"a", b"b"))
     _stat: Optional[SandboxFileStat] = sandbox.files.stat("/workspace/nested/a.txt")
     _entries: Optional[list[SandboxDirectoryEntry]] = sandbox.files.list("/workspace/nested")
-    _raw: Optional[bytes] = sandbox.files.read("/workspace/nested/a.txt")
+    _stream: Optional[SandboxFileStream] = sandbox.files.read("/workspace/nested/a.txt")
+    if _stream is not None:
+        with _stream:
+            for _chunk in _stream:
+                _chunk_bytes: bytes = _chunk
+                _ = _chunk_bytes
+        _drained: bytes = _stream.read()
+        _ = _drained
     _txt: Optional[str] = sandbox.files.read_text("/workspace/nested/a.txt")
     _deleted: bool = sandbox.files.delete("/workspace/nested", recursive=True)
-    _, _, _, _, _ = _stat, _entries, _raw, _txt, _deleted
+    _, _, _, _, _ = _stat, _entries, _stream, _txt, _deleted
     process: SandboxProcess = sandbox.run(
         "codex",
         cwd="/workspace",
@@ -230,12 +241,20 @@ async def async_usage() -> None:
         await sandbox.files.download_file.aio("/workspace/remote.txt", "downloaded.txt")
         await sandbox.files.mkdir.aio("/workspace/nested")
         await sandbox.files.write.aio("/workspace/nested/a.txt", b"hello", mode=0o600)
+        await sandbox.files.write.aio("/workspace/nested/b.bin", io.BytesIO(b"streamed"))
         _astat: Optional[SandboxFileStat] = await sandbox.files.stat.aio("/workspace/nested/a.txt")
         _aentries: Optional[list[SandboxDirectoryEntry]] = await sandbox.files.list.aio("/workspace/nested")
-        _araw: Optional[bytes] = await sandbox.files.read.aio("/workspace/nested/a.txt")
+        _astream: Optional[SandboxFileStream] = await sandbox.files.read.aio("/workspace/nested/a.txt")
+        if _astream is not None:
+            async with _astream:
+                async for _achunk in _astream:
+                    _achunk_bytes: bytes = _achunk
+                    _ = _achunk_bytes
+            _adrained: bytes = await _astream.read.aio()
+            _ = _adrained
         _atxt: Optional[str] = await sandbox.files.read_text.aio("/workspace/nested/a.txt")
         _adeleted: bool = await sandbox.files.delete.aio("/workspace/nested", recursive=True)
-        _, _, _, _, _ = _astat, _aentries, _araw, _atxt, _adeleted
+        _, _, _, _, _ = _astat, _aentries, _astream, _atxt, _adeleted
         await (await sandbox.stop.aio()).delete.aio()
         streamed: SandboxProcess = await client.exec.aio(stream=True, command="cat", cwd="/workspace")
         await streamed.kill.aio()

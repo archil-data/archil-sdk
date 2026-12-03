@@ -9,6 +9,7 @@ import {
   exitCodeOf,
   onAbort,
   raceAbort,
+  readStreamToBytes,
   wrapSandboxProcess,
 } from "disk/internal/sandbox";
 
@@ -127,21 +128,15 @@ export class ArchilSandboxSession implements SandboxSession {
       | WritableSandboxProcess;
   }
 
-  async readFile(options: PathOptions): Promise<ReadableStream<Uint8Array> | null> {
-    const bytes = await this.readBinaryFile(options);
-    if (bytes === null) return null;
-    return new ReadableStream({
-      start(controller) {
-        controller.enqueue(bytes);
-        controller.close();
-      },
-    });
-  }
-
-  async readBinaryFile({ path, abortSignal }: PathOptions): Promise<Uint8Array | null> {
+  async readFile({ path, abortSignal }: PathOptions): Promise<ReadableStream<Uint8Array> | null> {
     abortSignal?.throwIfAborted();
     const absolute = await this.resolvePath(path);
     return this.sandbox.files.read(absolute, { abortSignal });
+  }
+
+  async readBinaryFile(options: PathOptions): Promise<Uint8Array | null> {
+    const stream = await this.readFile(options);
+    return stream === null ? null : readStreamToBytes(stream);
   }
 
   async readTextFile({ path, encoding = "utf-8", startLine, endLine, abortSignal }: ReadTextFileOptions): Promise<string | null> {
