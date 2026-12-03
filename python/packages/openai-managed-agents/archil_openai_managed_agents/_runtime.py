@@ -634,29 +634,93 @@ class OpenAIManagedAgentRuntime:
         now_seconds: Optional[int] = None,
         executor_api_key: Optional[str] = None,
     ) -> OpenAIWebhookResult:
-        result = asyncio.run(
-            self._async.handle_webhook(
+        if skip_verification:
+            raw = payload.decode("utf-8") if isinstance(payload, bytes) else payload
+            event = json.loads(raw)
+        else:
+            event = self.verify_webhook(
                 payload,
                 headers,
                 secret=secret,
-                skip_verification=skip_verification,
                 tolerance_seconds=tolerance_seconds,
                 now_seconds=now_seconds,
-                executor_api_key=executor_api_key,
             )
-        )
-        if isinstance(result.session, AsyncOpenAIManagedAgentSession):
-            result.session = _to_sync_session(result.session)
-        return result
 
+        data = event.get("data") or {}
+        if data.get("environment_type") is not None and data.get("environment_type") != "self_hosted":
+            return OpenAIWebhookResult(handled=False, action="ignored", event=event)
 
-def _to_sync_session(session: AsyncOpenAIManagedAgentSession) -> OpenAIManagedAgentSession:
-    return OpenAIManagedAgentSession(
-        sandbox=session.sandbox,
-        process=session.process,
-        environment_id=session.environment_id,
-        remote_url=session.remote_url,
-        session_id=session.session_id,
-        workspace_dir=session.workspace_dir,
-        reused_process=session.reused_process,
-    )
+        event_type = event.get("type")
+        lookup_id = data.get("id") or data.get("environment_id")
+        connect = data.get("connect") or {}
+
+        if event_type == "agent.session.created":
+            if not data.get("environment_id") or not connect.get("remote_url"):
+                return OpenAIWebhookResult(handled=False, action="ignored", event=event)
+            session = self.connect(event, executor_api_key=executor_api_key, detach=True)
+            return OpenAIWebhookResult(
+                handled=True,
+                action="connected",
+                event=event,
+                sandbox=session.sandbox,
+                session=session,
+            )
+
+        if event_type == "agent.session.action_required":
+            if data.get("environment_id") and connect.get("remote_url"):
+                session = self.connect(event, executor_api_key=executor_api_key, detach=True)
+                return OpenAIWebhookResult(
+                    handled=True,
+                    action="connected",
+                    event=event,
+                    sandbox=session.sandbox,
+                    session=session,
+                )
+            if lookup_id:
+                sandbox = self.resume(str(lookup_id))
+                if sandbox is not None:
+                    return OpenAIWebhookResult(handled=True, action="resumed", event=event, sandbox=sandbox)
+            return OpenAIWebhookResult(handled=False, action="ignored", event=event)
+
+        if event_type == "agent.session.in_progress":
+            if not lookup_id:
+                return OpenAIWebhookResult(handled=False, action="ignored", event=event)
+            sandbox = self.resume(str(lookup_id))
+            if sandbox is None:
+                return OpenAIWebhookResult(handled=False, action="ignored", event=event)
+            return OpenAIWebhookResult(handled=True, action="resumed", event=event, sandbox=sandbox)
+
+        if event_type == "agent.session.idle":
+            if not lookup_id or self._async._on_idle == "keep-alive":
+                return OpenAIWebhookResult(handled=False, action="ignored", event=event)
+            if self._async._on_idle == "pause":
+                sandbox = self.pause(str(lookup_id))
+                return OpenAIWebhookResult(
+                    handled=sandbox is not None,
+                    action="paused" if sandbox else "ignored",
+                    event=event,
+                    sandbox=sandbox,
+                )
+            sandbox = self.stop(str(lookup_id))
+            return OpenAIWebhookResult(
+                handled=sandbox is not None,
+                action="stopped" if sandbox else "ignored",
+                event=event,
+                sandbox=sandbox,
+            )
+
+        if event_type == "agent.session.failed":
+            if not lookup_id or self._async._on_failed == "keep-alive":
+                return OpenAIWebhookResult(handled=False, action="ignored", event=event)
+            if self._async._on_failed == "delete":
+                deleted = self.delete(str(lookup_id))
+                return OpenAIWebhookResult(handled=deleted, action="deleted" if deleted else "ignored", event=event)
+            sandbox = self.stop(str(lookup_id))
+            return OpenAIWebhookResult(
+                handled=sandbox is not None,
+                action="stopped" if sandbox else "ignored",
+                event=event,
+                sandbox=sandbox,
+            )
+
+        return OpenAIWebhookResult(handled=False, action="ignored", event=event)

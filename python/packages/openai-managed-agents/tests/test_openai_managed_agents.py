@@ -19,6 +19,7 @@ from archil_openai_managed_agents import (
     AsyncOpenAIManagedAgentRuntime,
     OpenAIConnectionTarget,
     OpenAIManagedAgentRuntime,
+    OpenAIManagedAgentSession,
     OpenAIWebhookVerificationError,
     build_openai_egress_policy,
     extract_openai_connection_target,
@@ -372,3 +373,21 @@ def test_sync_connect_starts_process_outside_temporary_event_loop() -> None:
     assert session.reused_process is False
     session.wait()
     session.detach()
+
+    # Sync handle_webhook must also launch processes synchronously outside asyncio.run().
+    created_body = json.dumps(
+        {
+            "type": "agent.session.created",
+            "data": {
+                "id": "sess_sync_wh",
+                "environment_id": "ccarenv_sync_wh",
+                "environment_type": "self_hosted",
+                "connect": {"remote_url": "https://api.openai.com/v1/agents/api"},
+            },
+        }
+    )
+    wh_res = runtime.handle_webhook(created_body, {}, skip_verification=True)
+    assert wh_res.handled is True
+    assert wh_res.action == "connected"
+    assert isinstance(wh_res.session, OpenAIManagedAgentSession)
+    assert wh_res.session.reused_process is False

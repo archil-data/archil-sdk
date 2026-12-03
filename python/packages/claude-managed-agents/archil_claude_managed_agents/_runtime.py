@@ -1179,36 +1179,102 @@ class ClaudeManagedAgentRuntime:
         now_seconds: Optional[int] = None,
         poll_on_run_started: bool = False,
     ) -> ClaudeWebhookResult:
-        async def _poll_sync() -> Optional[ClaudeWorkItem]:
-            return self.work_client.poll()
-
-        result = asyncio.run(
-            self._async.handle_webhook(
+        if skip_verification:
+            raw = payload.decode("utf-8") if isinstance(payload, bytes) else payload
+            event = json.loads(raw)
+        else:
+            event = self.verify_webhook(
                 payload,
                 headers,
                 secret=secret,
-                skip_verification=skip_verification,
                 tolerance_seconds=tolerance_seconds,
                 now_seconds=now_seconds,
-                poll_on_run_started=poll_on_run_started,
-                poll_fn=_poll_sync,
             )
-        )
-        if isinstance(result.run, AsyncClaudeManagedAgentRun):
-            result.run = _to_sync_run(result.run)
-        return result
 
+        session_id = extract_claude_session_id(event)
+        event_type = event.get("type")
 
-def _to_sync_run(run: AsyncClaudeManagedAgentRun) -> ClaudeManagedAgentRun:
-    return ClaudeManagedAgentRun(
-        sandbox=run.sandbox,
-        process=run.process,
-        work=run.work,
-        session_id=run.session_id,
-        environment_id=run.environment_id,
-        workspace_dir=run.workspace_dir,
-        reused_process=run.reused_process,
-    )
+        if event_type == "session.status_run_started":
+            resumed_sandbox: Optional[Sandbox] = None
+            if session_id:
+                resumed_sandbox = self.resume(session_id)
+                if resumed_sandbox is not None and asyncio.run(
+                    is_pid_file_running(resumed_sandbox, _worker_pid_file(session_id))
+                ):
+                    return ClaudeWebhookResult(
+                        handled=True,
+                        action="resumed",
+                        event=event,
+                        session_id=session_id,
+                        sandbox=resumed_sandbox,
+                    )
+            if poll_on_run_started and self._async._has_work_credentials():
+                for _ in range(_MAX_WEBHOOK_POLL_ATTEMPTS):
+                    work = self.work_client.poll()
+                    if work is None:
+                        break
+                    run = self.dispatch_work(work, detach=True)
+                    if not session_id or run.session_id == session_id:
+                        return ClaudeWebhookResult(
+                            handled=True,
+                            action="dispatched",
+                            event=event,
+                            session_id=run.session_id,
+                            sandbox=run.sandbox,
+                            run=run,
+                        )
+            if resumed_sandbox is not None:
+                return ClaudeWebhookResult(
+                    handled=True,
+                    action="resumed",
+                    event=event,
+                    session_id=session_id,
+                    sandbox=resumed_sandbox,
+                )
+            return ClaudeWebhookResult(handled=False, action="ignored", event=event, session_id=session_id)
+
+        if event_type == "session.status_idled":
+            if not session_id or self._async._on_idle == "keep-alive":
+                return ClaudeWebhookResult(handled=False, action="ignored", event=event, session_id=session_id)
+            if self._async._on_idle == "pause":
+                sandbox = self.pause(session_id)
+                return ClaudeWebhookResult(
+                    handled=sandbox is not None,
+                    action="paused" if sandbox else "ignored",
+                    event=event,
+                    session_id=session_id,
+                    sandbox=sandbox,
+                )
+            sandbox = self.stop(session_id)
+            return ClaudeWebhookResult(
+                handled=sandbox is not None,
+                action="stopped" if sandbox else "ignored",
+                event=event,
+                session_id=session_id,
+                sandbox=sandbox,
+            )
+
+        if event_type == "session.status_terminated":
+            if not session_id or self._async._on_terminated == "keep-alive":
+                return ClaudeWebhookResult(handled=False, action="ignored", event=event, session_id=session_id)
+            if self._async._on_terminated == "delete":
+                deleted = self.delete(session_id)
+                return ClaudeWebhookResult(
+                    handled=deleted,
+                    action="deleted" if deleted else "ignored",
+                    event=event,
+                    session_id=session_id,
+                )
+            sandbox = self.stop(session_id)
+            return ClaudeWebhookResult(
+                handled=sandbox is not None,
+                action="stopped" if sandbox else "ignored",
+                event=event,
+                session_id=session_id,
+                sandbox=sandbox,
+            )
+
+        return ClaudeWebhookResult(handled=False, action="ignored", event=event, session_id=session_id)
 
 
 async def _sleep_or_stop(seconds: float, stop_event: Optional[asyncio.Event]) -> None:

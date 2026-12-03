@@ -22,6 +22,7 @@ from archil_claude_managed_agents import (
     AsyncClaudeEnvironmentWorkClient,
     AsyncClaudeManagedAgentRuntime,
     ClaudeEnvironmentWorkClient,
+    ClaudeManagedAgentRun,
     ClaudeManagedAgentRuntime,
     ClaudeWebhookVerificationError,
     ClaudeWorkApiError,
@@ -577,3 +578,23 @@ def test_sync_run_poller_stdin_extra_fields_and_sync_process_launch() -> None:
     assert poller.reused_process is False
     poller.wait()
     poller.detach()
+
+    # Sync handle_webhook with poll_on_run_started must dispatch outside asyncio.run().
+    wh_work = {
+        **SAMPLE_WORK,
+        "id": "work_wh_sync",
+        "data": {"id": "sess_wh_sync"},
+    }
+    wh_runtime = ClaudeManagedAgentRuntime(
+        client=client,
+        environment_id="env_123",
+        environment_key="sk-ant-oat01-key",
+        install_ant=False,
+        http_client=httpx.Client(transport=httpx.MockTransport(lambda _r: httpx.Response(200, json=wh_work))),
+    )
+    wh_body = json.dumps({"type": "session.status_run_started", "data": {"id": "sess_wh_sync"}})
+    wh_res = wh_runtime.handle_webhook(wh_body, {}, skip_verification=True, poll_on_run_started=True)
+    assert wh_res.handled is True
+    assert wh_res.action == "dispatched"
+    assert isinstance(wh_res.run, ClaudeManagedAgentRun)
+    assert wh_res.run.reused_process is False
