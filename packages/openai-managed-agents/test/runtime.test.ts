@@ -374,4 +374,24 @@ describe("OpenAIManagedAgentRuntime", () => {
     expect(badRes.status).toBe(400);
     vi.restoreAllMocks();
   });
+
+  it("serializes concurrent connect() calls for the same session so only one exec-server spawns", async () => {
+    const fake = createFakeArchil();
+    const runtime = createOpenAIManagedAgentRuntime({
+      client: fake.client,
+      executorApiKey: "sk-exec-concurrent",
+    });
+
+    const target = {
+      sessionId: "sess_concurrent",
+      environmentId: "ccarenv_concurrent",
+      remoteUrl: "https://api.openai.com/v1/agents/api",
+    };
+
+    const [a, b] = await Promise.all([runtime.connect(target), runtime.connect(target)]);
+    expect([a.reusedProcess, b.reusedProcess].sort()).toEqual([false, true]);
+    const state = fake.sandboxes.get(runtime.sandboxName("sess_concurrent"))!;
+    expect(state.runCalls).toHaveLength(1);
+    expect(state.runCalls[0]?.command).toContain("mkdir");
+  });
 });

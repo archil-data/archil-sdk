@@ -598,3 +598,87 @@ def test_sync_run_poller_stdin_extra_fields_and_sync_process_launch() -> None:
     assert wh_res.action == "dispatched"
     assert isinstance(wh_res.run, ClaudeManagedAgentRun)
     assert wh_res.run.reused_process is False
+
+
+@pytest.mark.asyncio
+async def test_async_concurrent_dispatch_and_poller_cancellation_cleanup() -> None:
+    client = _fake_client()
+    runtime = AsyncClaudeManagedAgentRuntime(
+        client=client,
+        environment_id="env_123",
+        environment_key="sk-ant-oat01-key",
+    )
+
+    # 1. Concurrent dispatch_work for the same session spawns only one worker.
+    a, b = await asyncio.gather(
+        runtime.dispatch_work(SAMPLE_WORK),
+        runtime.dispatch_work(SAMPLE_WORK),
+    )
+    assert sorted([a.reused_process, b.reused_process]) == [False, True]
+    state = client.sandboxes.store[runtime.sandbox_name("sess_xyz")]
+    assert len([c for c in state.run_calls if "beta:worker run" in c["command"]]) == 1
+
+    # 2. Cooperative stop_event immediately unblocks a hanging work_client.poll().
+    poll_started = asyncio.Event()
+    poll_cancelled = False
+
+    async def _hanging_poll() -> Optional[ClaudeWorkItem]:
+        nonlocal poll_cancelled
+        poll_started.set()
+        try:
+            await asyncio.Future()
+        except asyncio.CancelledError:
+            poll_cancelled = True
+            raise
+        return None  # pragma: no cover
+
+    stop_event = asyncio.Event()
+    poller_runtime = AsyncClaudeManagedAgentRuntime(
+        client=_fake_client(),
+        environment_id="env_123",
+        environment_key="sk-ant-oat01-key",
+        install_ant=False,
+    )
+    poller_runtime.work_client.poll = _hanging_poll  # type: ignore[method-assign]
+    stop_task = asyncio.create_task(poller_runtime.run_poller(stop_event=stop_event, poll_delay_seconds=0.0))
+    await poll_started.wait()
+    stop_event.set()
+    await asyncio.wait_for(stop_task, timeout=1.0)
+    assert poll_cancelled is True
+
+    # 3. Cancelling run_poller cancels and joins active dispatch tasks cleanly.
+    dispatch_started = asyncio.Event()
+    dispatch_cancelled = False
+    polled_once = False
+
+    async def _one_item_then_hang() -> Optional[ClaudeWorkItem]:
+        nonlocal polled_once
+        if not polled_once:
+            polled_once = True
+            return parse_work_item(SAMPLE_WORK)
+        await asyncio.Future()
+        return None  # pragma: no cover
+
+    async def _hanging_dispatch(_work: Any, **_kwargs: Any) -> Any:
+        nonlocal dispatch_cancelled
+        dispatch_started.set()
+        try:
+            await asyncio.Future()
+        except asyncio.CancelledError:
+            dispatch_cancelled = True
+            raise
+
+    cancel_runtime = AsyncClaudeManagedAgentRuntime(
+        client=_fake_client(),
+        environment_id="env_123",
+        environment_key="sk-ant-oat01-key",
+        install_ant=False,
+    )
+    cancel_runtime.work_client.poll = _one_item_then_hang  # type: ignore[method-assign]
+    cancel_runtime.dispatch_work = _hanging_dispatch  # type: ignore[method-assign,assignment]
+    poller_task = asyncio.create_task(cancel_runtime.run_poller(poll_delay_seconds=0.0))
+    await dispatch_started.wait()
+    poller_task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(poller_task, timeout=1.0)
+    assert dispatch_cancelled is True

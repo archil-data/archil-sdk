@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 import shlex
+import threading
 from dataclasses import dataclass
 from typing import Any, Callable, Literal, Mapping, Optional, Sequence, Union
 
@@ -76,7 +77,21 @@ def build_codex_exec_server_command(
     exec_cmd = f"exec {' '.join(parts)}"
     if not pid_file:
         return exec_cmd
-    return f"echo $$ > {shlex.quote(pid_file)} && {exec_cmd}"
+    return _wrap_with_pid_file_lock(pid_file, exec_cmd)
+
+
+def _wrap_with_pid_file_lock(pid_file: str, exec_cmd: str) -> str:
+    q_pid = shlex.quote(pid_file)
+    q_lock = shlex.quote(f"{pid_file}.lock")
+    cleanup_trap = shlex.quote(f"rmdir {q_lock} 2>/dev/null || true")
+    return "; ".join(
+        [
+            f"trap {cleanup_trap} EXIT",
+            f'_i=0; while ! mkdir {q_lock} 2>/dev/null; do _i=$((_i+1)); [ "$_i" -ge 50 ] && break; sleep 0.1; done',
+            f'if [ -f {q_pid} ] && kill -0 "$(cat {q_pid} 2>/dev/null)" 2>/dev/null; then exit 0; fi',
+            f"echo $$ > {q_pid} && (rmdir {q_lock} 2>/dev/null || true) && trap - EXIT && {exec_cmd}",
+        ]
+    )
 
 
 @dataclass
@@ -205,6 +220,14 @@ class AsyncOpenAIManagedAgentRuntime:
         self._on_failed: OpenAIFailedAction = on_failed
         self._webhook_secret = webhook_secret
         self._webhook_tolerance_seconds = webhook_tolerance_seconds
+        self._sandbox_locks: dict[str, asyncio.Lock] = {}
+
+    def _sandbox_lock(self, name: str) -> asyncio.Lock:
+        lock = self._sandbox_locks.get(name)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._sandbox_locks[name] = lock
+        return lock
 
     def sandbox_name(self, session_or_environment_id: str) -> str:
         return f"{self._namespace}-{short_hash(f'{self._namespace}:{session_or_environment_id}')}"
@@ -310,43 +333,46 @@ class AsyncOpenAIManagedAgentRuntime:
         collect_output: bool = False,
         detach: bool = False,
     ) -> AsyncOpenAIManagedAgentSession:
-        sandbox, resolved, workdir, command, proc_env = await self._prepare_connect(
-            target,
-            executor_api_key=executor_api_key,
-            workspace_dir=workspace_dir,
-            env=env,
-        )
-        if command is None:
-            return AsyncOpenAIManagedAgentSession(
+        resolved_target = extract_openai_connection_target(target)
+        lock_name = resolved_target.name or self.sandbox_name(resolved_target.session_id or resolved_target.environment_id)
+        async with self._sandbox_lock(lock_name):
+            sandbox, resolved, workdir, command, proc_env = await self._prepare_connect(
+                resolved_target,
+                executor_api_key=executor_api_key,
+                workspace_dir=workspace_dir,
+                env=env,
+            )
+            if command is None:
+                return AsyncOpenAIManagedAgentSession(
+                    sandbox=sandbox,
+                    process=None,
+                    environment_id=resolved.environment_id,
+                    remote_url=resolved.remote_url,
+                    session_id=resolved.session_id,
+                    workspace_dir=workdir,
+                    reused_process=True,
+                )
+
+            proc = await call_async(
+                sandbox.run,
+                command,
+                cwd=workdir,
+                env=proc_env,
+                on_output=on_output,
+                collect_output=collect_output,
+            )
+            session = AsyncOpenAIManagedAgentSession(
                 sandbox=sandbox,
-                process=None,
+                process=proc,
                 environment_id=resolved.environment_id,
                 remote_url=resolved.remote_url,
                 session_id=resolved.session_id,
                 workspace_dir=workdir,
-                reused_process=True,
+                reused_process=False,
             )
-
-        proc = await call_async(
-            sandbox.run,
-            command,
-            cwd=workdir,
-            env=proc_env,
-            on_output=on_output,
-            collect_output=collect_output,
-        )
-        session = AsyncOpenAIManagedAgentSession(
-            sandbox=sandbox,
-            process=proc,
-            environment_id=resolved.environment_id,
-            remote_url=resolved.remote_url,
-            session_id=resolved.session_id,
-            workspace_dir=workdir,
-            reused_process=False,
-        )
-        if detach:
-            await session.detach()
-        return session
+            if detach:
+                await session.detach()
+            return session
 
     async def pause(self, session_or_environment_id: str) -> Optional[Sandbox]:
         sandbox = await self.get_sandbox(session_or_environment_id)
@@ -532,6 +558,16 @@ class OpenAIManagedAgentRuntime:
 
     def __init__(self, **kwargs: Any) -> None:
         self._async = AsyncOpenAIManagedAgentRuntime(**kwargs)
+        self._locks_guard = threading.Lock()
+        self._sandbox_locks: dict[str, threading.Lock] = {}
+
+    def _sandbox_lock(self, name: str) -> threading.Lock:
+        with self._locks_guard:
+            lock = self._sandbox_locks.get(name)
+            if lock is None:
+                lock = threading.Lock()
+                self._sandbox_locks[name] = lock
+            return lock
 
     def sandbox_name(self, session_or_environment_id: str) -> str:
         return self._async.sandbox_name(session_or_environment_id)
@@ -570,46 +606,49 @@ class OpenAIManagedAgentRuntime:
         collect_output: bool = False,
         detach: bool = False,
     ) -> OpenAIManagedAgentSession:
-        sandbox, resolved, workdir, command, proc_env = asyncio.run(
-            self._async._prepare_connect(
-                target,
-                executor_api_key=executor_api_key,
-                workspace_dir=workspace_dir,
-                env=env,
+        resolved_target = extract_openai_connection_target(target)
+        lock_name = resolved_target.name or self.sandbox_name(resolved_target.session_id or resolved_target.environment_id)
+        with self._sandbox_lock(lock_name):
+            sandbox, resolved, workdir, command, proc_env = asyncio.run(
+                self._async._prepare_connect(
+                    resolved_target,
+                    executor_api_key=executor_api_key,
+                    workspace_dir=workspace_dir,
+                    env=env,
+                )
             )
-        )
-        if command is None:
-            return OpenAIManagedAgentSession(
+            if command is None:
+                return OpenAIManagedAgentSession(
+                    sandbox=sandbox,
+                    process=None,
+                    environment_id=resolved.environment_id,
+                    remote_url=resolved.remote_url,
+                    session_id=resolved.session_id,
+                    workspace_dir=workdir,
+                    reused_process=True,
+                )
+
+            # Start the long-lived process synchronously on the SDK's persistent loop
+            # (never inside a temporary asyncio.run() loop that closes on return).
+            proc = sandbox.run(
+                command,
+                cwd=workdir,
+                env=proc_env,
+                on_output=on_output,
+                collect_output=collect_output,
+            )
+            session = OpenAIManagedAgentSession(
                 sandbox=sandbox,
-                process=None,
+                process=proc,
                 environment_id=resolved.environment_id,
                 remote_url=resolved.remote_url,
                 session_id=resolved.session_id,
                 workspace_dir=workdir,
-                reused_process=True,
+                reused_process=False,
             )
-
-        # Start the long-lived process synchronously on the SDK's persistent loop
-        # (never inside a temporary asyncio.run() loop that closes on return).
-        proc = sandbox.run(
-            command,
-            cwd=workdir,
-            env=proc_env,
-            on_output=on_output,
-            collect_output=collect_output,
-        )
-        session = OpenAIManagedAgentSession(
-            sandbox=sandbox,
-            process=proc,
-            environment_id=resolved.environment_id,
-            remote_url=resolved.remote_url,
-            session_id=resolved.session_id,
-            workspace_dir=workdir,
-            reused_process=False,
-        )
-        if detach:
-            session.detach()
-        return session
+            if detach:
+                session.detach()
+            return session
 
     def pause(self, session_or_environment_id: str) -> Optional[Sandbox]:
         return asyncio.run(self._async.pause(session_or_environment_id))

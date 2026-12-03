@@ -16,6 +16,7 @@ import {
   GONE_SANDBOX_STATUSES,
   isPidFileRunning,
   pauseSandboxIdempotent,
+  raceAbort,
   runSetupCommandsOnce,
   shellQuote,
   shortHash,
@@ -221,6 +222,7 @@ export class OpenAIManagedAgentRuntime {
   private readonly onFailed: OpenAIFailedAction;
   private readonly webhookSecret?: string;
   private readonly webhookToleranceSeconds?: number;
+  private readonly sandboxLocks = new Map<string, Promise<void>>();
 
   constructor(options: OpenAIManagedAgentRuntimeOptions = {}) {
     if (options.baseImage !== undefined && options.imageId !== undefined) {
@@ -315,54 +317,57 @@ export class OpenAIManagedAgentRuntime {
     const workspaceDir = options.workspaceDir ?? this.workspaceDir;
     const sandboxName = target.name ?? this.sandboxName(target.sessionId ?? target.environmentId);
 
-    const sandbox = await this.ensureSandbox(sandboxName, target, options.abortSignal);
-    await sandbox.files.mkdir(workspaceDir, { abortSignal: options.abortSignal });
-    await this.ensureCodexInstalled(sandbox);
-    await runSetupCommandsOnce(sandbox, this.setupCommands, {
-      cwd: workspaceDir,
-      sentinelPath: SETUP_SENTINEL,
-      abortSignal: options.abortSignal,
-    });
+    return this.withSandboxLock(sandboxName, options.abortSignal, async () => {
+      options.abortSignal?.throwIfAborted();
+      const sandbox = await this.ensureSandbox(sandboxName, target, options.abortSignal);
+      await sandbox.files.mkdir(workspaceDir, { abortSignal: options.abortSignal });
+      await this.ensureCodexInstalled(sandbox);
+      await runSetupCommandsOnce(sandbox, this.setupCommands, {
+        cwd: workspaceDir,
+        sentinelPath: SETUP_SENTINEL,
+        abortSignal: options.abortSignal,
+      });
 
-    const pidFile = executorPidFile(target.environmentId);
-    if (await isPidFileRunning(sandbox, pidFile)) {
-      return new OpenAIManagedAgentSession({
+      const pidFile = executorPidFile(target.environmentId);
+      if (await isPidFileRunning(sandbox, pidFile)) {
+        return new OpenAIManagedAgentSession({
+          sandbox,
+          environmentId: target.environmentId,
+          remoteUrl: target.remoteUrl,
+          sessionId: target.sessionId,
+          workspaceDir,
+          reusedProcess: true,
+        });
+      }
+
+      const command = buildCodexExecServerCommand({
+        binary: this.codexBinary,
+        remoteUrl: target.remoteUrl,
+        environmentId: target.environmentId,
+        extraArgs: this.extraArgs,
+        pidFile,
+      });
+
+      const proc = await sandbox.run(command, {
+        cwd: workspaceDir,
+        env: { ...options.env, CODEX_API_KEY: executorApiKey },
+        onOutput: options.onOutput,
+        collectOutput: options.collectOutput ?? false,
+      });
+
+      const session = new OpenAIManagedAgentSession({
         sandbox,
+        process: proc,
         environmentId: target.environmentId,
         remoteUrl: target.remoteUrl,
         sessionId: target.sessionId,
         workspaceDir,
-        reusedProcess: true,
+        reusedProcess: false,
       });
-    }
 
-    const command = buildCodexExecServerCommand({
-      binary: this.codexBinary,
-      remoteUrl: target.remoteUrl,
-      environmentId: target.environmentId,
-      extraArgs: this.extraArgs,
-      pidFile,
+      if (options.detach) await session.detach();
+      return session;
     });
-
-    const proc = await sandbox.run(command, {
-      cwd: workspaceDir,
-      env: { ...options.env, CODEX_API_KEY: executorApiKey },
-      onOutput: options.onOutput,
-      collectOutput: options.collectOutput ?? false,
-    });
-
-    const session = new OpenAIManagedAgentSession({
-      sandbox,
-      process: proc,
-      environmentId: target.environmentId,
-      remoteUrl: target.remoteUrl,
-      sessionId: target.sessionId,
-      workspaceDir,
-      reusedProcess: false,
-    });
-
-    if (options.detach) await session.detach();
-    return session;
   }
 
   /** Pause the sandbox associated with `sessionOrEnvironmentId`, if it exists and is running. */
@@ -616,6 +621,29 @@ export class OpenAIManagedAgentRuntime {
     return ensureSandboxRunning(sandbox, { abortSignal });
   }
 
+  private async withSandboxLock<T>(
+    key: string,
+    abortSignal: AbortSignal | undefined,
+    fn: () => Promise<T>,
+  ): Promise<T> {
+    const prev = this.sandboxLocks.get(key) ?? Promise.resolve();
+    let release!: () => void;
+    const next = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const tail = prev.then(() => next);
+    this.sandboxLocks.set(key, tail);
+    try {
+      await raceAbort(prev, abortSignal);
+      return await fn();
+    } finally {
+      release();
+      if (this.sandboxLocks.get(key) === tail) {
+        this.sandboxLocks.delete(key);
+      }
+    }
+  }
+
   private async ensureCodexInstalled(sandbox: Sandbox): Promise<void> {
     if (this.codexPackage === false) return;
     const check = await sandbox.exec(`command -v ${shellQuote(this.codexBinary)} >/dev/null 2>&1`);
@@ -652,7 +680,19 @@ export function buildCodexExecServerCommand(options: {
   ];
   const execCmd = `exec ${args.join(" ")}`;
   if (!options.pidFile) return execCmd;
-  return `echo $$ > ${shellQuote(options.pidFile)} && ${execCmd}`;
+  return wrapWithPidFileLock(options.pidFile, execCmd);
+}
+
+function wrapWithPidFileLock(pidFile: string, execCmd: string): string {
+  const qPid = shellQuote(pidFile);
+  const qLock = shellQuote(`${pidFile}.lock`);
+  const cleanupTrap = shellQuote(`rmdir ${qLock} 2>/dev/null || true`);
+  return [
+    `trap ${cleanupTrap} EXIT`,
+    `_i=0; while ! mkdir ${qLock} 2>/dev/null; do _i=$((_i+1)); [ "$_i" -ge 50 ] && break; sleep 0.1; done`,
+    `if [ -f ${qPid} ] && kill -0 "$(cat ${qPid} 2>/dev/null)" 2>/dev/null; then exit 0; fi`,
+    `echo $$ > ${qPid} && (rmdir ${qLock} 2>/dev/null || true) && trap - EXIT && ${execCmd}`,
+  ].join("; ");
 }
 
 function executorPidFile(environmentId: string): string {

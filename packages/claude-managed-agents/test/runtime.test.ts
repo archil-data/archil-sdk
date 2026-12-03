@@ -472,4 +472,22 @@ describe("ClaudeManagedAgentRuntime", () => {
     expect(missed.action).toBe("ignored");
     expect(missed.sessionId).toBe("sess_missing");
   });
+
+  it("serializes concurrent dispatchWork() calls for the same session so only one worker spawns", async () => {
+    const fake = createFakeArchil();
+    const runtime = createClaudeManagedAgentRuntime({
+      client: fake.client,
+      environmentId: "env_123",
+      environmentKey: "sk-ant-oat01-key",
+    });
+
+    const [a, b] = await Promise.all([
+      runtime.dispatchWork(sampleWork),
+      runtime.dispatchWork(sampleWork),
+    ]);
+    expect([a.reusedProcess, b.reusedProcess].sort()).toEqual([false, true]);
+    const state = fake.sandboxes.get(runtime.sandboxName("sess_xyz"))!;
+    expect(state.runCalls).toHaveLength(1);
+    expect(state.runCalls[0]?.command).toContain("mkdir");
+  });
 });

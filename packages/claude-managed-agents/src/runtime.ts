@@ -16,6 +16,7 @@ import {
   GONE_SANDBOX_STATUSES,
   isPidFileRunning,
   pauseSandboxIdempotent,
+  raceAbort,
   runSetupCommandsOnce,
   shellQuote,
   shortHash,
@@ -313,6 +314,7 @@ export class ClaudeManagedAgentRuntime {
   private readonly onTerminated: ClaudeTerminatedAction;
   private readonly webhookSecret?: string;
   private readonly webhookToleranceSeconds?: number;
+  private readonly sandboxLocks = new Map<string, Promise<void>>();
   private _workClient?: ClaudeEnvironmentWorkClient;
 
   constructor(options: ClaudeManagedAgentRuntimeOptions = {}) {
@@ -428,88 +430,92 @@ export class ClaudeManagedAgentRuntime {
     const workspaceDir = options.workspaceDir ?? this.workspaceDir;
     const maxIdle = options.maxIdle ?? this.maxIdle;
     const secretDelivery = options.secretDelivery ?? this.secretDelivery;
+    const sandboxName = this.sandboxName(sessionId);
 
-    const sandbox = await this.ensureSandbox(
-      this.sandboxName(sessionId),
-      { sessionId, environmentId },
-      options.abortSignal,
-    );
-    await sandbox.files.mkdir(workspaceDir, { abortSignal: options.abortSignal });
-    await this.ensureAntInstalled(sandbox);
-    await runSetupCommandsOnce(sandbox, this.setupCommands, {
-      cwd: workspaceDir,
-      sentinelPath: SETUP_SENTINEL,
-      abortSignal: options.abortSignal,
-    });
+    return this.withSandboxLock(sandboxName, options.abortSignal, async () => {
+      options.abortSignal?.throwIfAborted();
+      const sandbox = await this.ensureSandbox(
+        sandboxName,
+        { sessionId, environmentId },
+        options.abortSignal,
+      );
+      await sandbox.files.mkdir(workspaceDir, { abortSignal: options.abortSignal });
+      await this.ensureAntInstalled(sandbox);
+      await runSetupCommandsOnce(sandbox, this.setupCommands, {
+        cwd: workspaceDir,
+        sentinelPath: SETUP_SENTINEL,
+        abortSignal: options.abortSignal,
+      });
 
-    const pidFile = workerPidFile(sessionId);
-    if (await isPidFileRunning(sandbox, pidFile)) {
-      return new ClaudeManagedAgentRun({
+      const pidFile = workerPidFile(sessionId);
+      if (await isPidFileRunning(sandbox, pidFile)) {
+        return new ClaudeManagedAgentRun({
+          sandbox,
+          work,
+          sessionId,
+          environmentId,
+          workspaceDir,
+          reusedProcess: true,
+        });
+      }
+
+      const env: Record<string, string> = {
+        ...options.env,
+        ANTHROPIC_ENVIRONMENT_ID: environmentId,
+        ANTHROPIC_SESSION_ID: sessionId,
+        ANTHROPIC_WORK_ID: work.id,
+      };
+      if (this.baseUrl !== DEFAULT_ANTHROPIC_BASE_URL) {
+        env.ANTHROPIC_BASE_URL = this.baseUrl;
+      }
+
+      let secretFilePath: string | undefined;
+      if (secretDelivery === "file" && work.secret != null) {
+        secretFilePath = `/tmp/.archil-claude-work-${shortHash(work.id)}.secret`;
+        const secretPayload =
+          typeof work.secret === "string" ? work.secret : JSON.stringify(work.secret);
+        await sandbox.files.write(secretFilePath, secretPayload, {
+          mode: 0o600,
+          abortSignal: options.abortSignal,
+        });
+      }
+
+      const command = buildAntWorkerRunCommand({
+        binary: this.antBinary,
+        environmentId,
+        workspaceDir,
+        maxIdle,
+        logFormat: this.logFormat,
+        extraArgs: this.extraArgs,
+        secretFile: secretFilePath,
+        pidFile,
+      });
+
+      const proc = await sandbox.run(command, {
+        cwd: workspaceDir,
+        env,
+        onOutput: options.onOutput,
+        collectOutput: options.collectOutput ?? false,
+      });
+
+      if (secretDelivery === "stdin") {
+        await proc.sendInput(`${JSON.stringify(work)}\n`);
+        await proc.closeStdin();
+      }
+
+      const run = new ClaudeManagedAgentRun({
         sandbox,
+        process: proc,
         work,
         sessionId,
         environmentId,
         workspaceDir,
-        reusedProcess: true,
+        reusedProcess: false,
       });
-    }
 
-    const env: Record<string, string> = {
-      ...options.env,
-      ANTHROPIC_ENVIRONMENT_ID: environmentId,
-      ANTHROPIC_SESSION_ID: sessionId,
-      ANTHROPIC_WORK_ID: work.id,
-    };
-    if (this.baseUrl !== DEFAULT_ANTHROPIC_BASE_URL) {
-      env.ANTHROPIC_BASE_URL = this.baseUrl;
-    }
-
-    let secretFilePath: string | undefined;
-    if (secretDelivery === "file" && work.secret != null) {
-      secretFilePath = `/tmp/.archil-claude-work-${shortHash(work.id)}.secret`;
-      const secretPayload =
-        typeof work.secret === "string" ? work.secret : JSON.stringify(work.secret);
-      await sandbox.files.write(secretFilePath, secretPayload, {
-        mode: 0o600,
-        abortSignal: options.abortSignal,
-      });
-    }
-
-    const command = buildAntWorkerRunCommand({
-      binary: this.antBinary,
-      environmentId,
-      workspaceDir,
-      maxIdle,
-      logFormat: this.logFormat,
-      extraArgs: this.extraArgs,
-      secretFile: secretFilePath,
-      pidFile,
+      if (options.detach) await run.detach();
+      return run;
     });
-
-    const proc = await sandbox.run(command, {
-      cwd: workspaceDir,
-      env,
-      onOutput: options.onOutput,
-      collectOutput: options.collectOutput ?? false,
-    });
-
-    if (secretDelivery === "stdin") {
-      await proc.sendInput(`${JSON.stringify(work)}\n`);
-      await proc.closeStdin();
-    }
-
-    const run = new ClaudeManagedAgentRun({
-      sandbox,
-      process: proc,
-      work,
-      sessionId,
-      environmentId,
-      workspaceDir,
-      reusedProcess: false,
-    });
-
-    if (options.detach) await run.detach();
-    return run;
   }
 
   /** Control-plane poll loop claiming work items and dispatching them to per-session sandboxes. */
@@ -592,61 +598,64 @@ export class ClaudeManagedAgentRuntime {
     const workspaceDir = options.workspaceDir ?? this.workspaceDir;
     const maxIdle = options.maxIdle ?? this.maxIdle;
 
-    const sandbox = await this.ensureSandbox(name, { environmentId }, options.abortSignal);
-    await sandbox.files.mkdir(workspaceDir, { abortSignal: options.abortSignal });
-    await this.ensureAntInstalled(sandbox);
-    await runSetupCommandsOnce(sandbox, this.setupCommands, {
-      cwd: workspaceDir,
-      sentinelPath: SETUP_SENTINEL,
-      abortSignal: options.abortSignal,
-    });
+    return this.withSandboxLock(name, options.abortSignal, async () => {
+      options.abortSignal?.throwIfAborted();
+      const sandbox = await this.ensureSandbox(name, { environmentId }, options.abortSignal);
+      await sandbox.files.mkdir(workspaceDir, { abortSignal: options.abortSignal });
+      await this.ensureAntInstalled(sandbox);
+      await runSetupCommandsOnce(sandbox, this.setupCommands, {
+        cwd: workspaceDir,
+        sentinelPath: SETUP_SENTINEL,
+        abortSignal: options.abortSignal,
+      });
 
-    const pidFile = pollerPidFile(environmentId);
-    if (await isPidFileRunning(sandbox, pidFile)) {
-      return new ClaudeManagedAgentPollerSandbox({
-        sandbox,
+      const pidFile = pollerPidFile(environmentId);
+      if (await isPidFileRunning(sandbox, pidFile)) {
+        return new ClaudeManagedAgentPollerSandbox({
+          sandbox,
+          environmentId,
+          workspaceDir,
+          reusedProcess: true,
+        });
+      }
+
+      const env: Record<string, string> = {
+        ...options.env,
+        ANTHROPIC_ENVIRONMENT_ID: environmentId,
+        ANTHROPIC_ENVIRONMENT_KEY: environmentKey,
+      };
+      if (this.baseUrl !== DEFAULT_ANTHROPIC_BASE_URL) {
+        env.ANTHROPIC_BASE_URL = this.baseUrl;
+      }
+
+      const command = buildAntWorkerPollCommand({
+        binary: this.antBinary,
         environmentId,
         workspaceDir,
-        reusedProcess: true,
+        maxIdle,
+        logFormat: this.logFormat,
+        extraArgs: this.extraArgs,
+        pidFile,
       });
-    }
 
-    const env: Record<string, string> = {
-      ...options.env,
-      ANTHROPIC_ENVIRONMENT_ID: environmentId,
-      ANTHROPIC_ENVIRONMENT_KEY: environmentKey,
-    };
-    if (this.baseUrl !== DEFAULT_ANTHROPIC_BASE_URL) {
-      env.ANTHROPIC_BASE_URL = this.baseUrl;
-    }
+      const proc = await sandbox.run(command, {
+        cwd: workspaceDir,
+        env,
+        onOutput: options.onOutput,
+        collectOutput: options.collectOutput ?? false,
+      });
 
-    const command = buildAntWorkerPollCommand({
-      binary: this.antBinary,
-      environmentId,
-      workspaceDir,
-      maxIdle,
-      logFormat: this.logFormat,
-      extraArgs: this.extraArgs,
-      pidFile,
+      const handle = new ClaudeManagedAgentPollerSandbox({
+        sandbox,
+        process: proc,
+        environmentId,
+        workspaceDir,
+        reusedProcess: false,
+      });
+
+      if (options.detach) await handle.detach();
+      return handle;
     });
-
-    const proc = await sandbox.run(command, {
-      cwd: workspaceDir,
-      env,
-      onOutput: options.onOutput,
-      collectOutput: options.collectOutput ?? false,
-    });
-
-    const handle = new ClaudeManagedAgentPollerSandbox({
-      sandbox,
-      process: proc,
-      environmentId,
-      workspaceDir,
-      reusedProcess: false,
-    });
-
-    if (options.detach) await handle.detach();
-    return handle;
   }
 
   async pause(sessionId: string): Promise<Sandbox | undefined> {
@@ -886,6 +895,29 @@ export class ClaudeManagedAgentRuntime {
     return ensureSandboxRunning(sandbox, { abortSignal });
   }
 
+  private async withSandboxLock<T>(
+    key: string,
+    abortSignal: AbortSignal | undefined,
+    fn: () => Promise<T>,
+  ): Promise<T> {
+    const prev = this.sandboxLocks.get(key) ?? Promise.resolve();
+    let release!: () => void;
+    const next = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const tail = prev.then(() => next);
+    this.sandboxLocks.set(key, tail);
+    try {
+      await raceAbort(prev, abortSignal);
+      return await fn();
+    } finally {
+      release();
+      if (this.sandboxLocks.get(key) === tail) {
+        this.sandboxLocks.delete(key);
+      }
+    }
+  }
+
   private async ensureAntInstalled(sandbox: Sandbox): Promise<void> {
     if (!this.installAnt) return;
     const check = await sandbox.exec(`command -v ${shellQuote(this.antBinary)} >/dev/null 2>&1`);
@@ -946,19 +978,18 @@ export function buildAntWorkerRunCommand(options: {
     ...(options.extraArgs ?? []).map(shellQuote),
   ];
   const workerCmd = args.join(" ");
-  const execParts: string[] = [];
-  if (options.pidFile) {
-    execParts.push(`echo $$ > ${shellQuote(options.pidFile)}`);
-  }
-  execParts.push(`exec ${workerCmd}`);
-  const launchCmd = execParts.join(" && ");
+  const execCmd = `exec ${workerCmd}`;
+  const qSecret = options.secretFile ? shellQuote(options.secretFile) : undefined;
+  const loadSecret = qSecret
+    ? `ANTHROPIC_WORK_SECRET=$(cat ${qSecret}) && rm -f ${qSecret} && export ANTHROPIC_WORK_SECRET`
+    : undefined;
 
-  if (!options.secretFile) {
-    return launchCmd;
+  if (!options.pidFile) {
+    if (!qSecret || !loadSecret) return execCmd;
+    return `trap ${shellQuote(`rm -f ${qSecret}`)} EXIT; ${loadSecret} && ${execCmd}`;
   }
-  const qSecret = shellQuote(options.secretFile);
-  const cleanupTrap = shellQuote(`rm -f ${qSecret}`);
-  return `trap ${cleanupTrap} EXIT; ANTHROPIC_WORK_SECRET=$(cat ${qSecret}) && rm -f ${qSecret} && export ANTHROPIC_WORK_SECRET && ${launchCmd}`;
+
+  return wrapWithPidFileLock(options.pidFile, execCmd, { secretFile: options.secretFile });
 }
 
 /** Build the command line for `ant beta:worker poll`. */
@@ -988,7 +1019,33 @@ export function buildAntWorkerPollCommand(options: {
   ];
   const pollCmd = args.join(" ");
   if (!options.pidFile) return `exec ${pollCmd}`;
-  return `echo $$ > ${shellQuote(options.pidFile)} && exec ${pollCmd}`;
+  return wrapWithPidFileLock(options.pidFile, `exec ${pollCmd}`);
+}
+
+function wrapWithPidFileLock(
+  pidFile: string,
+  execCmd: string,
+  options: { secretFile?: string } = {},
+): string {
+  const qPid = shellQuote(pidFile);
+  const qLock = shellQuote(`${pidFile}.lock`);
+  const qSecret = options.secretFile ? shellQuote(options.secretFile) : undefined;
+  const cleanupCmd = qSecret
+    ? `rm -f ${qSecret}; rmdir ${qLock} 2>/dev/null || true`
+    : `rmdir ${qLock} 2>/dev/null || true`;
+  const launchChain = [
+    ...(qSecret ? [`ANTHROPIC_WORK_SECRET=$(cat ${qSecret}) && rm -f ${qSecret} && export ANTHROPIC_WORK_SECRET`] : []),
+    `echo $$ > ${qPid}`,
+    `(rmdir ${qLock} 2>/dev/null || true)`,
+    `trap - EXIT`,
+    execCmd,
+  ].join(" && ");
+  return [
+    `trap ${shellQuote(cleanupCmd)} EXIT`,
+    `_i=0; while ! mkdir ${qLock} 2>/dev/null; do _i=$((_i+1)); [ "$_i" -ge 50 ] && break; sleep 0.1; done`,
+    `if [ -f ${qPid} ] && kill -0 "$(cat ${qPid} 2>/dev/null)" 2>/dev/null; then exit 0; fi`,
+    launchChain,
+  ].join("; ");
 }
 
 function workerPidFile(sessionId: string): string {
