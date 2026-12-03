@@ -134,6 +134,50 @@ describe("disk/internal/sandbox lifecycle helpers", () => {
     expect(reused).toBe(1);
   });
 
+  it("ensureTemplateSandbox replaceFailed surfaces delete errors and times out on stuck deleting", async () => {
+    const stuckFailed = makeSandbox({ id: "sbx_fail", name: "tpl-bad", status: "failed" });
+    (stuckFailed.sandbox as unknown as { delete: () => Promise<void> }).delete = async () => {
+      throw new Error("delete permission denied");
+    };
+    const failArchil = {
+      sandboxes: {
+        list: async () => [stuckFailed.sandbox],
+      },
+    } as unknown as Archil;
+
+    await expect(
+      ensureTemplateSandbox({
+        archil: failArchil,
+        name: "tpl-bad",
+        createSettings: {},
+        prepare: async () => {},
+        replaceFailed: true,
+        pollMs: 1,
+        timeoutMs: 20,
+      }),
+    ).rejects.toThrow(/delete permission denied/);
+
+    const stuckDeleting = makeSandbox({ id: "sbx_del", name: "tpl-del", status: "deleting" });
+    const delArchil = {
+      sandboxes: {
+        list: async () => [stuckDeleting.sandbox],
+      },
+    } as unknown as Archil;
+
+    await expect(
+      ensureTemplateSandbox({
+        archil: delArchil,
+        name: "tpl-del",
+        createSettings: {},
+        prepare: async () => {},
+        replaceFailed: true,
+        pollMs: 1,
+        timeoutMs: 10,
+      }),
+    ).rejects.toThrow(/Timed out waiting for template sandbox "tpl-del" to be deleted/);
+    expect(stuckDeleting.state.deleteCalls).toBe(0);
+  });
+
   it("ensureSessionSandbox replaces failed sandboxes and retries on 409", async () => {
     const failed = makeSandbox({ id: "sbx_bad", name: "s1", status: "failed" });
     const fresh = makeSandbox({ id: "sbx_good", name: "s1", status: "running" });

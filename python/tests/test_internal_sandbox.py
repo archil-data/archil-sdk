@@ -93,6 +93,45 @@ async def test_ensure_template_sandbox() -> None:
     assert second is first and prepared == 1
 
 
+@pytest.mark.asyncio
+async def test_ensure_template_sandbox_replace_failed_errors_and_timeouts() -> None:
+    class _FailingDeleteSandbox(_FakeSandbox):
+        def delete(self) -> None:
+            raise RuntimeError("delete permission denied")
+
+    failed = _FailingDeleteSandbox(id="sbx_fail", name="tpl-bad", status="failed")
+    fail_archil = SimpleNamespace(sandboxes=SimpleNamespace(list=lambda name=None: [failed]))
+
+    async def noop(_sb: Any) -> None:
+        return None
+
+    with pytest.raises(RuntimeError, match="delete permission denied"):
+        await ensure_template_sandbox(
+            archil=fail_archil,
+            name="tpl-bad",
+            create_kwargs={},
+            prepare=noop,
+            replace_failed=True,
+            timeout_seconds=0.05,
+            poll_seconds=0.005,
+        )
+
+    deleting = _FakeSandbox(id="sbx_del", name="tpl-del", status="deleting")
+    del_archil = SimpleNamespace(sandboxes=SimpleNamespace(list=lambda name=None: [deleting]))
+
+    with pytest.raises(TimeoutError, match="to be deleted"):
+        await ensure_template_sandbox(
+            archil=del_archil,
+            name="tpl-del",
+            create_kwargs={},
+            prepare=noop,
+            replace_failed=True,
+            timeout_seconds=0.01,
+            poll_seconds=0.005,
+        )
+    assert deleting.delete_calls == 0
+
+
 def test_egress_and_webhook_helpers() -> None:
     policy = build_default_deny_egress_policy(
         hosts=["API.OPENAI.COM"],

@@ -327,7 +327,15 @@ export async function ensureTemplateSandbox(
       return existing;
     }
     if (replaceFailed && GONE_SANDBOX_STATUSES.has(existing.status)) {
-      await deleteSandbox(existing).catch(() => {});
+      if (existing.status === "failed") {
+        await deleteSandbox(existing);
+      }
+      await waitBeforeDeadline(
+        deadline,
+        pollMs,
+        `Timed out waiting for template sandbox "${name}" to be deleted.`,
+        abortSignal,
+      );
       continue;
     }
     if (!["pending", "running", "stopping"].includes(existing.status)) {

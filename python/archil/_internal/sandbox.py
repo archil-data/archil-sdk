@@ -160,10 +160,11 @@ async def ensure_template_sandbox(
         if existing.status == "stopped":
             return existing
         if replace_failed and existing.status in GONE_SANDBOX_STATUSES:
-            try:
+            if existing.status == "failed":
                 await delete_sandbox(existing)
-            except Exception:
-                pass
+            if time.monotonic() > deadline:
+                raise TimeoutError(f"Timed out waiting for template sandbox {name!r} to be deleted.")
+            await asyncio.sleep(poll_seconds)
             continue
         if existing.status not in ("pending", "running", "stopping"):
             raise RuntimeError(f"Template sandbox {name!r} is {existing.status}; delete it to rebuild the template.")
