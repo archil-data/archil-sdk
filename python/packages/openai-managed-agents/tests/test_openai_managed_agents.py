@@ -101,9 +101,10 @@ class _FakeSandbox:
             self.setup_done = True
             return SandboxProcessResult(status="completed", exit_code=0, exit_reason=None, stdout="", stderr="")
         if "kill -0" in command:
+            not_running_code = 10 if "exit 10" in command else 1
             return SandboxProcessResult(
                 status="completed" if self.executor_running else "failed",
-                exit_code=0 if self.executor_running else 1,
+                exit_code=0 if self.executor_running else not_running_code,
                 exit_reason=None,
                 stdout="",
                 stderr="",

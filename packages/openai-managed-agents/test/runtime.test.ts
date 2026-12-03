@@ -61,7 +61,13 @@ function createFakeArchil(initial: FakeSandboxState[] = []) {
           return { status: "completed", exitCode: 0, stdout: "", stderr: "" };
         }
         if (command.includes("kill -0")) {
-          return { status: state.executorRunning ? "completed" : "failed", exitCode: state.executorRunning ? 0 : 1, stdout: "", stderr: "" };
+          const notRunningCode = command.includes("exit 10") ? 10 : 1;
+          return {
+            status: state.executorRunning ? "completed" : "failed",
+            exitCode: state.executorRunning ? 0 : notRunningCode,
+            stdout: "",
+            stderr: "",
+          };
         }
         return { status: "completed", exitCode: 0, stdout: "", stderr: "" };
       },
@@ -392,6 +398,7 @@ describe("OpenAIManagedAgentRuntime", () => {
     expect([a.reusedProcess, b.reusedProcess].sort()).toEqual([false, true]);
     const state = fake.sandboxes.get(runtime.sandboxName("sess_concurrent"))!;
     expect(state.runCalls).toHaveLength(1);
-    expect(state.runCalls[0]?.command).toContain("mkdir");
+    expect(state.execCalls.some((c) => c.command.includes("mkdir "))).toBe(true);
+    expect(state.runCalls[0]?.command).toContain("rmdir ");
   });
 });

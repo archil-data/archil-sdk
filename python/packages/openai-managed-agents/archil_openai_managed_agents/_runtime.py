@@ -25,7 +25,6 @@ from archil._internal.sandbox import (
     ensure_template_sandbox,
     expect_exit_zero,
     find_sandbox_by_name,
-    is_pid_file_running,
     pause_sandbox_idempotent,
     run_setup_commands_once,
     short_hash,
@@ -63,6 +62,7 @@ def build_codex_exec_server_command(
     binary: str = DEFAULT_CODEX_BINARY,
     extra_args: Sequence[str] = (),
     pid_file: Optional[str] = None,
+    lock_dir: Optional[str] = None,
 ) -> str:
     """Build the shell command that records its PID and execs ``codex exec-server``."""
     parts = [
@@ -77,21 +77,52 @@ def build_codex_exec_server_command(
     exec_cmd = f"exec {' '.join(parts)}"
     if not pid_file:
         return exec_cmd
-    return _wrap_with_pid_file_lock(pid_file, exec_cmd)
-
-
-def _wrap_with_pid_file_lock(pid_file: str, exec_cmd: str) -> str:
     q_pid = shlex.quote(pid_file)
-    q_lock = shlex.quote(f"{pid_file}.lock")
+    if not lock_dir:
+        return f"echo $$ > {q_pid} && {exec_cmd}"
+    q_lock = shlex.quote(lock_dir)
     cleanup_trap = shlex.quote(f"rmdir {q_lock} 2>/dev/null || true")
-    return "; ".join(
+    return f"trap {cleanup_trap} EXIT; echo $$ > {q_pid} && (rmdir {q_lock} 2>/dev/null || true) && trap - EXIT && {exec_cmd}"
+
+
+_LOCK_ACQUIRED_EXIT_CODE = 10
+
+
+async def _acquire_worker_launch_lock(
+    sandbox: Sandbox,
+    pid_file: str,
+    lock_dir: str,
+) -> Literal["already_running", "acquired"]:
+    q_pid = shlex.quote(pid_file)
+    q_lock = shlex.quote(lock_dir)
+    check_live = f'if [ -f {q_pid} ]; then p=$(cat {q_pid} 2>/dev/null); [ -n "$p" ] && kill -0 "$p" 2>/dev/null && exit 0; fi'
+    check_live_after_lock = (
+        f'if [ -f {q_pid} ]; then p=$(cat {q_pid} 2>/dev/null); '
+        f'[ -n "$p" ] && kill -0 "$p" 2>/dev/null && {{ rmdir {q_lock} 2>/dev/null || true; exit 0; }}; fi'
+    )
+    script = "; ".join(
         [
-            f"trap {cleanup_trap} EXIT",
-            f'_i=0; while ! mkdir {q_lock} 2>/dev/null; do _i=$((_i+1)); [ "$_i" -ge 50 ] && break; sleep 0.1; done',
-            f'if [ -f {q_pid} ] && kill -0 "$(cat {q_pid} 2>/dev/null)" 2>/dev/null; then exit 0; fi',
-            f"echo $$ > {q_pid} && (rmdir {q_lock} 2>/dev/null || true) && trap - EXIT && {exec_cmd}",
+            check_live,
+            f'_i=0; while ! mkdir {q_lock} 2>/dev/null; do {check_live}; _i=$((_i+1)); '
+            f'if [ "$_i" -ge 50 ]; then echo "Timed out waiting for worker launch lock" >&2; exit 2; fi; sleep 0.1; done',
+            check_live_after_lock,
+            f"exit {_LOCK_ACQUIRED_EXIT_CODE}",
         ]
     )
+    result = await call_async(sandbox.exec, script)
+    if result.exit_code == 0:
+        return "already_running"
+    if result.exit_code == _LOCK_ACQUIRED_EXIT_CODE:
+        return "acquired"
+    detail = (result.stderr or "").strip() or result.exit_reason or f"exit {result.exit_code}"
+    raise RuntimeError(f"Failed to acquire worker launch lock for {pid_file}: {detail}")
+
+
+async def _release_worker_launch_lock(sandbox: Sandbox, lock_dir: str) -> None:
+    try:
+        await call_async(sandbox.exec, f"rmdir {shlex.quote(lock_dir)} 2>/dev/null || true")
+    except Exception:
+        pass
 
 
 @dataclass
@@ -297,7 +328,7 @@ class AsyncOpenAIManagedAgentRuntime:
         executor_api_key: Optional[str] = None,
         workspace_dir: Optional[str] = None,
         env: Optional[Mapping[str, str]] = None,
-    ) -> tuple[Sandbox, OpenAIConnectionTarget, str, Optional[str], Optional[dict[str, str]]]:
+    ) -> tuple[Sandbox, OpenAIConnectionTarget, str, Optional[str], Optional[dict[str, str]], Optional[str]]:
         resolved = extract_openai_connection_target(target)
         key = self._resolve_executor_api_key(executor_api_key)
         workdir = workspace_dir or self._workspace_dir
@@ -309,8 +340,10 @@ class AsyncOpenAIManagedAgentRuntime:
         await run_setup_commands_once(sandbox, self._setup_commands, sentinel_path=_SETUP_SENTINEL, cwd=workdir)
 
         pid_file = _executor_pid_file(resolved.environment_id)
-        if await is_pid_file_running(sandbox, pid_file):
-            return sandbox, resolved, workdir, None, None
+        lock_dir = f"{pid_file}.lock"
+        lock_status = await _acquire_worker_launch_lock(sandbox, pid_file, lock_dir)
+        if lock_status == "already_running":
+            return sandbox, resolved, workdir, None, None, None
 
         command = build_codex_exec_server_command(
             binary=self._codex_binary,
@@ -318,9 +351,10 @@ class AsyncOpenAIManagedAgentRuntime:
             environment_id=resolved.environment_id,
             extra_args=self._extra_args,
             pid_file=pid_file,
+            lock_dir=lock_dir,
         )
         proc_env = {**(dict(env) if env else {}), "CODEX_API_KEY": key}
-        return sandbox, resolved, workdir, command, proc_env
+        return sandbox, resolved, workdir, command, proc_env, lock_dir
 
     async def connect(
         self,
@@ -336,7 +370,7 @@ class AsyncOpenAIManagedAgentRuntime:
         resolved_target = extract_openai_connection_target(target)
         lock_name = resolved_target.name or self.sandbox_name(resolved_target.session_id or resolved_target.environment_id)
         async with self._sandbox_lock(lock_name):
-            sandbox, resolved, workdir, command, proc_env = await self._prepare_connect(
+            sandbox, resolved, workdir, command, proc_env, lock_dir = await self._prepare_connect(
                 resolved_target,
                 executor_api_key=executor_api_key,
                 workspace_dir=workspace_dir,
@@ -353,14 +387,19 @@ class AsyncOpenAIManagedAgentRuntime:
                     reused_process=True,
                 )
 
-            proc = await call_async(
-                sandbox.run,
-                command,
-                cwd=workdir,
-                env=proc_env,
-                on_output=on_output,
-                collect_output=collect_output,
-            )
+            try:
+                proc = await call_async(
+                    sandbox.run,
+                    command,
+                    cwd=workdir,
+                    env=proc_env,
+                    on_output=on_output,
+                    collect_output=collect_output,
+                )
+            except BaseException:
+                if lock_dir is not None:
+                    await _release_worker_launch_lock(sandbox, lock_dir)
+                raise
             session = AsyncOpenAIManagedAgentSession(
                 sandbox=sandbox,
                 process=proc,
@@ -609,7 +648,7 @@ class OpenAIManagedAgentRuntime:
         resolved_target = extract_openai_connection_target(target)
         lock_name = resolved_target.name or self.sandbox_name(resolved_target.session_id or resolved_target.environment_id)
         with self._sandbox_lock(lock_name):
-            sandbox, resolved, workdir, command, proc_env = asyncio.run(
+            sandbox, resolved, workdir, command, proc_env, lock_dir = asyncio.run(
                 self._async._prepare_connect(
                     resolved_target,
                     executor_api_key=executor_api_key,
@@ -630,13 +669,18 @@ class OpenAIManagedAgentRuntime:
 
             # Start the long-lived process synchronously on the SDK's persistent loop
             # (never inside a temporary asyncio.run() loop that closes on return).
-            proc = sandbox.run(
-                command,
-                cwd=workdir,
-                env=proc_env,
-                on_output=on_output,
-                collect_output=collect_output,
-            )
+            try:
+                proc = sandbox.run(
+                    command,
+                    cwd=workdir,
+                    env=proc_env,
+                    on_output=on_output,
+                    collect_output=collect_output,
+                )
+            except BaseException:
+                if lock_dir is not None:
+                    asyncio.run(_release_worker_launch_lock(sandbox, lock_dir))
+                raise
             session = OpenAIManagedAgentSession(
                 sandbox=sandbox,
                 process=proc,

@@ -14,7 +14,6 @@ import {
   expectExitZero,
   findSandboxByName,
   GONE_SANDBOX_STATUSES,
-  isPidFileRunning,
   pauseSandboxIdempotent,
   raceAbort,
   runSetupCommandsOnce,
@@ -329,7 +328,9 @@ export class OpenAIManagedAgentRuntime {
       });
 
       const pidFile = executorPidFile(target.environmentId);
-      if (await isPidFileRunning(sandbox, pidFile)) {
+      const lockDir = `${pidFile}.lock`;
+      const lockStatus = await acquireWorkerLaunchLock(sandbox, pidFile, lockDir);
+      if (lockStatus === "already_running") {
         return new OpenAIManagedAgentSession({
           sandbox,
           environmentId: target.environmentId,
@@ -346,14 +347,21 @@ export class OpenAIManagedAgentRuntime {
         environmentId: target.environmentId,
         extraArgs: this.extraArgs,
         pidFile,
+        lockDir,
       });
 
-      const proc = await sandbox.run(command, {
-        cwd: workspaceDir,
-        env: { ...options.env, CODEX_API_KEY: executorApiKey },
-        onOutput: options.onOutput,
-        collectOutput: options.collectOutput ?? false,
-      });
+      let proc: SandboxProcess;
+      try {
+        proc = await sandbox.run(command, {
+          cwd: workspaceDir,
+          env: { ...options.env, CODEX_API_KEY: executorApiKey },
+          onOutput: options.onOutput,
+          collectOutput: options.collectOutput ?? false,
+        });
+      } catch (error) {
+        await releaseWorkerLaunchLock(sandbox, lockDir);
+        throw error;
+      }
 
       const session = new OpenAIManagedAgentSession({
         sandbox,
@@ -667,6 +675,7 @@ export function buildCodexExecServerCommand(options: {
   environmentId: string;
   extraArgs?: ReadonlyArray<string>;
   pidFile?: string;
+  lockDir?: string;
 }): string {
   const binary = options.binary ?? DEFAULT_CODEX_BINARY;
   const args = [
@@ -680,19 +689,41 @@ export function buildCodexExecServerCommand(options: {
   ];
   const execCmd = `exec ${args.join(" ")}`;
   if (!options.pidFile) return execCmd;
-  return wrapWithPidFileLock(options.pidFile, execCmd);
+  const qPid = shellQuote(options.pidFile);
+  if (!options.lockDir) {
+    return `echo $$ > ${qPid} && ${execCmd}`;
+  }
+  const qLock = shellQuote(options.lockDir);
+  const cleanupTrap = shellQuote(`rmdir ${qLock} 2>/dev/null || true`);
+  return `trap ${cleanupTrap} EXIT; echo $$ > ${qPid} && (rmdir ${qLock} 2>/dev/null || true) && trap - EXIT && ${execCmd}`;
 }
 
-function wrapWithPidFileLock(pidFile: string, execCmd: string): string {
+const LOCK_ACQUIRED_EXIT_CODE = 10;
+
+async function acquireWorkerLaunchLock(
+  sandbox: Sandbox,
+  pidFile: string,
+  lockDir: string,
+): Promise<"already_running" | "acquired"> {
   const qPid = shellQuote(pidFile);
-  const qLock = shellQuote(`${pidFile}.lock`);
-  const cleanupTrap = shellQuote(`rmdir ${qLock} 2>/dev/null || true`);
-  return [
-    `trap ${cleanupTrap} EXIT`,
-    `_i=0; while ! mkdir ${qLock} 2>/dev/null; do _i=$((_i+1)); [ "$_i" -ge 50 ] && break; sleep 0.1; done`,
-    `if [ -f ${qPid} ] && kill -0 "$(cat ${qPid} 2>/dev/null)" 2>/dev/null; then exit 0; fi`,
-    `echo $$ > ${qPid} && (rmdir ${qLock} 2>/dev/null || true) && trap - EXIT && ${execCmd}`,
+  const qLock = shellQuote(lockDir);
+  const checkLive = `if [ -f ${qPid} ]; then p=$(cat ${qPid} 2>/dev/null); [ -n "$p" ] && kill -0 "$p" 2>/dev/null && exit 0; fi`;
+  const checkLiveAfterLock = `if [ -f ${qPid} ]; then p=$(cat ${qPid} 2>/dev/null); [ -n "$p" ] && kill -0 "$p" 2>/dev/null && { rmdir ${qLock} 2>/dev/null || true; exit 0; }; fi`;
+  const script = [
+    checkLive,
+    `_i=0; while ! mkdir ${qLock} 2>/dev/null; do ${checkLive}; _i=$((_i+1)); if [ "$_i" -ge 50 ]; then echo "Timed out waiting for worker launch lock" >&2; exit 2; fi; sleep 0.1; done`,
+    checkLiveAfterLock,
+    `exit ${LOCK_ACQUIRED_EXIT_CODE}`,
   ].join("; ");
+  const result = await sandbox.exec(script);
+  if (result.exitCode === 0) return "already_running";
+  if (result.exitCode === LOCK_ACQUIRED_EXIT_CODE) return "acquired";
+  const detail = result.stderr.trim() || result.exitReason || `exit ${result.exitCode ?? result.status}`;
+  throw new Error(`Failed to acquire worker launch lock for ${pidFile}: ${detail}`);
+}
+
+async function releaseWorkerLaunchLock(sandbox: Sandbox, lockDir: string): Promise<void> {
+  await sandbox.exec(`rmdir ${shellQuote(lockDir)} 2>/dev/null || true`).catch(() => {});
 }
 
 function executorPidFile(environmentId: string): string {
