@@ -2,6 +2,7 @@ import archil._archil
 import archil._http
 import archil._models
 import archil._process_core
+import archil._sandbox_desktop
 import archil._workspace
 import archil.agent_tools._toolset
 import archil.git._wrapped
@@ -25,11 +26,17 @@ class Archil:
     no capacity, for up to ``max_throttle_wait`` (or ``ARCHIL_MAX_THROTTLE_WAIT``)
     seconds, 10 by default; ``0`` raises at once and ``inf`` waits indefinitely.
     """
-    def __init__(self, *, api_key: str | None = None, region: str | None = None, base_url: str | None = None, s3_base_url: str | None = None, timeout: float | None = 30.0, max_throttle_wait: float | None = None, git_endpoint: str | None = None, _http_transport=None) -> None:
+    def __init__(self, *, api_key: str | None = None, region: str | None = None, base_url: str | None = None, s3_base_url: str | None = None, timeout: float | None = 30.0, max_throttle_wait: float | None = None, git_endpoint: str | None = None, tls_ca: str | bytes | typing.Sequence[str | bytes] | None = None, _http_transport=None) -> None:
         """``git_endpoint`` is the account's git hosting endpoint for ``archil.git``,
         shown on the Archil console's Git hosting page (falls back to
         ``ARCHIL_GIT_URL``). Without it, ``archil.git`` calls raise ``ArchilGitError``
         with code ``not_configured``.
+
+        ``tls_ca`` is the PEM CA certificates (a string, bytes, or a list of
+        them) to trust for this client's control-plane, S3, and streamed-exec
+        connections, in place of the system's. Include the system's
+        certificates explicitly to keep them; certificate and hostname
+        verification stay on.
         """
         ...
 
@@ -174,6 +181,21 @@ class Disks:
             ...
 
     list: __list_spec
+
+    class __list_page_spec(typing_extensions.Protocol):
+        def __call__(self, /, *, limit: int | None = None, cursor: str | None = None, name: str | None = None) -> archil._models.DiskPage:
+            """Fetch one page of disks. Pass the page's ``next_cursor`` back as
+            ``cursor`` for the next one; it is ``None`` on the last page.
+            """
+            ...
+
+        async def aio(self, /, *, limit: int | None = None, cursor: str | None = None, name: str | None = None) -> archil._models.DiskPage:
+            """Fetch one page of disks. Pass the page's ``next_cursor`` back as
+            ``cursor`` for the next one; it is ``None`` on the last page.
+            """
+            ...
+
+    list_page: __list_page_spec
 
     class __list_pages_spec(typing_extensions.Protocol):
         def __call__(self, /, *, cursor: str | None = None, page_size: int | None = None) -> typing.Iterator[archil._models.DiskPage]:
@@ -860,7 +882,7 @@ class Disk:
     def agent_tools(self, *, tools: typing.List[str] | None = None) -> archil.agent_tools._toolset.AgentToolset:
         """Build a filesystem toolset for this disk that drops into popular agent
         frameworks. The returned toolset exposes ``read_file``, ``write_file``,
-        ``delete_file``, ``list_files``, ``grep``, and ``run_bash`` over the disk,
+        ``delete_file``, ``list_files``, ``glob``, ``grep``, and ``run_bash`` over the disk,
         which the tools address from a ``/`` root.
 
             agent = Agent(tools=disk.agent_tools().for_openai_agents())
@@ -1186,6 +1208,173 @@ class SandboxFiles:
     download_file: __download_file_spec
 
 
+class SandboxDesktop:
+    """The desktop of one sandbox: ``sandbox.desktop``, for sandboxes created
+    with ``desktop=True`` or from an image based on DESKTOP_IMAGE.
+    """
+    def __init__(self, sandbox: typing.Any) -> None:
+        ...
+
+    class __start_spec(typing_extensions.Protocol):
+        def __call__(self, /) -> str:
+            """Start the desktop if it isn't running (safe to call repeatedly) and
+            return the viewer token. Anyone holding the token can view and control
+            the desktop through a link to its port.
+            """
+            ...
+
+        async def aio(self, /) -> str:
+            """Start the desktop if it isn't running (safe to call repeatedly) and
+            return the viewer token. Anyone holding the token can view and control
+            the desktop through a link to its port.
+            """
+            ...
+
+    start: __start_spec
+
+    class __token_spec(typing_extensions.Protocol):
+        def __call__(self, /, *, rotate: bool = False) -> str:
+            """The current viewer token. ``rotate`` replaces it first; a fork should
+            rotate so it doesn't share its parent's.
+            """
+            ...
+
+        async def aio(self, /, *, rotate: bool = False) -> str:
+            """The current viewer token. ``rotate`` replaces it first; a fork should
+            rotate so it doesn't share its parent's.
+            """
+            ...
+
+    token: __token_spec
+
+    class __share_spec(typing_extensions.Protocol):
+        def __call__(self, /) -> str:
+            """Publish the desktop on a public HTTPS hostname and return a viewer
+            link. Anyone with the link can see and control the desktop until
+            ``unshare()``.
+            """
+            ...
+
+        async def aio(self, /) -> str:
+            """Publish the desktop on a public HTTPS hostname and return a viewer
+            link. Anyone with the link can see and control the desktop until
+            ``unshare()``.
+            """
+            ...
+
+    share: __share_spec
+
+    class __unshare_spec(typing_extensions.Protocol):
+        def __call__(self, /) -> None:
+            """Remove the public hostname, invalidate every existing link, and
+            disconnect current viewers.
+            """
+            ...
+
+        async def aio(self, /) -> None:
+            """Remove the public hostname, invalidate every existing link, and
+            disconnect current viewers.
+            """
+            ...
+
+    unshare: __unshare_spec
+
+    class __screenshot_spec(typing_extensions.Protocol):
+        def __call__(self, /) -> bytes:
+            """A PNG of the whole screen."""
+            ...
+
+        async def aio(self, /) -> bytes:
+            """A PNG of the whole screen."""
+            ...
+
+    screenshot: __screenshot_spec
+
+    class __size_spec(typing_extensions.Protocol):
+        def __call__(self, /) -> archil._sandbox_desktop.DesktopSize:
+            """The screen size in pixels."""
+            ...
+
+        async def aio(self, /) -> archil._sandbox_desktop.DesktopSize:
+            """The screen size in pixels."""
+            ...
+
+    size: __size_spec
+
+    class __move_mouse_spec(typing_extensions.Protocol):
+        def __call__(self, /, x: float, y: float) -> None:
+            ...
+
+        async def aio(self, /, x: float, y: float) -> None:
+            ...
+
+    move_mouse: __move_mouse_spec
+
+    class __click_spec(typing_extensions.Protocol):
+        def __call__(self, /, x: float, y: float, *, button: typing.Literal['left', 'middle', 'right'] = 'left', double: bool = False) -> None:
+            ...
+
+        async def aio(self, /, x: float, y: float, *, button: typing.Literal['left', 'middle', 'right'] = 'left', double: bool = False) -> None:
+            ...
+
+    click: __click_spec
+
+    class __scroll_spec(typing_extensions.Protocol):
+        def __call__(self, /, direction: typing.Literal['up', 'down', 'left', 'right'], amount: int = 3) -> None:
+            ...
+
+        async def aio(self, /, direction: typing.Literal['up', 'down', 'left', 'right'], amount: int = 3) -> None:
+            ...
+
+    scroll: __scroll_spec
+
+    class __type_spec(typing_extensions.Protocol):
+        def __call__(self, /, text: str) -> None:
+            """Type ``text`` into the focused window."""
+            ...
+
+        async def aio(self, /, text: str) -> None:
+            """Type ``text`` into the focused window."""
+            ...
+
+    type: __type_spec
+
+    class __key_spec(typing_extensions.Protocol):
+        def __call__(self, /, keys: str) -> None:
+            """Press a key or chord in xdotool's syntax, e.g. "Return", "ctrl+l", "ctrl+shift+t"."""
+            ...
+
+        async def aio(self, /, keys: str) -> None:
+            """Press a key or chord in xdotool's syntax, e.g. "Return", "ctrl+l", "ctrl+shift+t"."""
+            ...
+
+    key: __key_spec
+
+    class __launch_spec(typing_extensions.Protocol):
+        def __call__(self, /, argv: list[str]) -> None:
+            """Start a program on the desktop as its user, e.g. ``["firefox", "https://archil.com"]``.
+            It keeps running after this returns.
+            """
+            ...
+
+        async def aio(self, /, argv: list[str]) -> None:
+            """Start a program on the desktop as its user, e.g. ``["firefox", "https://archil.com"]``.
+            It keeps running after this returns.
+            """
+            ...
+
+    launch: __launch_spec
+
+    class ___run_spec(typing_extensions.Protocol):
+        def __call__(self, /, command: str, env: dict[str, str] | None = None) -> str:
+            ...
+
+        async def aio(self, /, command: str, env: dict[str, str] | None = None) -> str:
+            ...
+
+    _run: ___run_spec
+
+
 class SandboxProcess:
 
     def __init__(self, process_id: str, cursor: int, collect_output: bool, open_connection: collections.abc.Callable[[], archil._process_core.ChannelCore], control_process: collections.abc.Callable[[dict[str, typing.Any]], None]) -> None:
@@ -1507,6 +1696,11 @@ class Sandbox:
 
     @property
     def files(self) -> SandboxFiles:
+        ...
+
+    @property
+    def desktop(self) -> SandboxDesktop:
+        """The sandbox's Linux desktop, for sandboxes created with ``desktop=True``."""
         ...
 
     class __run_spec(typing_extensions.Protocol):
@@ -1867,10 +2061,20 @@ class Sandboxes:
     get: __get_spec
 
     class __create_spec(typing_extensions.Protocol):
-        def __call__(self, /, *, name: str | None = None, vcpu_count: int | None = None, mem_size_mib: int | None = None, base_image: str | None = None, image_id: str | None = None, env: dict[str, str] | None = None, max_ttl_seconds: int | None = None, idle_ttl_seconds: int | None = None, on_timeout: typing.Literal['pause', 'delete'] | None = None, max_concurrent_execs: int | None = None, network: archil._models.SandboxNetwork | None = None, ports: list[int] | None = None, mounts: list[archil._models.SandboxMountSpec] | None = None, labels: dict[str, str] | None = None, wait: bool = True) -> Sandbox:
+        def __call__(self, /, *, name: str | None = None, vcpu_count: int | None = None, mem_size_mib: int | None = None, base_image: str | None = None, image_id: str | None = None, env: dict[str, str] | None = None, max_ttl_seconds: int | None = None, idle_ttl_seconds: int | None = None, on_timeout: typing.Literal['pause', 'delete'] | None = None, max_concurrent_execs: int | None = None, network: archil._models.SandboxNetwork | None = None, ports: list[int] | None = None, mounts: list[archil._models.SandboxMountSpec] | None = None, labels: dict[str, str] | None = None, desktop: bool = False, wait: bool = True) -> Sandbox:
+            """Create a sandbox. ``desktop=True`` creates a desktop sandbox: unless
+            set here, it uses the desktop image, 2 vCPUs, 4 GiB, no idle expiry
+            (viewer traffic doesn't count as activity), and a 4-hour session cap.
+            Start it with ``sandbox.desktop.start()``.
+            """
             ...
 
-        async def aio(self, /, *, name: str | None = None, vcpu_count: int | None = None, mem_size_mib: int | None = None, base_image: str | None = None, image_id: str | None = None, env: dict[str, str] | None = None, max_ttl_seconds: int | None = None, idle_ttl_seconds: int | None = None, on_timeout: typing.Literal['pause', 'delete'] | None = None, max_concurrent_execs: int | None = None, network: archil._models.SandboxNetwork | None = None, ports: list[int] | None = None, mounts: list[archil._models.SandboxMountSpec] | None = None, labels: dict[str, str] | None = None, wait: bool = True) -> Sandbox:
+        async def aio(self, /, *, name: str | None = None, vcpu_count: int | None = None, mem_size_mib: int | None = None, base_image: str | None = None, image_id: str | None = None, env: dict[str, str] | None = None, max_ttl_seconds: int | None = None, idle_ttl_seconds: int | None = None, on_timeout: typing.Literal['pause', 'delete'] | None = None, max_concurrent_execs: int | None = None, network: archil._models.SandboxNetwork | None = None, ports: list[int] | None = None, mounts: list[archil._models.SandboxMountSpec] | None = None, labels: dict[str, str] | None = None, desktop: bool = False, wait: bool = True) -> Sandbox:
+            """Create a sandbox. ``desktop=True`` creates a desktop sandbox: unless
+            set here, it uses the desktop image, 2 vCPUs, 4 GiB, no idle expiry
+            (viewer traffic doesn't count as activity), and a 4-hour session cap.
+            Start it with ``sandbox.desktop.start()``.
+            """
             ...
 
     create: __create_spec

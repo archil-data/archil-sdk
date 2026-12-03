@@ -22,6 +22,7 @@ export interface ApiClientOptions {
   baseUrl?: string;
   tls?: ArchilTlsOptions;
   maxThrottleWait?: number;
+  timeout?: number;
 }
 
 function isNodeRuntime(): boolean {
@@ -241,6 +242,7 @@ export function createApiClient(opts: ApiClientOptions): ApiClient {
     baseUrl,
     fetch: createPooledFetch(baseUrl, authorization, opts.tls),
     maxThrottleWait: opts.maxThrottleWait,
+    timeout: opts.timeout,
     headers: {
       Authorization: authorization,
       // Identifies the JS SDK (and its version) to the control plane. Honored

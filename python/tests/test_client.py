@@ -60,6 +60,29 @@ def test_configure_closes_previous_instance(monkeypatch):
     assert closed["count"] == 1
 
 
+def test_configure_takes_the_clients_options(monkeypatch):
+    import archil as archil_mod
+
+    class FakeArchil:
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(archil_mod, "Archil", FakeArchil)
+    monkeypatch.setattr(archil_mod, "_instance", None)
+    monkeypatch.setattr(archil_mod, "_options", None)
+
+    archil_mod.configure(api_key="k", region="aws-us-east-1", timeout=None, max_throttle_wait=0, git_endpoint="https://git.test")
+    kwargs = archil_mod._client().kwargs
+    assert (kwargs["timeout"], kwargs["max_throttle_wait"], kwargs["git_endpoint"]) == (None, 0, "https://git.test")
+
+    archil_mod.configure(api_key="k", region="aws-us-east-1")
+    # Unset options keep the client's defaults.
+    assert archil_mod._client().kwargs["timeout"] == 30.0
+
+
 def test_client_lazy_init_is_thread_safe(monkeypatch):
     import threading
     import time
@@ -160,3 +183,60 @@ def test_control_plane_and_s3_send_bearer_api_key(api_key):
         client.close()
 
     assert seen == [("cp.test", f"Bearer {api_key}"), ("s3.test", f"Bearer {api_key}")]
+
+
+def test_tls_ca_replaces_the_trusted_certificates_for_api_s3_and_exec_connections(monkeypatch):
+    import asyncio
+    import ssl
+
+    import certifi
+
+    import archil._archil as archil_module
+    from archil import Archil
+
+    with open(certifi.where()) as bundle:
+        pem = bundle.read()
+    first_certificate = pem[: pem.index("-----END CERTIFICATE-----") + len("-----END CERTIFICATE-----")]
+
+    from archil._synchronizer import translate_in
+
+    client = Archil(api_key="k", region="aws-us-east-1", base_url="https://cp.test", tls_ca=first_certificate)
+    transport = translate_in(client)._transport
+    context, key = transport._tls
+    assert isinstance(context, ssl.SSLContext)
+    # Only the given certificate is trusted, with verification on.
+    assert len(context.get_ca_certs()) == 1
+    assert context.verify_mode == ssl.CERT_REQUIRED and context.check_hostname
+
+    async def clients():
+        cp = transport._cp_client()
+        s3 = transport._s3_client()
+        return cp, s3
+
+    cp, s3 = asyncio.run(clients())
+    assert cp._transport._pool._ssl_context is context
+    assert s3._transport._pool._ssl_context is context
+    # A client trusting other certificates gets its own pooled connections.
+    plain = Archil(api_key="k", region="aws-us-east-1", base_url="https://cp.test")
+    assert transport._cp_pool_handle[1] != asyncio.run(_pool_key(plain))
+
+    opened = {}
+
+    async def open_socket(url, subprotocols, headers, ssl=None):
+        opened["ssl"] = ssl
+        raise ConnectionError("stop")
+
+    monkeypatch.setattr(archil_module, "_open_exec_socket", open_socket)
+    try:
+        client.exec(command="true", stream=True)
+    except Exception:
+        pass
+    assert opened["ssl"] is context
+
+
+async def _pool_key(client):
+    from archil._synchronizer import translate_in
+
+    transport = translate_in(client)._transport
+    transport._cp_client()
+    return transport._cp_pool_handle[1]

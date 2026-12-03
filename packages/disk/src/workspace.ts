@@ -23,6 +23,10 @@ import { toSegments } from "./paths.js";
  * value-import cycle with archil.ts). */
 export interface WorkspaceExecCapable {
   exec(opts: ExecOptions): Promise<ExecResult>;
+}
+
+/** A client that also streams execs, as an `Archil` client does. */
+interface WorkspaceStreamExecCapable {
   exec(opts: ExecStreamOptions): Promise<SandboxProcess>;
 }
 
@@ -438,7 +442,9 @@ export class Workspace implements FileSystem {
           }
         : entry.disk;
     }
-    if (options?.stream) return this.client.exec({ ...options, disks, command });
+    if (options?.stream) {
+      return (this.client as unknown as WorkspaceStreamExecCapable).exec({ ...options, disks, command });
+    }
     return this.client.exec({ ...execVmBody(options), disks, command });
   }
 }

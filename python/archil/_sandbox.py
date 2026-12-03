@@ -30,6 +30,7 @@ from ._process_core import ControlCore, is_session_rejected
 from ._sandbox_process import _SandboxProcess
 from .errors import SandboxStartError, SandboxPauseError
 from ._sandbox_files import _SandboxFiles
+from ._sandbox_desktop import _SandboxDesktop
 
 
 _POLL_INTERVAL_SECONDS = 0.5
@@ -45,6 +46,7 @@ class _Sandbox:
         self._data = data
         self._processes = _SandboxProcesses(self)
         self._files = _SandboxFiles(self)
+        self._desktop = _SandboxDesktop(self)
         self._process_connection = ProcessConnection(
             lambda: open_sandbox_socket(self._connection_endpoint, lambda url, protocols: _open_socket(url, protocols))
         )
@@ -146,6 +148,11 @@ class _Sandbox:
     @property
     def files(self) -> "_SandboxFiles":
         return self._files
+
+    @property
+    def desktop(self) -> "_SandboxDesktop":
+        """The sandbox's Linux desktop, for sandboxes created with ``desktop=True``."""
+        return self._desktop
 
     async def run(
         self,

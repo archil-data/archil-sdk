@@ -1278,6 +1278,7 @@ def test_module_level_sandbox_helpers(monkeypatch):
                 "ports": [3000],
                 "mounts": None,
                 "labels": {"trial": "t1"},
+                "desktop": False,
                 "wait": False,
             },
         ),

@@ -1,4 +1,4 @@
-"""The six filesystem tools, defined once.
+"""The seven filesystem tools, defined once.
 
 Each spec is a name, an LLM-facing description, a JSON Schema for its arguments,
 and an async handler that runs against a :class:`~archil.FileSystem` (a ``Disk``
@@ -16,6 +16,7 @@ the clients to the wrong loop.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Awaitable, Callable, Optional
 
@@ -193,6 +194,102 @@ async def _list_files(ctx: ToolContext, args: dict) -> str:
     return f"Contents of {path}:\n{body}" + (f"\n{caveat}" if caveat else "")
 
 
+_DEFAULT_GLOB_LIMIT = 100
+_MAX_GLOB_LIMIT = 1000
+_MAX_GLOB_OUTPUT_BYTES = 50 * 1024
+
+
+def _expand_braces(pattern: str) -> list[str]:
+    start = pattern.find("{")
+    if start < 0:
+        return [pattern]
+    end = pattern.find("}", start + 1)
+    if end < 0:
+        return [pattern]
+    before, after = pattern[:start], pattern[end + 1 :]
+    return [p for part in pattern[start + 1 : end].split(",") for p in _expand_braces(f"{before}{part}{after}")]
+
+
+def _glob_to_regex(pattern: str) -> re.Pattern[str]:
+    """``*`` matches within a path segment, ``**`` across segments (``**/`` any
+    number of whole segments), ``?`` one character, ``[...]`` / ``[!...]`` a class."""
+    source = "^"
+    i = 0
+    while i < len(pattern):
+        char = pattern[i]
+        if char == "*":
+            if pattern[i + 1 : i + 2] == "*":
+                i += 1
+                if pattern[i + 1 : i + 2] == "/":
+                    i += 1
+                    source += "(?:[^/]+/)*"
+                else:
+                    source += ".*"
+            else:
+                source += "[^/]*"
+        elif char == "?":
+            source += "[^/]"
+        elif char == "[" and pattern.find("]", i + 1) > i + 1:
+            end = pattern.find("]", i + 1)
+            raw = pattern[i + 1 : end]
+            negated = raw.startswith("!")
+            body = (raw[1:] if negated else raw).replace("\\", "\\\\").replace("]", "\\]")
+            source += f"[{'^' if negated else ''}{body}]"
+            i = end
+        else:
+            source += re.escape(char)
+        i += 1
+    return re.compile(source + "$")
+
+
+def _matches_glob(pattern: str, key: str, search_key: str, absolute: bool) -> bool:
+    regexes = [_glob_to_regex(p) for p in _expand_braces(pattern)]
+
+    def matches(path: str) -> bool:
+        return any(regex.match(path) for regex in regexes)
+
+    if absolute:
+        return matches(key)
+    relative = key[len(search_key) :].lstrip("/") if search_key else key
+    if "/" in pattern:
+        return matches(relative) or matches(key)
+    return matches(relative.rsplit("/", 1)[-1])
+
+
+async def _glob(ctx: ToolContext, args: dict) -> str:
+    pattern = _require_str(args, "pattern")
+    search_key = _to_key(ctx, args.get("path") or "/")
+    absolute = pattern.startswith("/")
+    if absolute:
+        pattern = _to_key(ctx, pattern)
+    limit = min(max(1, _as_int(args.get("limit"), _DEFAULT_GLOB_LIMIT)), _MAX_GLOB_LIMIT)
+    result = await ctx.fs.list_objects.aio(f"{search_key}/" if search_key else None, recursive=True)
+    paths = sorted(
+        _root_match_path(obj.key)
+        for obj in result.objects
+        if ".git" not in obj.key.split("/") and _matches_glob(pattern, obj.key, search_key, absolute)
+    )
+    lines: list[str] = []
+    size = 0
+    output_truncated = False
+    for line in paths[:limit]:
+        line_bytes = len(line.encode("utf-8")) + 1
+        if size + line_bytes > _MAX_GLOB_OUTPUT_BYTES and lines:
+            output_truncated = True
+            break
+        lines.append(line)
+        size += line_bytes
+    if not lines:
+        return "No files found"
+    if result.is_truncated or len(paths) > limit or output_truncated:
+        lines.append("")
+        lines.append(
+            f"(Results truncated: showing first {len(lines) - 1} results out of more. "
+            "Use a more specific path or pattern to narrow results.)"
+        )
+    return "\n".join(lines)
+
+
 def _grep_caveat(result) -> str:
     """A note warning the model when grep results may be partial — distinguishing
     a truncated result (more matches exist) from a search that couldn't complete
@@ -310,6 +407,25 @@ SPECS: list[ToolSpec] = [
             [],
         ),
         handler=_list_files,
+    ),
+    ToolSpec(
+        name="glob",
+        description=(
+            "Find files by glob pattern. Use this to look up filenames by pattern; "
+            "use grep to search file contents."
+        ),
+        parameters=_obj(
+            {
+                "pattern": {"type": "string", "description": 'Glob pattern to match, e.g. "**/*.ts" or "src/**/*.js".'},
+                "path": {"type": "string", "description": "Directory to search from (optional)."},
+                "limit": {
+                    "type": ["integer", "string"],
+                    "description": "Maximum number of results to return (default 100, max 1000).",
+                },
+            },
+            ["pattern"],
+        ),
+        handler=_glob,
     ),
     ToolSpec(
         name="grep",

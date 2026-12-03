@@ -7,6 +7,7 @@ import type { ApiClient } from "./api-fetch.js";
 import { ArchilApiError } from "./errors.js";
 import type { RetryMode } from "./http-core.js";
 import { retryApiRequest } from "./retry.js";
+import { COMMAND_REQUEST_TIMEOUT_MS } from "./generated/http-spec.js";
 
 /** A call's retry policy, from spec/operations.json. */
 export interface OperationPolicy {
@@ -14,6 +15,8 @@ export interface OperationPolicy {
   /** The mode for a call that carries a body, when only a bodiless one is safe to repeat. */
   retryWithBody?: RetryMode;
   waitForCapacity?: boolean;
+  /** The response waits for a command, so the request waits at least COMMAND_REQUEST_TIMEOUT_MS. */
+  waitsForCommand?: boolean;
 }
 
 export interface CallOptions {
@@ -32,8 +35,14 @@ export async function callOperation<I extends { body?: unknown }>(
 ): Promise<unknown> {
   const mode = policy.retryWithBody && init.body !== undefined ? policy.retryWithBody : policy.retry;
   const waitForCapacity = options?.waitForCapacity ?? policy.waitForCapacity ?? false;
+  // A fresh signal per attempt, so each retry gets the whole timeout.
+  const timeoutMs = client.timeout === undefined
+    ? undefined
+    : policy.waitsForCommand
+      ? Math.max(client.timeout * 1000, COMMAND_REQUEST_TIMEOUT_MS)
+      : client.timeout * 1000;
   const { data, error, response } = await retryApiRequest(
-    () => call(init),
+    () => call(timeoutMs === undefined ? init : { ...init, signal: AbortSignal.timeout(timeoutMs) }),
     mode,
     waitForCapacity ? client.maxThrottleWait * 1000 : undefined,
   );

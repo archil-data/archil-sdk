@@ -132,3 +132,14 @@ test("listPage() treats JSON null data as an empty account", async () => {
   assert.deepEqual(page.disks, []);
   assert.equal(page.nextCursor, undefined);
 });
+
+test("listPages() yields each page, follows nextCursor, and stops on a repeated cursor", async () => {
+  const { client, queries } = fakeClient(new Map([
+    [undefined, { data: [diskJson(1), diskJson(2)], nextCursor: "c1" }],
+    ["c1", { data: [diskJson(3)], nextCursor: "c1" }],
+  ]));
+  const pages = [];
+  for await (const page of new Disks(client, "aws-us-east-1").listPages({ pageSize: 2 })) pages.push(page);
+  assert.deepEqual(pages.map((page) => page.disks.map((d) => d.id)), [["dsk-1", "dsk-2"], ["dsk-3"]]);
+  assert.deepEqual(queries.map((q) => [q.limit, q.cursor]), [[2, undefined], [2, "c1"]]);
+});

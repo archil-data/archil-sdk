@@ -11,6 +11,7 @@ from ._disk import _Disk, _DiskMultipart
 from ._disks import _Disks
 from ._images import _Images
 from ._sandbox import _Sandbox, _SandboxProcesses
+from ._sandbox_desktop import _SandboxDesktop
 from ._sandbox_files import _SandboxFiles
 from ._sandbox_process import _SandboxProcess
 from ._sandboxes import _Sandboxes
@@ -26,6 +27,7 @@ Images = synchronizer.wrap(_Images, name="Images", target_module=__name__)
 Multipart = synchronizer.wrap(_DiskMultipart, name="Multipart", target_module=__name__)
 Disk = synchronizer.wrap(_Disk, name="Disk", target_module=__name__)
 SandboxFiles = synchronizer.wrap(_SandboxFiles, name="SandboxFiles", target_module=__name__)
+SandboxDesktop = synchronizer.wrap(_SandboxDesktop, name="SandboxDesktop", target_module=__name__)
 SandboxProcess = synchronizer.wrap(_SandboxProcess, name="SandboxProcess", target_module=__name__)
 SandboxProcesses = synchronizer.wrap(_SandboxProcesses, name="SandboxProcesses", target_module=__name__)
 Sandbox = synchronizer.wrap(_Sandbox, name="Sandbox", target_module=__name__)

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+from ssl import SSLContext
 from dataclasses import dataclass
 from typing import Any, Literal, Optional, Union, overload
 from urllib.parse import urljoin, urlsplit, urlunsplit
@@ -12,7 +13,7 @@ from websockets.exceptions import InvalidStatus
 from . import _operations as ops
 from ._disks import _Disks
 from .git._client import _ArchilGit
-from ._http import DEFAULT_MAX_THROTTLE_WAIT, _Transport
+from ._http import DEFAULT_MAX_THROTTLE_WAIT, TlsCa, _Transport
 from ._http_core import is_handshake_rejection
 from ._images import _Images
 from ._models import ExecResult, SandboxNetwork, SandboxTerminal, completed_exec, exec_vm_body
@@ -38,9 +39,12 @@ from ._workspace import _Workspace
 from .errors import ArchilApiError
 
 
-async def _open_exec_socket(url: str, subprotocols: list[str], headers: dict[str, str]) -> ClientConnection:
+async def _open_exec_socket(
+    url: str, subprotocols: list[str], headers: dict[str, str], ssl: Optional[SSLContext] = None
+) -> ClientConnection:
     """Opens the exec endpoint's WebSocket; tests replace it."""
-    return await _websocket_connect(url, subprotocols=subprotocols, additional_headers=headers)  # type: ignore[arg-type]
+    options: dict[str, Any] = {} if ssl is None else {"ssl": ssl}
+    return await _websocket_connect(url, subprotocols=subprotocols, additional_headers=headers, **options)  # type: ignore[arg-type]
 
 
 async def _exec_stream_rejection(error: BaseException) -> Optional[Exception]:
@@ -115,12 +119,19 @@ class _Archil:
         timeout: Optional[float] = 30.0,
         max_throttle_wait: Optional[float] = None,
         git_endpoint: Optional[str] = None,
+        tls_ca: Optional[TlsCa] = None,
         _http_transport=None,
     ) -> None:
         """``git_endpoint`` is the account's git hosting endpoint for ``archil.git``,
         shown on the Archil console's Git hosting page (falls back to
         ``ARCHIL_GIT_URL``). Without it, ``archil.git`` calls raise ``ArchilGitError``
-        with code ``not_configured``."""
+        with code ``not_configured``.
+
+        ``tls_ca`` is the PEM CA certificates (a string, bytes, or a list of
+        them) to trust for this client's control-plane, S3, and streamed-exec
+        connections, in place of the system's. Include the system's
+        certificates explicitly to keep them; certificate and hostname
+        verification stay on."""
         api_key = api_key or os.environ.get("ARCHIL_API_KEY")
         region = region or os.environ.get("ARCHIL_REGION")
         if max_throttle_wait is None:
@@ -143,6 +154,7 @@ class _Archil:
             transport=_http_transport,
             timeout=timeout,
             max_throttle_wait=max_throttle_wait,
+            tls_ca=tls_ca,
         )
         # Streamed execs: a WebSocket to the control plane, authenticated as every API request is.
         exec_url = urlsplit(urljoin(control_base_url, EXEC_STREAM_PATH))
@@ -337,9 +349,12 @@ class _Archil:
         )
         if self._exec_connection is None:
             url, headers = self._exec_url, self._exec_headers
+            ssl_context = self._transport._tls[0] if self._transport._tls else None
 
             async def prepare() -> Any:
-                return lambda: _open_exec_socket(url, [PROTOCOL], headers)
+                if ssl_context is None:
+                    return lambda: _open_exec_socket(url, [PROTOCOL], headers)
+                return lambda: _open_exec_socket(url, [PROTOCOL], headers, ssl_context)
 
             self._exec_connection = ProcessConnection(
                 lambda: open_process_socket(prepare, _exec_stream_rejection),

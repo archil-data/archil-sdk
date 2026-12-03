@@ -99,6 +99,23 @@ export class Disks {
     return nextCursor ? { disks, nextCursor } : { disks };
   }
 
+  /**
+   * Iterate the account's disks a page at a time, following `nextCursor`.
+   * Each page's `nextCursor` can be saved to resume listing later. `pageSize`
+   * defaults to, and is capped at, the server's maximum page size.
+   */
+  async *listPages(opts: { cursor?: string; pageSize?: number } = {}): AsyncGenerator<DiskListPage> {
+    const limit = Math.min(opts.pageSize ?? DISK_PAGE_LIMIT, DISK_PAGE_LIMIT);
+    let cursor = opts.cursor;
+    for (;;) {
+      const page = await this.listPage({ limit, cursor });
+      yield page;
+      // A repeated cursor means no forward progress — never loop forever.
+      if (!page.nextCursor || page.nextCursor === cursor) return;
+      cursor = page.nextCursor;
+    }
+  }
+
   async get(id: string): Promise<Disk> {
     const { data } = await ops.getDisk(this._client, { params: { path: { id } } });
     return new Disk(data, this._client, this._region, this._s3BaseUrl, this._execStream);

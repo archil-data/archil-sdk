@@ -79,6 +79,18 @@ class _Disks:
                 return disks
             cursor = next_cursor
 
+    async def list_page(
+        self,
+        *,
+        limit: Optional[int] = None,
+        cursor: Optional[str] = None,
+        name: Optional[str] = None,
+    ) -> DiskPage:
+        """Fetch one page of disks. Pass the page's ``next_cursor`` back as
+        ``cursor`` for the next one; it is ``None`` on the last page."""
+        disks, next_cursor = await self._page(limit=limit, cursor=cursor, name=name)
+        return DiskPage(disks=[translate_out(d) for d in disks], next_cursor=next_cursor)
+
     async def list_pages(
         self,
         *,

@@ -281,3 +281,12 @@ def test_wait_until_ready_terminal_failure(archil, router, terminal):
     d = archil.disks.get("dsk-1")
     with pytest.raises(RuntimeError, match="terminal status"):
         d.wait_until_ready(poll_interval=0.0, timeout=10)
+
+
+def test_list_page_fetches_one_page_with_its_cursor(archil, router):
+    router.set(lambda req: ok_envelope([_disk(1), _disk(2)], next_cursor="c1"))
+    page = archil.disks.list_page(limit=2, cursor="c0", name=None)
+    assert [d.id for d in page.disks] == ["dsk-1", "dsk-2"]
+    assert page.next_cursor == "c1"
+    assert len(router.requests) == 1
+    assert router.requests[0].query == {"limit": "2", "cursor": "c0"}

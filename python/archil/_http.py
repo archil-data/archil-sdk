@@ -1,14 +1,16 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import random
+import ssl
 import sys
 import threading
 import time
 import weakref
 from dataclasses import dataclass
-from typing import Any, Optional, Union
+from typing import Any, Optional, Sequence, Union
 from urllib.parse import quote, urlsplit
 
 import httpx
@@ -71,7 +73,7 @@ class _SharedClientEntry:
 # naturally converge on synchronicity's package-wide background loop.
 _shared_cp_clients: weakref.WeakKeyDictionary[
     asyncio.AbstractEventLoop,
-    dict[tuple[str, str], _SharedClientEntry],
+    dict[tuple[str, str, str], _SharedClientEntry],
 ] = weakref.WeakKeyDictionary()
 _shared_cp_clients_lock = threading.Lock()
 
@@ -100,12 +102,28 @@ def _origin(url: str) -> str:
     return f"{parsed.scheme.lower()}://{parsed.netloc.lower()}"
 
 
+TlsCa = Union[str, bytes, Sequence[Union[str, bytes]]]
+
+
+def tls_context(ca: TlsCa) -> tuple[ssl.SSLContext, str]:
+    """An SSL context that trusts exactly the given PEM CA certificates (in place
+    of the system's), with certificate and hostname verification on, and a key
+    identifying that set of certificates."""
+    certificates = [ca] if isinstance(ca, (str, bytes)) else list(ca)
+    pem = "\n".join(c.decode("ascii") if isinstance(c, bytes) else c for c in certificates)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.load_verify_locations(cadata=pem)
+    return context, hashlib.sha256(pem.encode("ascii")).hexdigest()
+
+
 def _acquire_shared_cp_client(
     base_url: str,
     headers: dict[str, str],
-) -> tuple[httpx.AsyncClient, tuple[asyncio.AbstractEventLoop, tuple[str, str], _SharedClientEntry]]:
+    tls: Optional[tuple[ssl.SSLContext, str]] = None,
+) -> tuple[httpx.AsyncClient, tuple[asyncio.AbstractEventLoop, tuple[str, str, str], _SharedClientEntry]]:
     loop = asyncio.get_running_loop()
-    key = (_origin(base_url), headers["Authorization"])
+    # Clients that trust different CAs never share connections.
+    key = (_origin(base_url), headers["Authorization"], tls[1] if tls else "")
 
     with _shared_cp_clients_lock:
         clients = _shared_cp_clients.setdefault(loop, {})
@@ -117,6 +135,7 @@ def _acquire_shared_cp_client(
                     http2=True,
                     limits=_CONTROL_PLANE_LIMITS,
                     timeout=None,
+                    verify=tls[0] if tls else True,
                 )
             )
             clients[key] = entry
@@ -126,7 +145,7 @@ def _acquire_shared_cp_client(
 
 
 async def _release_shared_cp_client(
-    handle: tuple[asyncio.AbstractEventLoop, tuple[str, str], _SharedClientEntry],
+    handle: tuple[asyncio.AbstractEventLoop, tuple[str, str, str], _SharedClientEntry],
 ) -> None:
     loop, key, entry = handle
     should_close = False
@@ -164,8 +183,10 @@ class _Transport:
         transport: Optional[httpx.AsyncBaseTransport] = None,
         timeout: Optional[float] = DEFAULT_TIMEOUT,
         max_throttle_wait: float = DEFAULT_MAX_THROTTLE_WAIT,
+        tls_ca: Optional[TlsCa] = None,
     ) -> None:
         self._base_url = base_url.rstrip("/")
+        self._tls = tls_context(tls_ca) if tls_ca is not None else None
         self._max_throttle_wait = max_throttle_wait
         self._s3_base_url = (s3_base_url or "").rstrip("/")
         self._headers = {"Authorization": _auth_header(api_key), "User-Agent": USER_AGENT}
@@ -175,7 +196,7 @@ class _Transport:
         self._timeout = timeout
         self._cp: Optional[httpx.AsyncClient] = None
         self._cp_pool_handle: Optional[
-            tuple[asyncio.AbstractEventLoop, tuple[str, str], _SharedClientEntry]
+            tuple[asyncio.AbstractEventLoop, tuple[str, str, str], _SharedClientEntry]
         ] = None
         self._s3: Optional[httpx.AsyncClient] = None
 
@@ -185,6 +206,7 @@ class _Transport:
                 self._cp, self._cp_pool_handle = _acquire_shared_cp_client(
                     self._base_url,
                     self._headers,
+                    self._tls,
                 )
             else:
                 self._cp = httpx.AsyncClient(
@@ -207,6 +229,7 @@ class _Transport:
                 headers=self._headers,
                 transport=self._transport,
                 timeout=self._timeout,
+                verify=self._tls[0] if self._tls else True,
             )
         return self._s3
 

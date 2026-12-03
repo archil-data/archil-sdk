@@ -581,7 +581,7 @@ class _Disk:
     def agent_tools(self, *, tools: Optional[List[str]] = None) -> "AgentToolset":
         """Build a filesystem toolset for this disk that drops into popular agent
         frameworks. The returned toolset exposes ``read_file``, ``write_file``,
-        ``delete_file``, ``list_files``, ``grep``, and ``run_bash`` over the disk,
+        ``delete_file``, ``list_files``, ``glob``, ``grep``, and ``run_bash`` over the disk,
         which the tools address from a ``/`` root.
 
             agent = Agent(tools=disk.agent_tools().for_openai_agents())

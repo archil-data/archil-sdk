@@ -63,7 +63,7 @@ export function setAllowedIPs(client: ApiClient, init: CallInit<operations["setA
 }
 
 export function execDisk(client: ApiClient, init: CallInit<operations["execDisk"]>, options?: CallOptions): Promise<Schemas["ApiResponse_ExecDisk"] | Schemas["ApiResponse_ExecAccepted"]> {
-  return callOperation(client, {retry: "connect"}, init, options, (i) => client.POST("/api/disks/{id}/exec", i)) as Promise<Schemas["ApiResponse_ExecDisk"] | Schemas["ApiResponse_ExecAccepted"]>;
+  return callOperation(client, {retry: "connect",waitsForCommand: true}, init, options, (i) => client.POST("/api/disks/{id}/exec", i)) as Promise<Schemas["ApiResponse_ExecDisk"] | Schemas["ApiResponse_ExecAccepted"]>;
 }
 
 export function grepDisk(client: ApiClient, init: CallInit<operations["grepDisk"]>, options?: CallOptions): Promise<Schemas["ApiResponse_GrepDisk"]> {
@@ -75,7 +75,7 @@ export function createShareUrl(client: ApiClient, init: CallInit<operations["cre
 }
 
 export function exec(client: ApiClient, init: CallInit<operations["exec"]>, options?: CallOptions): Promise<Schemas["ApiResponse_Exec"] | Schemas["ApiResponse_ExecAccepted"]> {
-  return callOperation(client, {retry: "connect"}, init, options, (i) => client.POST("/api/exec", i)) as Promise<Schemas["ApiResponse_Exec"] | Schemas["ApiResponse_ExecAccepted"]>;
+  return callOperation(client, {retry: "connect",waitsForCommand: true}, init, options, (i) => client.POST("/api/exec", i)) as Promise<Schemas["ApiResponse_Exec"] | Schemas["ApiResponse_ExecAccepted"]>;
 }
 
 export function getImage(client: ApiClient, init: CallInit<operations["getImage"]>, options?: CallOptions): Promise<Schemas["ApiResponse_Image"]> {

@@ -130,6 +130,7 @@ function operationsTs() {
     const policy = { retry: op.retry };
     if (op.retryWithBody) policy.retryWithBody = op.retryWithBody;
     if (op.waitForCapacity) policy.waitForCapacity = true;
+    if (op.waitsForCommand) policy.waitsForCommand = true;
     lines.push(
       `export function ${id}(client: ApiClient, init: CallInit<${O}>, options?: CallOptions): Promise<${response}> {`,
       `  return callOperation(client, ${JSON.stringify(policy).replace(/"(\w+)":/g, "$1: ")}, init, options, (i) => client.${op.method}("${op.path}", i)) as Promise<${response}>;`,

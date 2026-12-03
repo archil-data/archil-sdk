@@ -92,6 +92,15 @@ def sync_usage() -> None:
         network=SandboxNetwork(egress=SandboxEgressPolicy(default="deny", allow=["pypi.org"])),
     )
     _network = sandbox.update_network(SandboxNetwork())
+    desk = client.sandboxes.create(desktop=True)
+    _desktop_token: str = desk.desktop.start()
+    _link: str = desk.desktop.share()
+    _shot: bytes = desk.desktop.screenshot()
+    _desktop_size: archil.DesktopSize = desk.desktop.size()
+    desk.desktop.click(10, 20, button="right", double=True)
+    desk.desktop.scroll("down", 2)
+    _disk_page: archil.DiskPage = client.disks.list_page(limit=10)
+    _ready: archil.Disk = disk.wait_until_ready(timeout=60)
     image: Image = client.images.build(
         source="ghcr.io/acme/app:v1", registry_auth=RegistryAuth(username="bot", password="secret"), timeout=600
     )
