@@ -5,6 +5,9 @@ import inspect
 import json
 import os
 import shlex
+import threading
+import time
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait as wait_futures
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable, Literal, Mapping, Optional, Sequence, Union
 
@@ -443,7 +446,7 @@ class AsyncClaudeManagedAgentRuntime:
             replace_failed=True,
         )
 
-    async def dispatch_work(
+    async def _prepare_dispatch(
         self,
         work: Union[ClaudeWorkItem, str, bytes, Mapping[str, Any]],
         *,
@@ -451,10 +454,7 @@ class AsyncClaudeManagedAgentRuntime:
         max_idle: Optional[str] = None,
         secret_delivery: Optional[ClaudeSecretDelivery] = None,
         env: Optional[Mapping[str, str]] = None,
-        on_output: Optional[SandboxProcessOutputHandler] = None,
-        collect_output: bool = False,
-        detach: bool = False,
-    ) -> AsyncClaudeManagedAgentRun:
+    ) -> tuple[Sandbox, ClaudeWorkItem, str, ClaudeSecretDelivery, Optional[str], Optional[dict[str, str]]]:
         item = parse_work_item(work)
         workdir = workspace_dir or self._workspace_dir
         idle = max_idle or self._max_idle
@@ -471,15 +471,7 @@ class AsyncClaudeManagedAgentRuntime:
 
         pid_file = _worker_pid_file(item.session_id)
         if await is_pid_file_running(sandbox, pid_file):
-            return AsyncClaudeManagedAgentRun(
-                sandbox=sandbox,
-                process=None,
-                work=item,
-                session_id=item.session_id,
-                environment_id=item.environment_id,
-                workspace_dir=workdir,
-                reused_process=True,
-            )
+            return sandbox, item, workdir, delivery, None, None
 
         proc_env: dict[str, str] = {
             **(dict(env) if env else {}),
@@ -507,6 +499,38 @@ class AsyncClaudeManagedAgentRuntime:
             cleanup_file=secret_file,
             pid_file=pid_file,
         )
+        return sandbox, item, workdir, delivery, command, proc_env
+
+    async def dispatch_work(
+        self,
+        work: Union[ClaudeWorkItem, str, bytes, Mapping[str, Any]],
+        *,
+        workspace_dir: Optional[str] = None,
+        max_idle: Optional[str] = None,
+        secret_delivery: Optional[ClaudeSecretDelivery] = None,
+        env: Optional[Mapping[str, str]] = None,
+        on_output: Optional[SandboxProcessOutputHandler] = None,
+        collect_output: bool = False,
+        detach: bool = False,
+    ) -> AsyncClaudeManagedAgentRun:
+        sandbox, item, workdir, delivery, command, proc_env = await self._prepare_dispatch(
+            work,
+            workspace_dir=workspace_dir,
+            max_idle=max_idle,
+            secret_delivery=secret_delivery,
+            env=env,
+        )
+        if command is None:
+            return AsyncClaudeManagedAgentRun(
+                sandbox=sandbox,
+                process=None,
+                work=item,
+                session_id=item.session_id,
+                environment_id=item.environment_id,
+                workspace_dir=workdir,
+                reused_process=True,
+            )
+
         proc = await call_async(
             sandbox.run,
             command,
@@ -603,7 +627,7 @@ class AsyncClaudeManagedAgentRuntime:
         if active:
             await asyncio.gather(*active, return_exceptions=True)
 
-    async def start_poller_sandbox(
+    async def _prepare_poller_sandbox(
         self,
         *,
         name: Optional[str] = None,
@@ -611,10 +635,7 @@ class AsyncClaudeManagedAgentRuntime:
         workspace_dir: Optional[str] = None,
         max_idle: Optional[str] = None,
         env: Optional[Mapping[str, str]] = None,
-        on_output: Optional[SandboxProcessOutputHandler] = None,
-        collect_output: bool = False,
-        detach: bool = False,
-    ) -> AsyncClaudeManagedAgentPollerSandbox:
+    ) -> tuple[Sandbox, str, str, Optional[str], Optional[dict[str, str]]]:
         env_id = self._environment_id or os.environ.get("ANTHROPIC_ENVIRONMENT_ID")
         env_key = environment_key or self._environment_key or os.environ.get("ANTHROPIC_ENVIRONMENT_KEY")
         if not env_id:
@@ -633,13 +654,7 @@ class AsyncClaudeManagedAgentRuntime:
 
         pid_file = _poller_pid_file(env_id)
         if await is_pid_file_running(sandbox, pid_file):
-            return AsyncClaudeManagedAgentPollerSandbox(
-                sandbox=sandbox,
-                process=None,
-                environment_id=env_id,
-                workspace_dir=workdir,
-                reused_process=True,
-            )
+            return sandbox, env_id, workdir, None, None
 
         proc_env: dict[str, str] = {
             **(dict(env) if env else {}),
@@ -658,6 +673,36 @@ class AsyncClaudeManagedAgentRuntime:
             extra_args=self._extra_args,
             pid_file=pid_file,
         )
+        return sandbox, env_id, workdir, command, proc_env
+
+    async def start_poller_sandbox(
+        self,
+        *,
+        name: Optional[str] = None,
+        environment_key: Optional[str] = None,
+        workspace_dir: Optional[str] = None,
+        max_idle: Optional[str] = None,
+        env: Optional[Mapping[str, str]] = None,
+        on_output: Optional[SandboxProcessOutputHandler] = None,
+        collect_output: bool = False,
+        detach: bool = False,
+    ) -> AsyncClaudeManagedAgentPollerSandbox:
+        sandbox, env_id, workdir, command, proc_env = await self._prepare_poller_sandbox(
+            name=name,
+            environment_key=environment_key,
+            workspace_dir=workspace_dir,
+            max_idle=max_idle,
+            env=env,
+        )
+        if command is None:
+            return AsyncClaudeManagedAgentPollerSandbox(
+                sandbox=sandbox,
+                process=None,
+                environment_id=env_id,
+                workspace_dir=workdir,
+                reused_process=True,
+            )
+
         proc = await call_async(
             sandbox.run,
             command,
@@ -951,19 +996,115 @@ class ClaudeManagedAgentRuntime:
         collect_output: bool = False,
         detach: bool = False,
     ) -> ClaudeManagedAgentRun:
-        run = asyncio.run(
-            self._async.dispatch_work(
+        sandbox, item, workdir, delivery, command, proc_env = asyncio.run(
+            self._async._prepare_dispatch(
                 work,
                 workspace_dir=workspace_dir,
                 max_idle=max_idle,
                 secret_delivery=secret_delivery,
                 env=env,
-                on_output=on_output,
-                collect_output=collect_output,
-                detach=detach,
             )
         )
-        return _to_sync_run(run)
+        if command is None:
+            return ClaudeManagedAgentRun(
+                sandbox=sandbox,
+                process=None,
+                work=item,
+                session_id=item.session_id,
+                environment_id=item.environment_id,
+                workspace_dir=workdir,
+                reused_process=True,
+            )
+
+        # Start the long-lived process synchronously on the SDK's persistent loop
+        # (never inside a temporary asyncio.run() loop that closes on return).
+        proc = sandbox.run(
+            command,
+            cwd=workdir,
+            env=proc_env,
+            on_output=on_output,
+            collect_output=collect_output,
+        )
+        if delivery == "stdin":
+            proc.send_input(f"{json.dumps(item.to_dict())}\n")
+            proc.close_stdin()
+
+        run = ClaudeManagedAgentRun(
+            sandbox=sandbox,
+            process=proc,
+            work=item,
+            session_id=item.session_id,
+            environment_id=item.environment_id,
+            workspace_dir=workdir,
+            reused_process=False,
+        )
+        if detach:
+            run.detach()
+        return run
+
+    def run_poller(
+        self,
+        *,
+        max_concurrency: int = 4,
+        poll_delay_seconds: float = 1.0,
+        stop_event: Optional[threading.Event] = None,
+        apply_idle_action: bool = True,
+        on_work: Optional[Callable[[ClaudeManagedAgentRun], None]] = None,
+        on_error: Optional[Callable[[Exception, Optional[ClaudeWorkItem]], None]] = None,
+    ) -> None:
+        """Continuously poll the self-hosted environment queue and dispatch each
+        claimed work item to its session's Archil sandbox."""
+        limit = max(1, max_concurrency)
+        delay = max(0.0, poll_delay_seconds)
+        active: set[Future[None]] = set()
+
+        def _handle(item: ClaudeWorkItem) -> None:
+            try:
+                run = self.dispatch_work(item)
+                if on_work is not None:
+                    on_work(run)
+                if not run.reused_process:
+                    run.wait()
+                    if apply_idle_action and self._async._on_idle != "keep-alive":
+                        try:
+                            if self._async._on_idle == "pause":
+                                run.pause()
+                            elif self._async._on_idle == "stop":
+                                run.stop()
+                        except Exception:
+                            pass
+            except Exception as exc:
+                if on_error is not None:
+                    on_error(exc, item)
+
+        with ThreadPoolExecutor(max_workers=limit) as pool:
+            while not (stop_event and stop_event.is_set()):
+                if len(active) >= limit:
+                    done, active = wait_futures(active, return_when=FIRST_COMPLETED)
+                    for fut in done:
+                        fut.result()
+                    continue
+
+                try:
+                    work = self.work_client.poll()
+                except Exception as exc:
+                    if stop_event and stop_event.is_set():
+                        break
+                    if on_error is not None:
+                        on_error(exc, None)
+                    _sleep_or_stop_sync(delay, stop_event)
+                    continue
+
+                if work is None:
+                    _sleep_or_stop_sync(delay, stop_event)
+                    continue
+
+                fut = pool.submit(_handle, work)
+                active.add(fut)
+                active = {f for f in active if not f.done()}
+
+            if active:
+                wait_futures(active)
 
     def start_poller_sandbox(
         self,
@@ -977,25 +1118,41 @@ class ClaudeManagedAgentRuntime:
         collect_output: bool = False,
         detach: bool = False,
     ) -> ClaudeManagedAgentPollerSandbox:
-        poller = asyncio.run(
-            self._async.start_poller_sandbox(
+        sandbox, env_id, workdir, command, proc_env = asyncio.run(
+            self._async._prepare_poller_sandbox(
                 name=name,
                 environment_key=environment_key,
                 workspace_dir=workspace_dir,
                 max_idle=max_idle,
                 env=env,
-                on_output=on_output,
-                collect_output=collect_output,
-                detach=detach,
             )
         )
-        return ClaudeManagedAgentPollerSandbox(
-            sandbox=poller.sandbox,
-            process=poller.process,
-            environment_id=poller.environment_id,
-            workspace_dir=poller.workspace_dir,
-            reused_process=poller.reused_process,
+        if command is None:
+            return ClaudeManagedAgentPollerSandbox(
+                sandbox=sandbox,
+                process=None,
+                environment_id=env_id,
+                workspace_dir=workdir,
+                reused_process=True,
+            )
+
+        proc = sandbox.run(
+            command,
+            cwd=workdir,
+            env=proc_env,
+            on_output=on_output,
+            collect_output=collect_output,
         )
+        handle = ClaudeManagedAgentPollerSandbox(
+            sandbox=sandbox,
+            process=proc,
+            environment_id=env_id,
+            workspace_dir=workdir,
+            reused_process=False,
+        )
+        if detach:
+            handle.detach()
+        return handle
 
     def pause(self, session_id: str) -> Optional[Sandbox]:
         return asyncio.run(self._async.pause(session_id))
@@ -1062,3 +1219,12 @@ async def _sleep_or_stop(seconds: float, stop_event: Optional[asyncio.Event]) ->
         await asyncio.wait_for(stop_event.wait(), timeout=seconds)
     except asyncio.TimeoutError:
         pass
+
+
+def _sleep_or_stop_sync(seconds: float, stop_event: Optional[threading.Event]) -> None:
+    if seconds <= 0:
+        return
+    if stop_event is None:
+        time.sleep(seconds)
+        return
+    stop_event.wait(seconds)

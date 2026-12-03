@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import hmac
@@ -338,3 +339,36 @@ async def test_async_runtime_webhook_lifecycle() -> None:
     res_fail = await runtime.handle_webhook(failed_body, _sign(failed_body, secret), now_seconds=1750287020)
     assert res_fail.action == "stopped"
     assert state.status == "stopped"
+
+
+def test_sync_connect_starts_process_outside_temporary_event_loop() -> None:
+    client = _fake_client()
+    orig_create = client.sandboxes.create
+
+    def _guarded_create(**kwargs: Any) -> _FakeSandbox:
+        sb = orig_create(**kwargs)
+        orig_run = sb.run
+
+        class _SyncOnlyRun:
+            def __call__(self, *args: Any, **kw: Any) -> _FakeProcess:
+                assert asyncio._get_running_loop() is None
+                return orig_run(*args, **kw)
+
+            async def aio(self, *args: Any, **kw: Any) -> _FakeProcess:
+                raise AssertionError("sync connect() must not start long-lived processes via .aio")
+
+        sb.run = _SyncOnlyRun()  # type: ignore[method-assign]
+        return sb
+
+    client.sandboxes.create = _guarded_create
+    runtime = OpenAIManagedAgentRuntime(client=client, executor_api_key="sk-exec", codex_package=None)
+    session = runtime.connect(
+        {
+            "session_id": "sess_sync",
+            "environment_id": "ccarenv_sync",
+            "remote_url": "https://api.openai.com/v1/agents/api",
+        }
+    )
+    assert session.reused_process is False
+    session.wait()
+    session.detach()

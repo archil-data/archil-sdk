@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Mapping, Optional, Union
 from urllib.parse import quote
 
@@ -39,12 +39,15 @@ class ClaudeWorkItem:
     latest_heartbeat_at: Optional[str] = None
     secret: Optional[Union[dict[str, Any], str]] = None
     metadata: Optional[dict[str, Any]] = None
+    raw: Optional[dict[str, Any]] = field(default=None, repr=False, compare=False)
 
     @property
     def session_id(self) -> str:
         return str(self.data["id"])
 
     def to_dict(self) -> dict[str, Any]:
+        if self.raw is not None:
+            return dict(self.raw)
         out: dict[str, Any] = {
             "id": self.id,
             "type": self.type,
@@ -120,6 +123,7 @@ def parse_work_item(raw: Union[ClaudeWorkItem, str, bytes, Mapping[str, Any]]) -
         latest_heartbeat_at=obj.get("latest_heartbeat_at"),
         secret=secret,
         metadata=dict(metadata) if isinstance(metadata, Mapping) else None,
+        raw=dict(obj),
     )
 
 

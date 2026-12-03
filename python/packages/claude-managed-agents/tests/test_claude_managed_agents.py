@@ -5,6 +5,7 @@ import base64
 import hashlib
 import hmac
 import json
+import threading
 from dataclasses import dataclass, field
 from types import SimpleNamespace
 from typing import Any, Optional
@@ -498,3 +499,72 @@ def test_poller_sandbox_is_idempotent_and_webhook_matches_session_id() -> None:
     assert missed.handled is False
     assert missed.action == "ignored"
     assert missed.session_id == "sess_missing"
+
+
+def test_sync_run_poller_stdin_extra_fields_and_sync_process_launch() -> None:
+    client = _fake_client()
+    stop_event = threading.Event()
+    work_with_extras = {
+        **SAMPLE_WORK,
+        "extra_worker_flag": "keep-me",
+        "nullable_field": None,
+    }
+    polls = 0
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        nonlocal polls
+        polls += 1
+        if polls == 1:
+            return httpx.Response(200, json=work_with_extras)
+        stop_event.set()
+        return httpx.Response(204)
+
+    # Guard that sync dispatch_work and start_poller_sandbox invoke sandbox.run() synchronously
+    # rather than .aio on a temporary asyncio.run() loop that closes before wait()/detach().
+    orig_create = client.sandboxes.create
+
+    def _guarded_create(**kwargs: Any) -> _FakeSandbox:
+        sb = orig_create(**kwargs)
+        orig_run = sb.run
+
+        class _SyncOnlyRun:
+            def __call__(self, *args: Any, **kw: Any) -> _FakeProcess:
+                assert asyncio._get_running_loop() is None
+                return orig_run(*args, **kw)
+
+            async def aio(self, *args: Any, **kw: Any) -> _FakeProcess:
+                raise AssertionError("sync runtime must not start long-lived processes via .aio")
+
+        sb.run = _SyncOnlyRun()  # type: ignore[method-assign]
+        return sb
+
+    client.sandboxes.create = _guarded_create
+
+    runtime = ClaudeManagedAgentRuntime(
+        client=client,
+        environment_id="env_123",
+        environment_key="sk-ant-oat01-key",
+        secret_delivery="stdin",
+        install_ant=False,
+        http_client=httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+
+    seen_ids: list[str] = []
+    runtime.run_poller(
+        stop_event=stop_event,
+        poll_delay_seconds=0.0,
+        on_work=lambda run: seen_ids.append(run.work.id),
+    )
+    assert seen_ids == ["work_abc"]
+    state = client.sandboxes.store[runtime.sandbox_name("sess_xyz")]
+    assert state.status == "paused"
+    worker_launch = [c for c in state.run_calls if "beta:worker run" in c["command"]][0]
+    assert worker_launch["stdin_closed"] is True
+    stdin_payload = json.loads("".join(worker_launch["stdin"]))
+    assert stdin_payload["extra_worker_flag"] == "keep-me"
+    assert "nullable_field" in stdin_payload and stdin_payload["nullable_field"] is None
+
+    poller = runtime.start_poller_sandbox()
+    assert poller.reused_process is False
+    poller.wait()
+    poller.detach()
