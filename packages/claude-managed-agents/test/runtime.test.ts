@@ -244,19 +244,21 @@ describe("ClaudeManagedAgentRuntime", () => {
     const launch = state.runCalls[0]!;
     expect(launch.env?.ANTHROPIC_ENVIRONMENT_KEY).toBeUndefined();
     expect(launch.env?.ANTHROPIC_API_KEY).toBeUndefined();
+    expect(launch.env?.ANTHROPIC_WORK_SECRET).toBeUndefined();
     expect(launch.env?.ANTHROPIC_ENVIRONMENT_ID).toBe("env_123");
     expect(launch.env?.ANTHROPIC_SESSION_ID).toBe("sess_xyz");
     expect(launch.env?.ANTHROPIC_WORK_ID).toBe("work_abc");
-    const secretFile = launch.env?.ANTHROPIC_WORK_SECRET_FILE;
-    expect(secretFile).toBeTruthy();
-    expect(state.writtenFiles.get(secretFile!)).toEqual({
+    const [[secretFile, secretEntry]] = [...state.writtenFiles.entries()];
+    expect(secretFile).toMatch(/^\/tmp\/\.archil-claude-work-[0-9a-f]+\.secret$/);
+    expect(secretEntry).toEqual({
       content: JSON.stringify({ sessions_token: "scoped_token_only" }),
       mode: 0o600,
     });
-    expect(launch.command).toContain("trap ");
-    expect(launch.command).toContain(secretFile!);
-    expect(launch.command).toContain("EXIT INT TERM;");
-    expect(launch.command).toContain("'ant' beta:worker run --environment-id 'env_123' --workdir '/workspace'");
+    expect(launch.command).toContain(`ANTHROPIC_WORK_SECRET=$(cat '${secretFile}')`);
+    expect(launch.command).toContain(`rm -f '${secretFile}'`);
+    expect(launch.command).toContain("export ANTHROPIC_WORK_SECRET");
+    expect(launch.command).toContain("exec 'ant' beta:worker run --environment-id 'env_123' --workdir '/workspace'");
+    expect(launch.command).not.toContain("wait ");
 
     // A second dispatch while the worker is still running reuses it instead of launching a duplicate.
     const second = await runtime.dispatchWork(sampleWork);
@@ -295,7 +297,8 @@ describe("ClaudeManagedAgentRuntime", () => {
     await runtime.dispatchWork(sampleWork);
     const state = fake.sandboxes.get(runtime.sandboxName("sess_xyz"))!;
     const launch = state.runCalls[0]!;
-    expect(launch.env?.ANTHROPIC_WORK_SECRET_FILE).toBeUndefined();
+    expect(state.writtenFiles.size).toBe(0);
+    expect(launch.command).not.toContain("ANTHROPIC_WORK_SECRET=");
     expect(launch.stdinClosed).toBe(true);
     expect(JSON.parse(launch.stdin.join(""))).toEqual(sampleWork);
   });

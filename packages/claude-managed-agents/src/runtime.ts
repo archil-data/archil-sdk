@@ -473,7 +473,6 @@ export class ClaudeManagedAgentRuntime {
         mode: 0o600,
         abortSignal: options.abortSignal,
       });
-      env.ANTHROPIC_WORK_SECRET_FILE = secretFilePath;
     }
 
     const command = buildAntWorkerRunCommand({
@@ -483,7 +482,7 @@ export class ClaudeManagedAgentRuntime {
       maxIdle,
       logFormat: this.logFormat,
       extraArgs: this.extraArgs,
-      cleanupFile: secretFilePath,
+      secretFile: secretFilePath,
       pidFile,
     });
 
@@ -923,7 +922,12 @@ export function buildAntWorkerRunCommand(options: {
   maxIdle?: string;
   logFormat?: "text" | "json";
   extraArgs?: ReadonlyArray<string>;
-  cleanupFile?: string;
+  /**
+   * Path to a `0600` file holding the scoped work secret. The guest shell reads
+   * it into `ANTHROPIC_WORK_SECRET`, immediately removes the file, and `exec`s
+   * `ant beta:worker run` directly.
+   */
+  secretFile?: string;
   pidFile?: string;
 }): string {
   const binary = options.binary ?? DEFAULT_ANT_BINARY;
@@ -942,18 +946,19 @@ export function buildAntWorkerRunCommand(options: {
     ...(options.extraArgs ?? []).map(shellQuote),
   ];
   const workerCmd = args.join(" ");
-  if (!options.cleanupFile) {
-    if (!options.pidFile) return `exec ${workerCmd}`;
-    return `echo $$ > ${shellQuote(options.pidFile)} && exec ${workerCmd}`;
+  const execParts: string[] = [];
+  if (options.pidFile) {
+    execParts.push(`echo $$ > ${shellQuote(options.pidFile)}`);
   }
-  const cleanupTargets = [shellQuote(options.cleanupFile)];
-  if (options.pidFile) cleanupTargets.push(shellQuote(options.pidFile));
-  const cleanupCmd = shellQuote(`rm -f ${cleanupTargets.join(" ")}`);
-  if (!options.pidFile) {
-    return `trap ${cleanupCmd} EXIT INT TERM; ${workerCmd}`;
+  execParts.push(`exec ${workerCmd}`);
+  const launchCmd = execParts.join(" && ");
+
+  if (!options.secretFile) {
+    return launchCmd;
   }
-  const qPid = shellQuote(options.pidFile);
-  return `trap ${cleanupCmd} EXIT INT TERM; ${workerCmd} & pid=$!; echo "$pid" > ${qPid}; wait "$pid"`;
+  const qSecret = shellQuote(options.secretFile);
+  const cleanupTrap = shellQuote(`rm -f ${qSecret}`);
+  return `trap ${cleanupTrap} EXIT; ANTHROPIC_WORK_SECRET=$(cat ${qSecret}) && rm -f ${qSecret} && export ANTHROPIC_WORK_SECRET && ${launchCmd}`;
 }
 
 /** Build the command line for `ant beta:worker poll`. */

@@ -99,7 +99,7 @@ def build_ant_worker_run_command(
     max_idle: str = DEFAULT_MAX_IDLE,
     log_format: ClaudeLogFormat = DEFAULT_LOG_FORMAT,
     extra_args: Sequence[str] = (),
-    cleanup_file: Optional[str] = None,
+    secret_file: Optional[str] = None,
     pid_file: Optional[str] = None,
 ) -> str:
     """Build the command line for ``ant beta:worker run``."""
@@ -118,18 +118,21 @@ def build_ant_worker_run_command(
         *(shlex.quote(arg) for arg in extra_args),
     ]
     worker_cmd = " ".join(parts)
-    if not cleanup_file:
-        if not pid_file:
-            return f"exec {worker_cmd}"
-        return f"echo $$ > {shlex.quote(pid_file)} && exec {worker_cmd}"
-    cleanup_targets = [shlex.quote(cleanup_file)]
+    exec_parts: list[str] = []
     if pid_file:
-        cleanup_targets.append(shlex.quote(pid_file))
-    cleanup_cmd = shlex.quote(f"rm -f {' '.join(cleanup_targets)}")
-    if not pid_file:
-        return f"trap {cleanup_cmd} EXIT INT TERM; {worker_cmd}"
-    q_pid = shlex.quote(pid_file)
-    return f'trap {cleanup_cmd} EXIT INT TERM; {worker_cmd} & pid=$!; echo "$pid" > {q_pid}; wait "$pid"'
+        exec_parts.append(f"echo $$ > {shlex.quote(pid_file)}")
+    exec_parts.append(f"exec {worker_cmd}")
+    launch_cmd = " && ".join(exec_parts)
+
+    if not secret_file:
+        return launch_cmd
+    q_secret = shlex.quote(secret_file)
+    cleanup_trap = shlex.quote(f"rm -f {q_secret}")
+    return (
+        f"trap {cleanup_trap} EXIT; "
+        f"ANTHROPIC_WORK_SECRET=$(cat {q_secret}) && rm -f {q_secret} && "
+        f"export ANTHROPIC_WORK_SECRET && {launch_cmd}"
+    )
 
 
 def build_ant_worker_poll_command(
@@ -487,7 +490,6 @@ class AsyncClaudeManagedAgentRuntime:
             secret_file = f"/tmp/.archil-claude-work-{short_hash(item.id)}.secret"
             payload_str = item.secret if isinstance(item.secret, str) else json.dumps(item.secret)
             await call_async(sandbox.files.write, secret_file, payload_str, mode=0o600)
-            proc_env["ANTHROPIC_WORK_SECRET_FILE"] = secret_file
 
         command = build_ant_worker_run_command(
             binary=self._ant_binary,
@@ -496,7 +498,7 @@ class AsyncClaudeManagedAgentRuntime:
             max_idle=idle,
             log_format=self._log_format,
             extra_args=self._extra_args,
-            cleanup_file=secret_file,
+            secret_file=secret_file,
             pid_file=pid_file,
         )
         return sandbox, item, workdir, delivery, command, proc_env

@@ -67,7 +67,8 @@ jobs:
             (
               cd "$dir"
               uv venv
-              uv pip install -e ../.. -e '.[dev]'
+              uv pip install -e '../..[dev]'
+              uv pip install --no-deps -e .
               uv run --no-sync pytest -q
               uv run --no-sync ruff check .
               uv run --no-sync mypy "$mod" tests

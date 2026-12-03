@@ -337,13 +337,22 @@ def test_sync_dispatch_work_least_privilege_secret_file() -> None:
     worker_launch = [c for c in state.run_calls if "beta:worker run" in c["command"]][0]
     assert "ANTHROPIC_ENVIRONMENT_KEY" not in worker_launch["env"]
     assert "ANTHROPIC_API_KEY" not in worker_launch["env"]
+    assert "ANTHROPIC_WORK_SECRET" not in worker_launch["env"]
     assert worker_launch["env"]["ANTHROPIC_ENVIRONMENT_ID"] == "env_123"
     assert worker_launch["env"]["ANTHROPIC_SESSION_ID"] == "sess_xyz"
     assert worker_launch["env"]["ANTHROPIC_WORK_ID"] == "work_abc"
-    secret_file = worker_launch["env"]["ANTHROPIC_WORK_SECRET_FILE"]
-    assert state.written_files[secret_file] == json.dumps({"sessions_token": "scoped_secret_only"})
+    assert len(state.written_files) == 1
+    secret_file, secret_content = next(iter(state.written_files.items()))
+    assert secret_content == json.dumps({"sessions_token": "scoped_secret_only"})
     assert state.written_modes[secret_file] == 0o600
-    assert "trap " in worker_launch["command"] and secret_file in worker_launch["command"]
+    assert f"ANTHROPIC_WORK_SECRET=$(cat {secret_file})" in worker_launch["command"] or (
+        f"ANTHROPIC_WORK_SECRET=$(cat '{secret_file}')" in worker_launch["command"]
+    )
+    assert "export ANTHROPIC_WORK_SECRET" in worker_launch["command"]
+    assert "exec ant beta:worker run" in worker_launch["command"] or (
+        "exec 'ant' beta:worker run" in worker_launch["command"]
+    )
+    assert "wait " not in worker_launch["command"]
 
     # Second dispatch while worker is still alive reuses it without spawning a second worker.
     second = runtime.dispatch_work(SAMPLE_WORK)
