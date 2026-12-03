@@ -41,8 +41,9 @@ await disk.putObject("notes/hello.txt", "hello from disk");
 const text = new TextDecoder().decode(await disk.getObject("notes/hello.txt"));
 
 // Run a command with the disk mounted at /mnt/archil
-const result = await disk.exec("cat notes/hello.txt && ls -la");
-console.log(result.stdout, result.exitCode);
+const proc = await disk.exec("cat notes/hello.txt && ls -la", { stream: true });
+for await (const { data } of proc.output) process.stdout.write(data);
+const { exitCode } = await proc.wait();
 
 // Start a persistent sandbox and run a command in it
 const sandbox = await archil.createSandbox({ name: "dev" });

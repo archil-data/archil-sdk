@@ -35,6 +35,8 @@ To work with several accounts or regions in one process, create clients with
 ## Quickstart
 
 ```python
+import sys
+
 import archil
 
 # Create a disk, or open an existing one with archil.get_disk("dsk-...")
@@ -45,8 +47,10 @@ disk.put_object("notes/hello.txt", "hello from python")
 text = disk.get_object("notes/hello.txt").decode()
 
 # Run a command with the disk mounted at /mnt/archil
-result = disk.exec("cat notes/hello.txt && ls -la")
-print(result.stdout, result.exit_code)
+proc = disk.exec("cat notes/hello.txt && ls -la", stream=True)
+for chunk in proc.output():
+    sys.stdout.buffer.write(chunk.data)
+exit_code = proc.wait().exit_code
 
 # Start a persistent sandbox and run a command in it
 sandbox = archil.create_sandbox(name="dev")
