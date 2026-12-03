@@ -39,6 +39,11 @@ function createFakeArchil(initial: FakeSandboxState[] = []) {
       get labels() {
         return state.labels;
       },
+      files: {
+        async mkdir(path: string) {
+          state.execCalls.push({ command: `mkdir -p ${path}` });
+        },
+      },
       async exec(command: string, opts?: { cwd?: string }): Promise<SandboxProcessResult> {
         state.execCalls.push({ command, cwd: opts?.cwd });
         if (command.startsWith("command -v ")) {

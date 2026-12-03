@@ -8,7 +8,6 @@ import {
 } from "disk";
 import {
   deleteSandbox,
-  ensureDirectory,
   ensureSandboxRunning,
   ensureSessionSandbox,
   ensureTemplateSandbox,
@@ -291,7 +290,7 @@ export class OpenAIManagedAgentRuntime {
         },
       },
       prepare: async (created) => {
-        await ensureDirectory(created, this.workspaceDir, { abortSignal: options.abortSignal });
+        await created.files.mkdir(this.workspaceDir, { abortSignal: options.abortSignal });
         await this.ensureCodexInstalled(created);
         await runSetupCommandsOnce(created, this.setupCommands, {
           cwd: this.workspaceDir,
@@ -317,7 +316,7 @@ export class OpenAIManagedAgentRuntime {
     const sandboxName = target.name ?? this.sandboxName(target.sessionId ?? target.environmentId);
 
     const sandbox = await this.ensureSandbox(sandboxName, target, options.abortSignal);
-    await ensureDirectory(sandbox, workspaceDir, { abortSignal: options.abortSignal });
+    await sandbox.files.mkdir(workspaceDir, { abortSignal: options.abortSignal });
     await this.ensureCodexInstalled(sandbox);
     await runSetupCommandsOnce(sandbox, this.setupCommands, {
       cwd: workspaceDir,

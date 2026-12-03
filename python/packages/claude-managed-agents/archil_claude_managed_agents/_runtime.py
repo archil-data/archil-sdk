@@ -21,7 +21,6 @@ from archil._internal.sandbox import (
     GONE_SANDBOX_STATUSES,
     call_async,
     delete_sandbox,
-    ensure_directory,
     ensure_sandbox_running,
     ensure_session_sandbox,
     ensure_template_sandbox,
@@ -427,7 +426,7 @@ class AsyncClaudeManagedAgentRuntime:
         labels = {**(self._sandbox_settings.get("labels") or {}), "archil.managed_agent": "claude-template"}
 
         async def _prepare(created: Sandbox) -> None:
-            await ensure_directory(created, self._workspace_dir)
+            await call_async(created.files.mkdir, self._workspace_dir)
             await self._ensure_ant_installed(created)
             await run_setup_commands_once(
                 created,
@@ -466,7 +465,7 @@ class AsyncClaudeManagedAgentRuntime:
             environment_id=item.environment_id,
             session_id=item.session_id,
         )
-        await ensure_directory(sandbox, workdir)
+        await call_async(sandbox.files.mkdir, workdir)
         await self._ensure_ant_installed(sandbox)
         await run_setup_commands_once(sandbox, self._setup_commands, sentinel_path=_SETUP_SENTINEL, cwd=workdir)
 
@@ -495,7 +494,7 @@ class AsyncClaudeManagedAgentRuntime:
         if delivery == "file" and item.secret is not None:
             secret_file = f"/tmp/.archil-claude-work-{short_hash(item.id)}.secret"
             payload_str = item.secret if isinstance(item.secret, str) else json.dumps(item.secret)
-            await self._write_secret_file(sandbox, secret_file, payload_str)
+            await call_async(sandbox.files.write, secret_file, payload_str, mode=0o600)
             proc_env["ANTHROPIC_WORK_SECRET_FILE"] = secret_file
 
         command = build_ant_worker_run_command(
@@ -628,7 +627,7 @@ class AsyncClaudeManagedAgentRuntime:
         idle = max_idle or self._max_idle
 
         sandbox = await self._ensure_sandbox(sandbox_name, environment_id=env_id)
-        await ensure_directory(sandbox, workdir)
+        await call_async(sandbox.files.mkdir, workdir)
         await self._ensure_ant_installed(sandbox)
         await run_setup_commands_once(sandbox, self._setup_commands, sentinel_path=_SETUP_SENTINEL, cwd=workdir)
 
@@ -886,16 +885,6 @@ class AsyncClaudeManagedAgentRuntime:
             return
         install = await call_async(sandbox.exec, build_ant_install_command(self._ant_version))
         expect_exit_zero(install, f"install ant CLI v{self._ant_version}")
-
-    async def _write_secret_file(self, sandbox: Sandbox, path: str, content: str) -> None:
-        proc = await call_async(sandbox.run, f"umask 077 && cat > {shlex.quote(path)}")
-        try:
-            await call_async(proc.send_input, content.encode("utf-8"))
-            await call_async(proc.close_stdin)
-            result = await call_async(proc.wait)
-            expect_exit_zero(result, f"write scoped work secret file {path}")
-        finally:
-            await call_async(proc.disconnect)
 
 
 class ClaudeManagedAgentRuntime:

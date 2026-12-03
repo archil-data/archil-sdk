@@ -80,10 +80,26 @@ class _FakeSandbox:
     setup_done: bool = False
     worker_running: bool = False
     written_files: dict[str, str] = field(default_factory=dict)
+    written_modes: dict[str, Optional[int]] = field(default_factory=dict)
     exec_calls: list[dict[str, Any]] = field(default_factory=list)
     run_calls: list[dict[str, Any]] = field(default_factory=list)
     disconnected: int = 0
     store: dict[str, "_FakeSandbox"] = field(default_factory=dict)
+
+    @property
+    def files(self) -> Any:
+        sandbox = self
+
+        class _FakeFiles:
+            def mkdir(self, path: str) -> None:
+                sandbox.exec_calls.append({"command": f"mkdir -p {path}", "cwd": None})
+
+            def write(self, path: str, content: str | bytes, *, mode: Optional[int] = None) -> None:
+                text = content.decode("utf-8") if isinstance(content, bytes) else content
+                sandbox.written_files[path] = text
+                sandbox.written_modes[path] = mode
+
+        return _FakeFiles()
 
     def exec(self, command: str, *, cwd: Optional[str] = None, **kwargs: Any) -> SandboxProcessResult:
         self.exec_calls.append({"command": command, "cwd": cwd})
@@ -325,6 +341,7 @@ def test_sync_dispatch_work_least_privilege_secret_file() -> None:
     assert worker_launch["env"]["ANTHROPIC_WORK_ID"] == "work_abc"
     secret_file = worker_launch["env"]["ANTHROPIC_WORK_SECRET_FILE"]
     assert state.written_files[secret_file] == json.dumps({"sessions_token": "scoped_secret_only"})
+    assert state.written_modes[secret_file] == 0o600
     assert "trap " in worker_launch["command"] and secret_file in worker_launch["command"]
 
     # Second dispatch while worker is still alive reuses it without spawning a second worker.

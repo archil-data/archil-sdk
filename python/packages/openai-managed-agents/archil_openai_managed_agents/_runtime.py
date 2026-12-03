@@ -19,7 +19,6 @@ from archil._internal.sandbox import (
     GONE_SANDBOX_STATUSES,
     call_async,
     delete_sandbox,
-    ensure_directory,
     ensure_sandbox_running,
     ensure_session_sandbox,
     ensure_template_sandbox,
@@ -251,7 +250,7 @@ class AsyncOpenAIManagedAgentRuntime:
         labels = {**(self._sandbox_settings.get("labels") or {}), "archil.managed_agent": "openai-template"}
 
         async def _prepare(created: Sandbox) -> None:
-            await ensure_directory(created, self._workspace_dir)
+            await call_async(created.files.mkdir, self._workspace_dir)
             await self._ensure_codex_installed(created)
             await run_setup_commands_once(
                 created,
@@ -285,7 +284,7 @@ class AsyncOpenAIManagedAgentRuntime:
         name = resolved.name or self.sandbox_name(resolved.session_id or resolved.environment_id)
 
         sandbox = await self._ensure_sandbox(name, resolved)
-        await ensure_directory(sandbox, workdir)
+        await call_async(sandbox.files.mkdir, workdir)
         await self._ensure_codex_installed(sandbox)
         await run_setup_commands_once(sandbox, self._setup_commands, sentinel_path=_SETUP_SENTINEL, cwd=workdir)
 

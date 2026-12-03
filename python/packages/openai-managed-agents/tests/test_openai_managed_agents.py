@@ -64,6 +64,16 @@ class _FakeSandbox:
     disconnected: int = 0
     store: dict[str, "_FakeSandbox"] = field(default_factory=dict)
 
+    @property
+    def files(self) -> Any:
+        sandbox = self
+
+        class _FakeFiles:
+            def mkdir(self, path: str) -> None:
+                sandbox.exec_calls.append({"command": f"mkdir -p {path}", "cwd": None})
+
+        return _FakeFiles()
+
     def exec(self, command: str, *, cwd: Optional[str] = None, **kwargs: Any) -> SandboxProcessResult:
         self.exec_calls.append({"command": command, "cwd": cwd})
         if command.startswith("command -v "):

@@ -8,7 +8,6 @@ import {
 } from "disk";
 import {
   deleteSandbox,
-  ensureDirectory,
   ensureSandboxRunning,
   ensureSessionSandbox,
   ensureTemplateSandbox,
@@ -401,7 +400,7 @@ export class ClaudeManagedAgentRuntime {
         },
       },
       prepare: async (created) => {
-        await ensureDirectory(created, this.workspaceDir, { abortSignal: options.abortSignal });
+        await created.files.mkdir(this.workspaceDir, { abortSignal: options.abortSignal });
         await this.ensureAntInstalled(created);
         await runSetupCommandsOnce(created, this.setupCommands, {
           cwd: this.workspaceDir,
@@ -435,7 +434,7 @@ export class ClaudeManagedAgentRuntime {
       { sessionId, environmentId },
       options.abortSignal,
     );
-    await ensureDirectory(sandbox, workspaceDir, { abortSignal: options.abortSignal });
+    await sandbox.files.mkdir(workspaceDir, { abortSignal: options.abortSignal });
     await this.ensureAntInstalled(sandbox);
     await runSetupCommandsOnce(sandbox, this.setupCommands, {
       cwd: workspaceDir,
@@ -470,8 +469,9 @@ export class ClaudeManagedAgentRuntime {
       secretFilePath = `/tmp/.archil-claude-work-${shortHash(work.id)}.secret`;
       const secretPayload =
         typeof work.secret === "string" ? work.secret : JSON.stringify(work.secret);
-      await sandbox.files.uploadFile(new TextEncoder().encode(secretPayload), secretFilePath, {
+      await sandbox.files.write(secretFilePath, secretPayload, {
         mode: 0o600,
+        abortSignal: options.abortSignal,
       });
       env.ANTHROPIC_WORK_SECRET_FILE = secretFilePath;
     }
@@ -594,7 +594,7 @@ export class ClaudeManagedAgentRuntime {
     const maxIdle = options.maxIdle ?? this.maxIdle;
 
     const sandbox = await this.ensureSandbox(name, { environmentId }, options.abortSignal);
-    await ensureDirectory(sandbox, workspaceDir, { abortSignal: options.abortSignal });
+    await sandbox.files.mkdir(workspaceDir, { abortSignal: options.abortSignal });
     await this.ensureAntInstalled(sandbox);
     await runSetupCommandsOnce(sandbox, this.setupCommands, {
       cwd: workspaceDir,

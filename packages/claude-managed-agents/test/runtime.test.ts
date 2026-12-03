@@ -41,9 +41,12 @@ function createFakeArchil() {
         return state.labels;
       },
       files: {
-        async uploadFile(content: Uint8Array, path: string, opts?: { mode?: number }) {
+        async mkdir(path: string) {
+          state.execCalls.push({ command: `mkdir -p ${path}` });
+        },
+        async write(path: string, content: string | Uint8Array, opts?: { mode?: number }) {
           state.writtenFiles.set(path, {
-            content: Buffer.from(content).toString("utf8"),
+            content: typeof content === "string" ? content : Buffer.from(content).toString("utf8"),
             mode: opts?.mode,
           });
         },
