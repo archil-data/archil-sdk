@@ -1,5 +1,12 @@
 # archil
 
+## 0.2.3
+
+### Patch Changes
+
+- Updated dependencies [81947fe]
+  - disk@1.19.0
+
 ## 0.2.2
 
 ### Patch Changes
