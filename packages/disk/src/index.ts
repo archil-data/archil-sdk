@@ -88,6 +88,7 @@ export { Disk, DiskMultipart, effectiveUploadPartSize } from "./disk.js";
 export type {
   MountOptions,
   CreateBranchOptions,
+  DiskExecStreamOptions,
   ExecResult,
   GrepOptions,
   GrepResult,
@@ -170,6 +171,7 @@ export type {
 } from "@archildata/git";
 
 export { Workspace } from "./workspace.js";
+export type { WorkspaceExecStreamOptions } from "./workspace.js";
 export type { FileSystem } from "./filesystem.js";
 
 export type {

@@ -10,6 +10,8 @@ import {
   retrySleep,
 } from "./retry.js";
 import type { FileSystem } from "./filesystem.js";
+import type { ExecStreamOptions } from "./archil.js";
+import type { SandboxProcess } from "./sandbox-process.js";
 import type {
   DiskResponse,
   DiskUser,
@@ -445,8 +447,17 @@ export class Disk implements FileSystem {
   /** Lazily-constructed multipart namespace (see {@link multipart}). @internal */
   private _multipart?: DiskMultipart;
 
+  /** @internal How this disk reaches its client's streamed exec. */
+  private readonly _execStream?: ExecStream;
+
   /** @internal */
-  constructor(data: DiskResponse, client: ApiClient, archilRegion: string, s3BaseUrl?: string) {
+  constructor(
+    data: DiskResponse,
+    client: ApiClient,
+    archilRegion: string,
+    s3BaseUrl?: string,
+    execStream?: ExecStream,
+  ) {
     this.id = data.id;
     this.name = data.name;
     this.organization = data.organization;
@@ -471,6 +482,7 @@ export class Disk implements FileSystem {
     this._client = client;
     this._archilRegion = archilRegion;
     this._s3BaseUrl = s3BaseUrl ?? "";
+    this._execStream = execStream;
   }
 
   toJSON(): DiskResponse {
@@ -635,7 +647,20 @@ export class Disk implements FileSystem {
    * Execute a command in a container with this disk mounted.
    * Blocks until the command completes and returns stdout, stderr, and exit code.
    */
-  async exec(command: string, options?: ExecVmOptions): Promise<ExecResult> {
+  exec(command: string, options?: ExecVmOptions & { stream?: false }): Promise<ExecResult>;
+  /**
+   * Run a command in a fresh VM with this disk mounted at `/mnt/archil`, where
+   * the command starts, and stream its input and output. Resolves once the
+   * command has started, with the handle `sandbox.run()` returns: iterate its
+   * `output`, send it input, and `wait()` for its exit. Takes the process
+   * options `sandbox.run()` takes. Requires Node.js or Bun.
+   */
+  exec(command: string, options: DiskExecStreamOptions): Promise<SandboxProcess>;
+  async exec(
+    command: string,
+    options?: (ExecVmOptions & { stream?: false }) | DiskExecStreamOptions,
+  ): Promise<ExecResult | SandboxProcess> {
+    if (options?.stream) return streamDiskExec(this._execStream, this.id, command, options);
     return completedExec<ExecResult>(
       await ops.execDisk(this._client, {
         params: { path: { id: this.id } },
@@ -1546,4 +1571,27 @@ function parseListMultipartUploadsResult(xml: string): MultipartUploadListing {
     delimiter: optionalString(root.Delimiter),
     maxUploads: optionalNumber(root.MaxUploads),
   };
+}
+
+/** Options for a streamed `disk.exec`: exec's VM options plus the process options `sandbox.run()` takes. */
+export type DiskExecStreamOptions = Omit<ExecStreamOptions, "disks" | "command">;
+
+/** @internal A client's streamed exec, which disks reach through their client. */
+export type ExecStream = (opts: ExecStreamOptions) => Promise<SandboxProcess>;
+
+/**
+ * @internal Stream an exec of one disk. The disk is mounted at `/mnt/archil`
+ * (the empty mount key), where a non-streamed `disk.exec` mounts it and where
+ * the command starts.
+ */
+export function streamDiskExec(
+  execStream: ExecStream | undefined,
+  disk: string,
+  command: string,
+  options: DiskExecStreamOptions,
+): Promise<SandboxProcess> {
+  if (execStream === undefined) {
+    return Promise.reject(new Error("A streamed exec needs a disk from an Archil client"));
+  }
+  return execStream({ ...options, disks: { "": disk }, command });
 }

@@ -1,18 +1,24 @@
 from __future__ import annotations
 
-from typing import Any, AsyncIterator, Optional, Sequence
+from typing import Any, AsyncIterator, Literal, Optional, Sequence, Union, overload
 
 from . import _operations as ops
-from ._disk import _Disk
+from ._disk import ExecStream, _Disk, stream_disk_exec
 from ._http import _Transport
 from ._models import (
     AuthorizedUser,
     CreateDiskResult,
     DiskData,
     DiskPage,
+    ExecResult,
     MountConfig,
     RootAttrs,
+    SandboxNetwork,
+    SandboxTerminal,
+    completed_exec,
+    exec_vm_body,
 )
+from ._sandbox_process import _SandboxProcess
 from ._synchronizer import translate_out
 
 # Server-side maximum page size for GET /api/disks (requests above it are clamped).
@@ -26,9 +32,10 @@ class _Disks:
     directly to block, or use ``.aio`` for a coroutine
     (e.g. ``await archil.disks.get.aio(disk_id)``)."""
 
-    def __init__(self, transport: _Transport, region: str) -> None:
+    def __init__(self, transport: _Transport, region: str, exec_stream: Optional[ExecStream] = None) -> None:
         self._transport = transport
         self._region = region
+        self._exec_stream = exec_stream
 
     async def _page(
         self, *, limit: Optional[int], cursor: Optional[str], name: Optional[str] = None
@@ -37,7 +44,7 @@ class _Disks:
         data, next_cursor = page["data"], page.get("nextCursor")
         # `data or []`: the list endpoint can come back as JSON `null` (Go nil
         # slice) for an empty account, which would otherwise raise TypeError.
-        disks = [_Disk(self._transport, self._region, DiskData.from_json(d)) for d in (data or [])]
+        disks = [_Disk(self._transport, self._region, DiskData.from_json(d), self._exec_stream) for d in (data or [])]
         return disks, next_cursor
 
     async def list(
@@ -93,7 +100,7 @@ class _Disks:
 
     async def get(self, id: str) -> "_Disk":
         data = (await ops.get_disk(self._transport, id=id))["data"]
-        return _Disk(self._transport, self._region, DiskData.from_json(data))
+        return _Disk(self._transport, self._region, DiskData.from_json(data), self._exec_stream)
 
     async def create(
         self,
@@ -137,3 +144,88 @@ class _Disks:
             token_identifier=token_user.identifier if token_user else None,
             authorized_users=authorized_users,
         )
+
+    @overload
+    async def exec(
+        self,
+        disk_id: str,
+        command: str,
+        *,
+        base_image: Optional[str] = None,
+        image_id: Optional[str] = None,
+        vcpu_count: Optional[int] = None,
+        mem_size_mib: Optional[int] = None,
+        network: Optional[SandboxNetwork] = None,
+        stream: Literal[False] = False,
+    ) -> ExecResult: ...
+
+    @overload
+    async def exec(
+        self,
+        disk_id: str,
+        command: str,
+        *,
+        stream: Literal[True],
+        base_image: Optional[str] = None,
+        image_id: Optional[str] = None,
+        vcpu_count: Optional[int] = None,
+        mem_size_mib: Optional[int] = None,
+        network: Optional[SandboxNetwork] = None,
+        cwd: Optional[str] = None,
+        env: Optional[dict[str, str]] = None,
+        terminal: Union[bool, SandboxTerminal] = False,
+        timeout_seconds: Optional[int] = None,
+        collect_output: bool = True,
+    ) -> _SandboxProcess: ...
+
+    async def exec(
+        self,
+        disk_id: str,
+        command: str,
+        *,
+        base_image: Optional[str] = None,
+        image_id: Optional[str] = None,
+        vcpu_count: Optional[int] = None,
+        mem_size_mib: Optional[int] = None,
+        network: Optional[SandboxNetwork] = None,
+        stream: bool = False,
+        cwd: Optional[str] = None,
+        env: Optional[dict[str, str]] = None,
+        terminal: Union[bool, SandboxTerminal] = False,
+        timeout_seconds: Optional[int] = None,
+        collect_output: bool = True,
+    ) -> Union[ExecResult, _SandboxProcess]:
+        """Run a command with the disk with this ID mounted, as ``Disk.exec`` does,
+        without fetching the disk first. Takes the same options, including
+        ``stream=True``."""
+        if stream:
+            return await stream_disk_exec(
+                self._exec_stream,
+                disk_id,
+                command=command,
+                base_image=base_image,
+                image_id=image_id,
+                vcpu_count=vcpu_count,
+                mem_size_mib=mem_size_mib,
+                network=network,
+                cwd=cwd,
+                env=env,
+                terminal=terminal,
+                timeout_seconds=timeout_seconds,
+                collect_output=collect_output,
+            )
+        envelope = await ops.exec_disk(
+            self._transport,
+            id=disk_id,
+            body={
+                **exec_vm_body(
+                    base_image=base_image,
+                    image_id=image_id,
+                    vcpu_count=vcpu_count,
+                    mem_size_mib=mem_size_mib,
+                    network=network,
+                ),
+                "command": command,
+            },
+        )
+        return ExecResult.from_json(completed_exec(envelope))

@@ -1,7 +1,8 @@
 import type { ApiClient } from "./client.js";
 import { completedExec, type ExecVmOptions, execVmBody } from "./exec-options.js";
 import * as ops from "./generated/operations.js";
-import { Disk, type ExecResult } from "./disk.js";
+import { Disk, type DiskExecStreamOptions, type ExecResult, type ExecStream, streamDiskExec } from "./disk.js";
+import type { SandboxProcess } from "./sandbox-process.js";
 import type { AuthorizedUser, CreateDiskRequest, DiskResponse } from "./types.js";
 
 export interface ListDisksOptions {
@@ -40,10 +41,15 @@ export class Disks {
   private readonly _s3BaseUrl?: string;
 
   /** @internal */
-  constructor(client: ApiClient, region: string, s3BaseUrl?: string) {
+  /** @internal */
+  private readonly _execStream?: ExecStream;
+
+  /** @internal */
+  constructor(client: ApiClient, region: string, s3BaseUrl?: string, execStream?: ExecStream) {
     this._client = client;
     this._region = region;
     this._s3BaseUrl = s3BaseUrl;
+    this._execStream = execStream;
   }
 
   /**
@@ -88,14 +94,14 @@ export class Disks {
     });
     // `?? []`: an empty account serializes as JSON null (Go nil slice).
     const disks = ((data ?? []) as DiskResponse[]).map(
-      (d) => new Disk(d, this._client, this._region, this._s3BaseUrl),
+      (d) => new Disk(d, this._client, this._region, this._s3BaseUrl, this._execStream),
     );
     return nextCursor ? { disks, nextCursor } : { disks };
   }
 
   async get(id: string): Promise<Disk> {
     const { data } = await ops.getDisk(this._client, { params: { path: { id } } });
-    return new Disk(data, this._client, this._region, this._s3BaseUrl);
+    return new Disk(data, this._client, this._region, this._s3BaseUrl, this._execStream);
   }
 
   /**
@@ -132,7 +138,15 @@ export class Disks {
    * disk ID directly so callers that do not need its metadata can execute
    * without fetching the disk first.
    */
-  async exec(id: string, command: string, options?: ExecVmOptions): Promise<ExecResult> {
+  exec(id: string, command: string, options?: ExecVmOptions & { stream?: false }): Promise<ExecResult>;
+  /** Stream an exec of the disk with this ID, as a streamed `disk.exec` does. */
+  exec(id: string, command: string, options: DiskExecStreamOptions): Promise<SandboxProcess>;
+  async exec(
+    id: string,
+    command: string,
+    options?: (ExecVmOptions & { stream?: false }) | DiskExecStreamOptions,
+  ): Promise<ExecResult | SandboxProcess> {
+    if (options?.stream) return streamDiskExec(this._execStream, id, command, options);
     return completedExec<ExecResult>(
       await ops.execDisk(this._client, {
         params: { path: { id } },

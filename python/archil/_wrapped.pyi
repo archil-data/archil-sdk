@@ -140,7 +140,7 @@ class Disks:
     directly to block, or use ``.aio`` for a coroutine
     (e.g. ``await archil.disks.get.aio(disk_id)``).
     """
-    def __init__(self, transport: archil._http._Transport, region: str) -> None:
+    def __init__(self, transport: archil._http._Transport, region: str, exec_stream: collections.abc.Callable[..., SandboxProcess] | None = None) -> None:
         ...
 
     class ___page_spec(typing_extensions.Protocol):
@@ -233,6 +233,25 @@ class Disks:
             ...
 
     create: __create_spec
+
+    class __exec_spec(typing_extensions.Protocol):
+        @typing.overload
+        def __call__(self, /, disk_id: str, command: str, *, base_image: str | None = None, image_id: str | None = None, vcpu_count: int | None = None, mem_size_mib: int | None = None, network: archil._models.SandboxNetwork | None = None, stream: typing.Literal[False] = False) -> archil._models.ExecResult:
+            ...
+
+        @typing.overload
+        def __call__(self, /, disk_id: str, command: str, *, stream: typing.Literal[True], base_image: str | None = None, image_id: str | None = None, vcpu_count: int | None = None, mem_size_mib: int | None = None, network: archil._models.SandboxNetwork | None = None, cwd: str | None = None, env: dict[str, str] | None = None, terminal: bool | archil._models.SandboxTerminal = False, timeout_seconds: int | None = None, collect_output: bool = True) -> SandboxProcess:
+            ...
+
+        @typing.overload
+        async def aio(self, /, disk_id: str, command: str, *, base_image: str | None = None, image_id: str | None = None, vcpu_count: int | None = None, mem_size_mib: int | None = None, network: archil._models.SandboxNetwork | None = None, stream: typing.Literal[False] = False) -> archil._models.ExecResult:
+            ...
+
+        @typing.overload
+        async def aio(self, /, disk_id: str, command: str, *, stream: typing.Literal[True], base_image: str | None = None, image_id: str | None = None, vcpu_count: int | None = None, mem_size_mib: int | None = None, network: archil._models.SandboxNetwork | None = None, cwd: str | None = None, env: dict[str, str] | None = None, terminal: bool | archil._models.SandboxTerminal = False, timeout_seconds: int | None = None, collect_output: bool = True) -> SandboxProcess:
+            ...
+
+    exec: __exec_spec
 
 
 class Images:
@@ -442,7 +461,7 @@ class Disk:
     directly to block (``disk.put_object(...)``), or use the ``.aio`` attribute
     to get a coroutine (``await disk.put_object.aio(...)``).
     """
-    def __init__(self, transport: archil._http._Transport, region: str, data: archil._models.DiskData) -> None:
+    def __init__(self, transport: archil._http._Transport, region: str, data: archil._models.DiskData, exec_stream: collections.abc.Callable[..., SandboxProcess] | None = None) -> None:
         ...
 
     def __repr__(self) -> str:
@@ -760,34 +779,20 @@ class Disk:
     wait_until_ready: __wait_until_ready_spec
 
     class __exec_spec(typing_extensions.Protocol):
-        def __call__(self, /, command: str, *, base_image: str | None = None, image_id: str | None = None, vcpu_count: int | None = None, mem_size_mib: int | None = None, network: archil._models.SandboxNetwork | None = None) -> archil._models.ExecResult:
-            """Execute a command in a container with this disk mounted. Blocks until
-            the command completes and returns stdout, stderr, and exit code.
-
-            ``base_image`` is a public Linux OCI image reference (such as
-            ``python:3.12-slim``) to run the command in; the first exec with an
-            image waits while it is converted. ``image_id`` is a ready image from
-            ``images.build()`` instead, for images that need registry credentials.
-            Without either, the command runs in Archil's exec image.
-            ``vcpu_count`` (1-32, default 2) and ``mem_size_mib`` (256-65536,
-            default 4096) size the VM. ``network`` sets an egress policy (not
-            available on free plans).
-            """
+        @typing.overload
+        def __call__(self, /, command: str, *, base_image: str | None = None, image_id: str | None = None, vcpu_count: int | None = None, mem_size_mib: int | None = None, network: archil._models.SandboxNetwork | None = None, stream: typing.Literal[False] = False) -> archil._models.ExecResult:
             ...
 
-        async def aio(self, /, command: str, *, base_image: str | None = None, image_id: str | None = None, vcpu_count: int | None = None, mem_size_mib: int | None = None, network: archil._models.SandboxNetwork | None = None) -> archil._models.ExecResult:
-            """Execute a command in a container with this disk mounted. Blocks until
-            the command completes and returns stdout, stderr, and exit code.
+        @typing.overload
+        def __call__(self, /, command: str, *, stream: typing.Literal[True], base_image: str | None = None, image_id: str | None = None, vcpu_count: int | None = None, mem_size_mib: int | None = None, network: archil._models.SandboxNetwork | None = None, cwd: str | None = None, env: dict[str, str] | None = None, terminal: bool | archil._models.SandboxTerminal = False, timeout_seconds: int | None = None, collect_output: bool = True) -> SandboxProcess:
+            ...
 
-            ``base_image`` is a public Linux OCI image reference (such as
-            ``python:3.12-slim``) to run the command in; the first exec with an
-            image waits while it is converted. ``image_id`` is a ready image from
-            ``images.build()`` instead, for images that need registry credentials.
-            Without either, the command runs in Archil's exec image.
-            ``vcpu_count`` (1-32, default 2) and ``mem_size_mib`` (256-65536,
-            default 4096) size the VM. ``network`` sets an egress policy (not
-            available on free plans).
-            """
+        @typing.overload
+        async def aio(self, /, command: str, *, base_image: str | None = None, image_id: str | None = None, vcpu_count: int | None = None, mem_size_mib: int | None = None, network: archil._models.SandboxNetwork | None = None, stream: typing.Literal[False] = False) -> archil._models.ExecResult:
+            ...
+
+        @typing.overload
+        async def aio(self, /, command: str, *, stream: typing.Literal[True], base_image: str | None = None, image_id: str | None = None, vcpu_count: int | None = None, mem_size_mib: int | None = None, network: archil._models.SandboxNetwork | None = None, cwd: str | None = None, env: dict[str, str] | None = None, terminal: bool | archil._models.SandboxTerminal = False, timeout_seconds: int | None = None, collect_output: bool = True) -> SandboxProcess:
             ...
 
     exec: __exec_spec
@@ -2036,10 +2041,20 @@ class Workspace:
     grep: __grep_spec
 
     class __exec_spec(typing_extensions.Protocol):
-        def __call__(self, /, command: str) -> archil._models.ExecResult:
+        @typing.overload
+        def __call__(self, /, command: str, *, base_image: str | None = None, image_id: str | None = None, vcpu_count: int | None = None, mem_size_mib: int | None = None, network: archil._models.SandboxNetwork | None = None, stream: typing.Literal[False] = False) -> archil._models.ExecResult:
             ...
 
-        async def aio(self, /, command: str) -> archil._models.ExecResult:
+        @typing.overload
+        def __call__(self, /, command: str, *, stream: typing.Literal[True], base_image: str | None = None, image_id: str | None = None, vcpu_count: int | None = None, mem_size_mib: int | None = None, network: archil._models.SandboxNetwork | None = None, cwd: str | None = None, env: dict[str, str] | None = None, terminal: bool | archil._models.SandboxTerminal = False, timeout_seconds: int | None = None, collect_output: bool = True) -> SandboxProcess:
+            ...
+
+        @typing.overload
+        async def aio(self, /, command: str, *, base_image: str | None = None, image_id: str | None = None, vcpu_count: int | None = None, mem_size_mib: int | None = None, network: archil._models.SandboxNetwork | None = None, stream: typing.Literal[False] = False) -> archil._models.ExecResult:
+            ...
+
+        @typing.overload
+        async def aio(self, /, command: str, *, stream: typing.Literal[True], base_image: str | None = None, image_id: str | None = None, vcpu_count: int | None = None, mem_size_mib: int | None = None, network: archil._models.SandboxNetwork | None = None, cwd: str | None = None, env: dict[str, str] | None = None, terminal: bool | archil._models.SandboxTerminal = False, timeout_seconds: int | None = None, collect_output: bool = True) -> SandboxProcess:
             ...
 
     exec: __exec_spec

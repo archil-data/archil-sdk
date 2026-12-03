@@ -97,6 +97,7 @@ vi.mock("undici", async (importOriginal) => ({
 
 const { Archil } = await import("../src/archil.js");
 const { ArchilApiError } = await import("../src/errors.js");
+const { Workspace } = await import("../src/workspace.js");
 
 function archil() {
   // The channel code reads WebSocket's state constants from the global.
@@ -242,6 +243,41 @@ test("an exec handshake that fails while the endpoint accepts requests is retrie
     const process = await client.exec({ stream: true, command: "true" });
     assert.equal(ExecEndpoint.instances.length, 2);
     await process.disconnect();
+  } finally {
+    await control.close();
+  }
+});
+
+test("disk.exec, disks.exec, and workspace.exec stream with each disk where their non-streamed forms mount it", async () => {
+  const control = await startOrigin((request) =>
+    json({ success: true, data: { id: request.url.pathname.split("/").pop(), name: "data" } }));
+  try {
+    vi.stubGlobal("WebSocket", ExecEndpoint);
+    const client = new Archil({ apiKey: "key-secret", region: "aws-us-east-1", baseUrl: control.url });
+    const disk = await client.disks.get("dsk-0123456789abcdef");
+
+    const fromDisk = await disk.exec("cat", { stream: true, env: { A: "1" }, vcpuCount: 2 });
+    await client.disks.exec("dsk-fedcba9876543210", "true", { stream: true, cwd: "/tmp" });
+    await new Workspace(client, { data: disk }).exec("ls", { stream: true, baseImage: "python:3.12" });
+
+    const opened = ExecEndpoint.instances[0].sent
+      .filter((frame) => frame.body.case === "exec")
+      .map((frame) => (frame.body.case === "exec" ? frame.body.value : undefined));
+    const mounts = (index: number) => opened[index]?.sandbox?.mounts.map((mount) => [mount.diskId, mount.path]);
+    // disk.exec and disks.exec mount the disk at /mnt/archil itself, where the command starts.
+    assert.deepEqual(mounts(0), [["dsk-0123456789abcdef", "/mnt/archil"]]);
+    assert.deepEqual(mounts(1), [["dsk-fedcba9876543210", "/mnt/archil"]]);
+    // A workspace mounts each disk at /mnt/archil/<name>.
+    assert.deepEqual(mounts(2), [["dsk-0123456789abcdef", "/mnt/archil/data"]]);
+    assert.equal(opened[0]?.start?.command, "cat");
+    assert.deepEqual(opened[0]?.start?.env, { A: "1" });
+    assert.equal(opened[0]?.sandbox?.vcpus, 2);
+    assert.equal(opened[1]?.start?.cwd, "/tmp");
+    assert.deepEqual(opened[2]?.sandbox?.image, { case: "baseImage", value: "python:3.12" });
+
+    await fromDisk.sendInput("hi");
+    await fromDisk.closeStdin();
+    assert.equal((await fromDisk.wait()).stdout, "hi");
   } finally {
     await control.close();
   }

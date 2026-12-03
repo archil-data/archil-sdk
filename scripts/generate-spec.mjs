@@ -185,6 +185,7 @@ function operationsPy() {
       `retry="${op.retry}"`,
       ...(op.retryWithBody ? [`retry_with_body="${op.retryWithBody}"`] : []),
       `wait_for_capacity=${op.waitForCapacity ? "True" : "False"} if wait_for_capacity is None else wait_for_capacity`,
+      ...(op.waitsForCommand ? ["waits_for_command=True"] : []),
       "params=params",
       `json=${op.request ? "body" : "None"}`,
       "headers=headers",

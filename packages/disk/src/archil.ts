@@ -214,7 +214,7 @@ export class Archil {
         authorization,
         tls: opts.tls,
       });
-    this.disks = new Disks(client, region, s3BaseUrl);
+    this.disks = new Disks(client, region, s3BaseUrl, (opts) => this._execStream(opts));
     this.images = new Images(client);
     this.sandboxes = new Sandboxes(client);
     this.tokens = new Tokens(client);

@@ -149,7 +149,7 @@ class _Archil:
         self._exec_url = urlunsplit(exec_url._replace(scheme="ws" if exec_url.scheme == "http" else "wss"))
         self._exec_headers = dict(self._transport._headers)
         self._exec_connection: Optional[ProcessConnection] = None
-        self._disks = _Disks(self._transport, region)
+        self._disks = _Disks(self._transport, region, self._exec_stream)
         self._images = _Images(self._transport)
         self._sandboxes = _Sandboxes(self._transport)
         self._tokens = _Tokens(self._transport)

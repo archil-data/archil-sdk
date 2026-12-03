@@ -24,7 +24,12 @@ from ._http_core import (
     Wait,
     retry_delay_ms,
 )
-from ._http_spec import DEFAULT_MAX_THROTTLE_WAIT_SECONDS, MAX_RETRIES, TRANSIENT_STATUSES
+from ._http_spec import (
+    COMMAND_REQUEST_TIMEOUT_MS,
+    DEFAULT_MAX_THROTTLE_WAIT_SECONDS,
+    MAX_RETRIES,
+    TRANSIENT_STATUSES,
+)
 from ._version import USER_AGENT
 from .errors import ArchilApiError
 
@@ -213,6 +218,7 @@ class _Transport:
         retry: RetryMode,
         retry_with_body: Optional[RetryMode] = None,
         wait_for_capacity: bool = False,
+        waits_for_command: bool = False,
         params: Optional[dict] = None,
         json: Optional[Any] = None,
         headers: Optional[dict[str, str]] = None,
@@ -229,7 +235,16 @@ class _Transport:
             headers=headers,
             retry=mode,
             wait_for_capacity=wait_for_capacity,
+            timeout=self._command_timeout() if waits_for_command else self._timeout,
         )
+
+    def _command_timeout(self) -> Optional[float]:
+        """The request timeout for a call whose response waits for a command (an
+        exec): at least COMMAND_REQUEST_TIMEOUT_MS, so the command can run to the
+        exec limit; no limit when the client has none."""
+        if self._timeout is None:
+            return None
+        return max(self._timeout, COMMAND_REQUEST_TIMEOUT_MS / 1000)
 
     async def _request_envelope(
         self,
@@ -241,6 +256,7 @@ class _Transport:
         headers: Optional[dict[str, str]] = None,
         retry: _RetryMode = "none",
         wait_for_capacity: bool = False,
+        timeout: Optional[float] = None,
     ) -> Optional[dict]:
         # Drop None-valued query params so optional args don't serialize as "None".
         clean_params = {k: v for k, v in (params or {}).items() if v is not None} or None
@@ -262,7 +278,7 @@ class _Transport:
                     params=clean_params,
                     json=json,
                     headers=headers,
-                    timeout=self._timeout,
+                    timeout=timeout,
                 )
             except _CONNECT_ERRORS:
                 failure = sys.exc_info()[1]
