@@ -358,7 +358,7 @@ export class SandboxFiles {
     try {
       for await (const chunk of writeChunks(content, options.abortSignal)) {
         options.abortSignal?.throwIfAborted();
-        await process.sendInput(chunk);
+        await raceAbort(process.sendInput(chunk), options.abortSignal);
       }
       await process.closeStdin();
       const result = await raceAbort(process.wait(), options.abortSignal);
@@ -432,9 +432,9 @@ export class SandboxFiles {
         },
       });
       removeAbortListener = onAbort(options.abortSignal, () => void process?.kill().catch(() => {}));
-      for await (const chunk of fileChunks(source)) {
+      for await (const chunk of writeChunks(source, options.abortSignal)) {
         options.abortSignal?.throwIfAborted();
-        await process.sendInput(chunk);
+        await raceAbort(process.sendInput(chunk), options.abortSignal);
       }
       await process.closeStdin();
       assertSuccessful(await raceAbort(process.wait(), options.abortSignal));
@@ -520,26 +520,6 @@ export class SandboxFiles {
   }
 }
 
-async function* fileChunks(source: SandboxFileSource): AsyncGenerator<Uint8Array> {
-  if (source instanceof Uint8Array) {
-    yield source;
-    return;
-  }
-  if (source instanceof ArrayBuffer) {
-    yield new Uint8Array(source);
-    return;
-  }
-  if (source instanceof Blob) {
-    yield* readableChunks(source.stream());
-    return;
-  }
-  if (Symbol.asyncIterator in source) {
-    for await (const chunk of source) yield new Uint8Array(chunk);
-    return;
-  }
-  yield* readableChunks(source);
-}
-
 async function* writeChunks(
   source: SandboxFileWriteSource,
   abortSignal?: AbortSignal,
@@ -564,9 +544,21 @@ async function* writeChunks(
     yield* readableChunks(source, abortSignal);
     return;
   }
-  for await (const chunk of source) {
-    abortSignal?.throwIfAborted();
-    yield new Uint8Array(chunk);
+  const iterator = source[Symbol.asyncIterator]();
+  try {
+    while (true) {
+      const { done, value } = await raceAbort(iterator.next(), abortSignal);
+      if (done) return;
+      yield new Uint8Array(value);
+    }
+  } finally {
+    // Do not await return() on an aborted async generator: JS queues return()
+    // behind the pending next(), which would hang if the source never settles.
+    const closing = iterator.return?.();
+    if (closing) {
+      if (abortSignal?.aborted) void closing.catch(() => {});
+      else await closing.catch(() => {});
+    }
   }
 }
 
@@ -582,8 +574,12 @@ async function* readableChunks(
       if (value.byteLength > 0) yield value;
     }
   } finally {
-    await reader.cancel().catch(() => {});
-    reader.releaseLock();
+    if (abortSignal?.aborted) {
+      void reader.cancel().catch(() => {}).finally(() => reader.releaseLock());
+    } else {
+      await reader.cancel().catch(() => {});
+      reader.releaseLock();
+    }
   }
 }
 

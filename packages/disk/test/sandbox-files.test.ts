@@ -378,3 +378,31 @@ test("aborting read kills and disconnects the underlying download process", asyn
   assert.equal(killed, true);
   assert.equal(disconnected, true);
 });
+
+test("aborting uploadFile interrupts a stalled ReadableStream or AsyncIterable source", async () => {
+  for (const makeSource of [
+    () =>
+      new ReadableStream<Uint8Array>({
+        start() {},
+      }),
+    () => ({
+      async *[Symbol.asyncIterator]() {
+        await new Promise<void>(() => {});
+        yield new Uint8Array();
+      },
+    }),
+  ]) {
+    const processes = new FakeSandbox();
+    const controller = new AbortController();
+    const reason = new Error("upload aborted");
+    const pending = files(processes).uploadFile(makeSource(), "/workspace/stalled.bin", {
+      abortSignal: controller.signal,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    controller.abort(reason);
+
+    await assert.rejects(pending, (error: unknown) => error === reason);
+    assert.equal(processes.started[0]?.killed, true);
+    assert.equal(processes.started[0]?.disconnected, true);
+  }
+});
