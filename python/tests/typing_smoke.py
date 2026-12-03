@@ -22,7 +22,9 @@ from archil import (
     S3CompatibleMount,
     S3Mount,
     Sandbox,
+    SandboxDirectoryEntry,
     SandboxEndpoint,
+    SandboxFileStat,
     SandboxPortToken,
     CreatedSandboxPortToken,
     SandboxPortTokenPage,
@@ -132,6 +134,14 @@ def sync_usage() -> None:
     _sandbox_exit: Optional[int] = sandbox_result.exit_code
     sandbox.files.upload_file("local.txt", "/workspace/remote.txt", mode=0o640)
     sandbox.files.download_file("/workspace/remote.txt", "downloaded.txt")
+    sandbox.files.mkdir("/workspace/nested")
+    sandbox.files.write("/workspace/nested/a.txt", "hello", mode=0o600)
+    _stat: Optional[SandboxFileStat] = sandbox.files.stat("/workspace/nested/a.txt")
+    _entries: Optional[list[SandboxDirectoryEntry]] = sandbox.files.list("/workspace/nested")
+    _raw: Optional[bytes] = sandbox.files.read("/workspace/nested/a.txt")
+    _txt: Optional[str] = sandbox.files.read_text("/workspace/nested/a.txt")
+    _deleted: bool = sandbox.files.delete("/workspace/nested", recursive=True)
+    _, _, _, _, _ = _stat, _entries, _raw, _txt, _deleted
     process: SandboxProcess = sandbox.run(
         "codex",
         cwd="/workspace",
@@ -218,6 +228,14 @@ async def async_usage() -> None:
         _sandbox_exit: Optional[int] = result.exit_code
         await sandbox.files.upload_file.aio("local.txt", "/workspace/remote.txt")
         await sandbox.files.download_file.aio("/workspace/remote.txt", "downloaded.txt")
+        await sandbox.files.mkdir.aio("/workspace/nested")
+        await sandbox.files.write.aio("/workspace/nested/a.txt", b"hello", mode=0o600)
+        _astat: Optional[SandboxFileStat] = await sandbox.files.stat.aio("/workspace/nested/a.txt")
+        _aentries: Optional[list[SandboxDirectoryEntry]] = await sandbox.files.list.aio("/workspace/nested")
+        _araw: Optional[bytes] = await sandbox.files.read.aio("/workspace/nested/a.txt")
+        _atxt: Optional[str] = await sandbox.files.read_text.aio("/workspace/nested/a.txt")
+        _adeleted: bool = await sandbox.files.delete.aio("/workspace/nested", recursive=True)
+        _, _, _, _, _ = _astat, _aentries, _araw, _atxt, _adeleted
         await (await sandbox.stop.aio()).delete.aio()
         streamed: SandboxProcess = await client.exec.aio(stream=True, command="cat", cwd="/workspace")
         await streamed.kill.aio()

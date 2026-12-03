@@ -1,4 +1,4 @@
-import { createHash, createHmac, randomUUID, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import type { Archil } from "../archil.js";
 import type { Sandbox, SandboxEgressRule, SandboxNetwork } from "../sandbox.js";
 import type { SandboxProcess, SandboxProcessResult } from "../sandbox-process.js";
@@ -12,96 +12,6 @@ const DEFAULT_TRANSITION_WAIT_MS = 5 * 60_000;
 const DEFAULT_TEMPLATE_WAIT_MS = 30 * 60_000;
 const DEFAULT_WEBHOOK_TOLERANCE_SECONDS = 300;
 const WHSEC_PREFIX = "whsec_";
-
-// Distinct from exit codes POSIX sh and coreutils use for their own errors.
-const NOT_FOUND_EXIT_CODE = 3;
-const WRONG_TYPE_EXIT_CODE = 4;
-const PATH_ENV = "ARCHIL_SANDBOX_PATH";
-const TEMP_ENV = "ARCHIL_SANDBOX_TEMP";
-
-// Commands run under /bin/sh, so these scripts are POSIX sh. Paths arrive in
-// environment variables so they are never parsed as shell syntax.
-const EXIT_MISSING_FUNCTION = `
-exit_missing() {
-  error=$(LC_ALL=C; { : < "$1"; } 2>&1)
-  case \${error##*: } in
-    "No such file"*|"Not a directory") exit ${NOT_FOUND_EXIT_CODE} ;;
-  esac
-  echo "\${error:-Cannot access $1}" >&2
-  exit 1
-}
-p=$${PATH_ENV}
-`;
-
-const STAT_SCRIPT = `${EXIT_MISSING_FUNCTION}
-[ -e "$p" ] || exit_missing "$p"
-if [ -f "$p" ]; then type=file; elif [ -d "$p" ]; then type=directory; else type=other; fi
-size=$(stat -L -c %s -- "$p" 2>/dev/null || stat -L -f %z -- "$p") || exit 1
-printf '%s %s' "$type" "$size"
-`;
-
-const LIST_DIRECTORY_SCRIPT = `${EXIT_MISSING_FUNCTION}
-if [ ! -d "$p" ]; then
-  [ -e "$p" ] || exit_missing "$p"
-  echo "Not a directory" >&2
-  exit ${WRONG_TYPE_EXIT_CODE}
-fi
-cd -P -- "$p" || exit 1
-[ -r . ] || { echo "Permission denied" >&2; exit 1; }
-for name in * .[!.]* ..?*; do
-  [ -e "$name" ] || [ -L "$name" ] || continue
-  if [ -L "$name" ]; then type=symlink
-  elif [ -f "$name" ]; then type=file
-  elif [ -d "$name" ]; then type=directory
-  else type=other
-  fi
-  printf '%s %s\\0' "$type" "$name"
-done
-`;
-
-const DELETE_FILE_SCRIPT = `${EXIT_MISSING_FUNCTION}
-if [ -d "$p" ] && [ ! -L "$p" ]; then
-  echo "Is a directory" >&2
-  exit ${WRONG_TYPE_EXIT_CODE}
-fi
-[ -e "$p" ] || [ -L "$p" ] || exit_missing "$p"
-rm -f -- "$p"
-`;
-
-// Follow symlinks one link at a time so an atomic rename replaces the symlink
-// target rather than replacing the link itself.
-const WRITE_TARGET = `real=$${PATH_ENV}
-hops=0
-while [ -L "$real" ]; do
-  hops=$((hops + 1))
-  if [ "$hops" -gt 40 ]; then
-    echo "Too many levels of symbolic links" >&2
-    exit 1
-  fi
-  link=$(readlink -- "$real")
-  case $link in
-    /*) real=$link ;;
-    *) real="$(dirname -- "$real")/$link" ;;
-  esac
-done
-tmp="$(dirname -- "$real")/$${TEMP_ENV}"`;
-
-const WRITE_FILE_SCRIPT = `set -eu
-${WRITE_TARGET}
-if [ -d "$real" ]; then
-  echo "Is a directory" >&2
-  exit ${WRONG_TYPE_EXIT_CODE}
-fi
-mkdir -p -- "$(dirname -- "$real")"
-cat > "$tmp"
-if [ -e "$real" ]; then
-  mode=$(stat -c %a -- "$real" 2>/dev/null || stat -f %Lp -- "$real") && chmod "$mode" "$tmp" || :
-  owner=$(stat -c %u:%g -- "$real" 2>/dev/null || stat -f %u:%g -- "$real") && chown "$owner" "$tmp" 2>/dev/null || :
-fi
-mv -f -- "$tmp" "$real"`;
-
-const REMOVE_WRITE_TEMP_SCRIPT = `${WRITE_TARGET}
-rm -f -- "$tmp"`;
 
 // --- utilities --------------------------------------------------------------
 
@@ -396,16 +306,6 @@ export async function ensureSessionSandbox(
   }
 }
 
-/** Ensure `dirPath` exists inside the sandbox (`mkdir -p`). */
-export async function ensureDirectory(
-  sandbox: Sandbox,
-  dirPath: string,
-  options: { abortSignal?: AbortSignal } = {},
-): Promise<void> {
-  const result = await runSandboxScript(sandbox, `mkdir -p -- "$${PATH_ENV}"`, { [PATH_ENV]: dirPath }, options.abortSignal);
-  expectExitZero(result, `create directory ${dirPath}`);
-}
-
 /** Run setup commands at most once per sandbox, guarded by `sentinelPath`. */
 export async function runSetupCommandsOnce(
   sandbox: Sandbox,
@@ -434,17 +334,7 @@ export async function isPidFileRunning(sandbox: Sandbox, pidFile: string): Promi
   return check.exitCode === 0;
 }
 
-// --- sandbox file & process helpers -----------------------------------------
-
-export interface SandboxFileStat {
-  type: "file" | "directory" | "other";
-  size: number;
-}
-
-export interface SandboxDirectoryEntry {
-  name: string;
-  type: "file" | "directory" | "symlink" | "other";
-}
+// --- sandbox process wrapper ------------------------------------------------
 
 export interface SpawnedSandboxProcess {
   readonly stdout: ReadableStream<Uint8Array>;
@@ -452,25 +342,6 @@ export interface SpawnedSandboxProcess {
   readonly stdin?: WritableStream<Uint8Array>;
   wait(): Promise<{ exitCode: number }>;
   kill(): Promise<void>;
-}
-
-/** Run a short script from `/` with stdin closed, collecting stdout/stderr. */
-export async function runSandboxScript(
-  sandbox: Sandbox,
-  script: string,
-  env: Record<string, string>,
-  abortSignal?: AbortSignal,
-): Promise<SandboxProcessResult> {
-  abortSignal?.throwIfAborted();
-  const process = await sandbox.run(script, { cwd: "/", env, collectOutput: true });
-  const removeAbortListener = onAbort(abortSignal, () => void process.kill().catch(() => {}));
-  try {
-    await process.closeStdin().catch(() => {});
-    return await raceAbort(process.wait(), abortSignal);
-  } finally {
-    removeAbortListener();
-    await process.disconnect().catch(() => {});
-  }
 }
 
 /** Wrap a running {@link SandboxProcess} as Web Streams (`stdout`, `stderr`, optional `stdin`). */
@@ -523,146 +394,6 @@ export function wrapSandboxProcess(
       await native.kill();
     },
   };
-}
-
-/** Stat an absolute path in the sandbox. Returns `null` if it does not exist. */
-export async function statSandboxFile(
-  sandbox: Sandbox,
-  absolutePath: string,
-  options: { abortSignal?: AbortSignal } = {},
-): Promise<SandboxFileStat | null> {
-  const result = await runSandboxScript(sandbox, STAT_SCRIPT, { [PATH_ENV]: absolutePath }, options.abortSignal);
-  if (result.exitCode === NOT_FOUND_EXIT_CODE) return null;
-  if (result.exitCode !== 0) throw new Error(`Failed to stat ${absolutePath}: ${result.stderr.trim()}`);
-  const [type, size] = result.stdout.split(" ");
-  return { type: type as SandboxFileStat["type"], size: Number(size) };
-}
-
-/** List entries in an absolute directory path. Returns `null` if it does not exist. */
-export async function listSandboxDirectory(
-  sandbox: Sandbox,
-  absolutePath: string,
-  options: { abortSignal?: AbortSignal } = {},
-): Promise<SandboxDirectoryEntry[] | null> {
-  const result = await runSandboxScript(sandbox, LIST_DIRECTORY_SCRIPT, { [PATH_ENV]: absolutePath }, options.abortSignal);
-  if (result.exitCode === NOT_FOUND_EXIT_CODE) return null;
-  if (result.exitCode === WRONG_TYPE_EXIT_CODE) {
-    throw new Error(`Cannot list ${absolutePath}: it is not a directory.`);
-  }
-  if (result.exitCode !== 0) throw new Error(`Failed to list ${absolutePath}: ${result.stderr.trim()}`);
-  return result.stdout
-    .split("\0")
-    .filter((record) => record !== "")
-    .map((record) => {
-      const separator = record.indexOf(" ");
-      return {
-        name: record.slice(separator + 1),
-        type: record.slice(0, separator) as SandboxDirectoryEntry["type"],
-      };
-    });
-}
-
-/** Read an absolute file path in the sandbox. Returns `null` if missing; throws if directory. */
-export async function readSandboxFile(
-  sandbox: Sandbox,
-  absolutePath: string,
-  options: { abortSignal?: AbortSignal } = {},
-): Promise<Uint8Array | null> {
-  options.abortSignal?.throwIfAborted();
-  const chunks: Uint8Array[] = [];
-  let failure: unknown;
-  try {
-    await sandbox.files.downloadFile(absolutePath, (chunk) => void chunks.push(chunk));
-  } catch (error) {
-    failure = error;
-  }
-  options.abortSignal?.throwIfAborted();
-  if (failure !== undefined || chunks.length === 0) {
-    const stat = await statSandboxFile(sandbox, absolutePath, options);
-    if (stat === null) return null;
-    if (stat.type === "directory") throw new Error(`Cannot read ${absolutePath}: it is a directory.`);
-    if (failure !== undefined) throw failure;
-  }
-  return concatBytes(chunks);
-}
-
-/**
- * Atomically write bytes or a `ReadableStream<Uint8Array>` to `absolutePath`,
- * following symlinks and preserving the replaced file's mode and owner.
- */
-export async function writeSandboxFile(
-  sandbox: Sandbox,
-  absolutePath: string,
-  content: Uint8Array | ReadableStream<Uint8Array>,
-  options: { abortSignal?: AbortSignal; tempPrefix?: string } = {},
-): Promise<void> {
-  options.abortSignal?.throwIfAborted();
-  const prefix = options.tempPrefix ?? ".archil-write-";
-  const env = { [PATH_ENV]: absolutePath, [TEMP_ENV]: `${prefix}${randomUUID()}` };
-  const process = await sandbox.run(WRITE_FILE_SCRIPT, { cwd: "/", env, collectOutput: true });
-  const removeAbortListener = onAbort(options.abortSignal, () => void process.kill().catch(() => {}));
-  try {
-    if (content instanceof Uint8Array) {
-      if (content.byteLength > 0) await process.sendInput(content);
-    } else {
-      const reader = content.getReader();
-      try {
-        for (;;) {
-          const { done, value } = await raceAbort(reader.read(), options.abortSignal);
-          if (done) break;
-          await process.sendInput(value);
-        }
-      } finally {
-        reader.releaseLock();
-      }
-    }
-    await process.closeStdin();
-    const result = await raceAbort(process.wait(), options.abortSignal);
-    if (result.exitCode === WRONG_TYPE_EXIT_CODE) {
-      throw new Error(`Cannot write ${absolutePath}: it is a directory.`);
-    }
-    if (result.exitCode !== 0) {
-      throw new Error(`Failed to write ${absolutePath}: ${result.stderr.trim() || result.exitReason || result.status}`);
-    }
-  } catch (error) {
-    await process.kill().catch(() => {});
-    await runSandboxScript(sandbox, REMOVE_WRITE_TEMP_SCRIPT, env).catch(() => {});
-    throw error;
-  } finally {
-    removeAbortListener();
-    await process.disconnect().catch(() => {});
-  }
-}
-
-/** Delete a single file or symlink at `absolutePath`. Returns `false` if missing; throws if directory. */
-export async function deleteSandboxFile(
-  sandbox: Sandbox,
-  absolutePath: string,
-  options: { abortSignal?: AbortSignal } = {},
-): Promise<boolean> {
-  const result = await runSandboxScript(sandbox, DELETE_FILE_SCRIPT, { [PATH_ENV]: absolutePath }, options.abortSignal);
-  if (result.exitCode === NOT_FOUND_EXIT_CODE) return false;
-  if (result.exitCode === WRONG_TYPE_EXIT_CODE) {
-    throw new Error(`Cannot delete ${absolutePath}: it is a directory.`);
-  }
-  if (result.exitCode !== 0) throw new Error(`Failed to delete ${absolutePath}: ${result.stderr.trim()}`);
-  return true;
-}
-
-/** Remove a file or directory at `absolutePath` with `rm`. */
-export async function removeSandboxPath(
-  sandbox: Sandbox,
-  absolutePath: string,
-  options: { recursive?: boolean; force?: boolean; abortSignal?: AbortSignal } = {},
-): Promise<void> {
-  const flags = `${options.recursive === true ? "r" : ""}${options.force === true ? "f" : ""}`;
-  const result = await runSandboxScript(
-    sandbox,
-    `rm ${flags.length > 0 ? `-${flags} ` : ""}-- "$${PATH_ENV}"`,
-    { [PATH_ENV]: absolutePath },
-    options.abortSignal,
-  );
-  expectExitZero(result, `remove ${absolutePath}`);
 }
 
 // --- egress policy & Standard Webhooks helpers ------------------------------

@@ -1,4 +1,8 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { existsSync, lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "vitest";
 import { SandboxFileTransferError } from "../src/errors.js";
 import {
@@ -209,4 +213,125 @@ test("file transfer paths must be absolute", async () => {
     sandboxFiles.downloadFile("/", () => {}),
     /absolute file path/,
   );
+  await assert.rejects(sandboxFiles.stat("relative"), /absolute path/);
+  await assert.rejects(sandboxFiles.write("/tmp/x", "hi", { mode: 0o10000 }), /mode must be/);
+});
+
+function localShellSandbox() {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "archil-sandbox-files-")));
+  const sandbox = {
+    async run(command: string, options: SandboxProcessStartOptions = {}): Promise<SandboxProcess> {
+      const child = spawn("/bin/sh", ["-c", command], {
+        cwd: options.cwd ?? root,
+        env: { ...process.env, ...options.env },
+      });
+      child.stdin.on("error", () => {});
+      let stdout = "";
+      let stderr = "";
+      let cursor = 0;
+      let ended = false;
+      let killed = false;
+      let wake: (() => void) | undefined;
+      const chunks: SandboxProcessOutput[] = [];
+      const collect = options.collectOutput ?? true;
+      for (const stream of ["stdout", "stderr"] as const) {
+        child[stream].on("data", (chunk: Buffer) => {
+          const data = new Uint8Array(chunk);
+          chunks.push({ stream, offset: cursor, data });
+          cursor += data.byteLength;
+          wake?.();
+          if (collect) {
+            if (stream === "stdout") stdout += chunk.toString();
+            else stderr += chunk.toString();
+          }
+        });
+      }
+      const done = new Promise<SandboxProcessResult>((resolve) => {
+        child.on("close", (code) => {
+          ended = true;
+          wake?.();
+          resolve(
+            killed
+              ? { status: "cancelled", stdout, stderr }
+              : { status: "completed", exitCode: code ?? 1, stdout, stderr },
+          );
+        });
+      });
+      return {
+        output: {
+          async *[Symbol.asyncIterator]() {
+            for (;;) {
+              const next = chunks.shift();
+              if (next) yield next;
+              else if (ended) return;
+              else await new Promise<void>((r) => (wake = r));
+            }
+          },
+        },
+        async sendInput(data: string | Uint8Array) {
+          child.stdin.write(data);
+        },
+        async closeStdin() {
+          child.stdin.end();
+        },
+        async kill() {
+          killed = true;
+          child.kill("SIGKILL");
+        },
+        async disconnect() {},
+        async wait() {
+          return done;
+        },
+      } as unknown as SandboxProcess;
+    },
+  };
+  return { root, files: new SandboxFiles(sandbox) };
+}
+
+test("stat, list, read, readText, write, delete, and mkdir work over POSIX shell", async () => {
+  const { root, files: sf } = localShellSandbox();
+  try {
+    await sf.mkdir(join(root, "a/b"));
+    assert.equal((await sf.stat(join(root, "a/b")))?.type, "directory");
+    assert.equal(await sf.stat(join(root, "missing")), null);
+
+    await sf.write(join(root, "a/b/secret.txt"), "top-secret", { mode: 0o600 });
+    assert.equal(lstatSync(join(root, "a/b/secret.txt")).mode & 0o777, 0o600);
+    assert.equal(await sf.readText(join(root, "a/b/secret.txt")), "top-secret");
+    assert.deepEqual(await sf.stat(join(root, "a/b/secret.txt")), { type: "file", size: 10 });
+
+    // Overwriting without mode preserves existing mode, and symlinks stay links.
+    symlinkSync("secret.txt", join(root, "a/b/link.txt"));
+    await sf.write(join(root, "a/b/link.txt"), "updated");
+    assert.equal(lstatSync(join(root, "a/b/link.txt")).isSymbolicLink(), true);
+    assert.equal(readFileSync(join(root, "a/b/secret.txt"), "utf8"), "updated");
+    assert.equal(lstatSync(join(root, "a/b/secret.txt")).mode & 0o777, 0o600);
+
+    // Empty files and missing files.
+    await sf.write(join(root, "a/b/empty"), new Uint8Array());
+    assert.deepEqual(await sf.read(join(root, "a/b/empty")), new Uint8Array());
+    assert.equal(await sf.read(join(root, "a/b/nope")), null);
+    await assert.rejects(sf.read(join(root, "a/b")), /is a directory/);
+
+    const entries = (await sf.list(join(root, "a/b")))!;
+    assert.deepEqual(
+      entries.sort((a, b) => a.name.localeCompare(b.name)),
+      [
+        { name: "empty", type: "file" },
+        { name: "link.txt", type: "symlink" },
+        { name: "secret.txt", type: "file" },
+      ],
+    );
+    assert.equal(await sf.list(join(root, "missing")), null);
+    await assert.rejects(sf.list(join(root, "a/b/secret.txt")), /not a directory/);
+
+    assert.equal(await sf.delete(join(root, "a/b/empty")), true);
+    assert.equal(await sf.delete(join(root, "a/b/empty")), false);
+    await assert.rejects(sf.delete(join(root, "a")), /is a directory/);
+    assert.equal(await sf.delete(join(root, "a"), { recursive: true }), true);
+    assert.equal(existsSync(join(root, "a")), false);
+    assert.equal(await sf.delete(join(root, "a"), { recursive: true }), false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

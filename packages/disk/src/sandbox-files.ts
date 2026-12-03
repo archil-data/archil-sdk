@@ -13,15 +13,52 @@ export type SandboxFileSource =
   | AsyncIterable<Uint8Array>
   | ReadableStream<Uint8Array>;
 
+export type SandboxFileWriteSource = string | SandboxFileSource;
+
 export type SandboxFileWriter = (
   chunk: Uint8Array,
 ) => void | Promise<void>;
+
+export type SandboxFileType = "file" | "directory" | "other";
+
+export type SandboxDirectoryEntryType = "file" | "directory" | "symlink" | "other";
+
+export interface SandboxFileStat {
+  type: SandboxFileType;
+  size: number;
+}
+
+export interface SandboxDirectoryEntry {
+  name: string;
+  type: SandboxDirectoryEntryType;
+}
 
 export interface SandboxFileUploadOptions {
   mode?: number;
 }
 
+export interface SandboxFileOptions {
+  abortSignal?: AbortSignal;
+}
+
+export interface SandboxFileWriteOptions extends SandboxFileOptions {
+  /** Optional POSIX file mode (e.g. `0o600`). When omitted, existing file mode is preserved. */
+  mode?: number;
+}
+
+export interface SandboxFileDeleteOptions extends SandboxFileOptions {
+  /** Remove directories and their contents recursively. Defaults to `false`. */
+  recursive?: boolean;
+}
+
 const DOWNLOAD_CHUNK_BYTES = 512 * 1024;
+
+// Distinct from exit codes POSIX sh and coreutils use for their own errors.
+const NOT_FOUND_EXIT_CODE = 3;
+const WRONG_TYPE_EXIT_CODE = 4;
+const PATH_ENV = "ARCHIL_SANDBOX_PATH";
+const TEMP_ENV = "ARCHIL_SANDBOX_TEMP";
+const MODE_ENV = "ARCHIL_SANDBOX_MODE";
 
 const UPLOAD_COMMAND = `set -eu
 mkdir -p "$ARCHIL_FILE_PARENT"
@@ -42,6 +79,102 @@ while IFS= read -r count; do
     cat "$ARCHIL_FILE_TEMP"
     [ "$size" -eq "$count" ] || break
 done`;
+
+// Commands run under /bin/sh, so these scripts are POSIX sh. Paths arrive in
+// environment variables so they are never parsed as shell syntax.
+const EXIT_MISSING_FUNCTION = `
+exit_missing() {
+  error=$(LC_ALL=C; { : < "$1"; } 2>&1)
+  case \${error##*: } in
+    "No such file"*|"Not a directory") exit ${NOT_FOUND_EXIT_CODE} ;;
+  esac
+  echo "\${error:-Cannot access $1}" >&2
+  exit 1
+}
+p=$${PATH_ENV}
+`;
+
+const STAT_COMMAND = `${EXIT_MISSING_FUNCTION}
+[ -e "$p" ] || exit_missing "$p"
+if [ -f "$p" ]; then type=file; elif [ -d "$p" ]; then type=directory; else type=other; fi
+size=$(stat -L -c %s -- "$p" 2>/dev/null || stat -L -f %z -- "$p") || exit 1
+printf '%s %s' "$type" "$size"
+`;
+
+const LIST_COMMAND = `${EXIT_MISSING_FUNCTION}
+if [ ! -d "$p" ]; then
+  [ -e "$p" ] || exit_missing "$p"
+  echo "Not a directory" >&2
+  exit ${WRONG_TYPE_EXIT_CODE}
+fi
+cd -P -- "$p" || exit 1
+[ -r . ] || { echo "Permission denied" >&2; exit 1; }
+for name in * .[!.]* ..?*; do
+  [ -e "$name" ] || [ -L "$name" ] || continue
+  if [ -L "$name" ]; then type=symlink
+  elif [ -f "$name" ]; then type=file
+  elif [ -d "$name" ]; then type=directory
+  else type=other
+  fi
+  printf '%s %s\\0' "$type" "$name"
+done
+`;
+
+const DELETE_COMMAND = `${EXIT_MISSING_FUNCTION}
+if [ -d "$p" ] && [ ! -L "$p" ]; then
+  echo "Is a directory" >&2
+  exit ${WRONG_TYPE_EXIT_CODE}
+fi
+[ -e "$p" ] || [ -L "$p" ] || exit_missing "$p"
+rm -f -- "$p"
+`;
+
+const DELETE_RECURSIVE_COMMAND = `${EXIT_MISSING_FUNCTION}
+[ -e "$p" ] || [ -L "$p" ] || exit_missing "$p"
+rm -rf -- "$p"
+`;
+
+const MKDIR_COMMAND = `mkdir -p -- "$${PATH_ENV}"`;
+
+// Follow symlinks one link at a time so an atomic rename replaces the symlink
+// target rather than replacing the link itself.
+const WRITE_TARGET = `real=$${PATH_ENV}
+hops=0
+while [ -L "$real" ]; do
+  hops=$((hops + 1))
+  if [ "$hops" -gt 40 ]; then
+    echo "Too many levels of symbolic links" >&2
+    exit 1
+  fi
+  link=$(readlink -- "$real")
+  case $link in
+    /*) real=$link ;;
+    *) real="$(dirname -- "$real")/$link" ;;
+  esac
+done
+tmp="$(dirname -- "$real")/$${TEMP_ENV}"`;
+
+const WRITE_COMMAND = `set -eu
+${WRITE_TARGET}
+if [ -d "$real" ]; then
+  echo "Is a directory" >&2
+  exit ${WRONG_TYPE_EXIT_CODE}
+fi
+mkdir -p -- "$(dirname -- "$real")"
+if [ -n "\${${MODE_ENV}:-}" ] || [ -e "$real" ]; then
+  (umask 077; : > "$tmp")
+fi
+cat > "$tmp"
+if [ -n "\${${MODE_ENV}:-}" ]; then
+  chmod "$${MODE_ENV}" "$tmp"
+elif [ -e "$real" ]; then
+  mode=$(stat -c %a -- "$real" 2>/dev/null || stat -f %Lp -- "$real") && chmod "$mode" "$tmp" || :
+  owner=$(stat -c %u:%g -- "$real" 2>/dev/null || stat -f %u:%g -- "$real") && chown "$owner" "$tmp" 2>/dev/null || :
+fi
+mv -f -- "$tmp" "$real"`;
+
+const REMOVE_WRITE_TEMP_COMMAND = `${WRITE_TARGET}
+rm -f -- "$tmp"`;
 
 class ProcessOutputReader {
   private _buffer: Uint8Array<ArrayBufferLike> = new Uint8Array();
@@ -99,6 +232,179 @@ export class SandboxFiles {
   /** @internal */
   constructor(sandbox: Pick<Sandbox, "run">) {
     this._sandbox = sandbox;
+  }
+
+  /** Return type and size for `path` (following symlinks), or `null` when missing. */
+  async stat(
+    path: string,
+    options: SandboxFileOptions = {},
+  ): Promise<SandboxFileStat | null> {
+    const target = absolutePath(path);
+    const result = await this._runScript(STAT_COMMAND, { [PATH_ENV]: target }, options.abortSignal);
+    if (result.exitCode === NOT_FOUND_EXIT_CODE) return null;
+    assertScriptOk(result, `stat ${target}`);
+    const [type, size] = result.stdout.trim().split(" ");
+    if (type !== "file" && type !== "directory" && type !== "other") {
+      throw new Error(`Unexpected stat output for ${target}: ${result.stdout}`);
+    }
+    const parsedSize = Number(size);
+    if (!Number.isFinite(parsedSize)) {
+      throw new Error(`Unexpected size in stat output for ${target}: ${result.stdout}`);
+    }
+    return { type, size: parsedSize };
+  }
+
+  /** List direct entries of a directory without following entry symlinks, or `null` when missing. */
+  async list(
+    path: string,
+    options: SandboxFileOptions = {},
+  ): Promise<SandboxDirectoryEntry[] | null> {
+    const target = absolutePath(path);
+    const result = await this._runScript(LIST_COMMAND, { [PATH_ENV]: target }, options.abortSignal);
+    if (result.exitCode === NOT_FOUND_EXIT_CODE) return null;
+    if (result.exitCode === WRONG_TYPE_EXIT_CODE) {
+      throw new Error(`Cannot list ${target}: not a directory`);
+    }
+    assertScriptOk(result, `list ${target}`);
+    return result.stdout
+      .split("\0")
+      .filter((entry) => entry.length > 0)
+      .map((entry) => {
+        const space = entry.indexOf(" ");
+        return {
+          type: entry.slice(0, space) as SandboxDirectoryEntryType,
+          name: entry.slice(space + 1),
+        };
+      });
+  }
+
+  /** Read a file's contents as bytes, or `null` when missing. Rejects directories. */
+  async read(
+    path: string,
+    options: SandboxFileOptions = {},
+  ): Promise<Uint8Array | null> {
+    const target = absolutePath(path);
+    options.abortSignal?.throwIfAborted();
+    const chunks: Uint8Array[] = [];
+    let length = 0;
+    let failure: unknown;
+    try {
+      await raceAbort(
+        this.downloadFile(target, (chunk) => {
+          chunks.push(chunk);
+          length += chunk.byteLength;
+        }),
+        options.abortSignal,
+      );
+    } catch (error) {
+      if (options.abortSignal?.aborted) throw error;
+      failure = error;
+    }
+    options.abortSignal?.throwIfAborted();
+    if (failure !== undefined || length === 0) {
+      const info = await this.stat(target, options);
+      if (info === null) return null;
+      if (info.type === "directory") {
+        throw new Error(`Cannot read ${target}: is a directory`);
+      }
+      if (failure !== undefined) throw failure;
+    }
+    const out = new Uint8Array(length);
+    let offset = 0;
+    for (const chunk of chunks) {
+      out.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return out;
+  }
+
+  /** Read a UTF-8 text file, or `null` when missing. Rejects directories. */
+  async readText(
+    path: string,
+    options: SandboxFileOptions = {},
+  ): Promise<string | null> {
+    const bytes = await this.read(path, options);
+    if (bytes === null) return null;
+    return new TextDecoder().decode(bytes);
+  }
+
+  /**
+   * Atomically write a file inside the sandbox, creating parent directories and
+   * following symlinks so symlink targets are updated without replacing links.
+   */
+  async write(
+    path: string,
+    content: SandboxFileWriteSource,
+    options: SandboxFileWriteOptions = {},
+  ): Promise<void> {
+    const target = absolutePath(path);
+    if (options.mode !== undefined) {
+      if (!Number.isInteger(options.mode) || options.mode < 0 || options.mode > 0o7777) {
+        throw new RangeError("mode must be between 0 and 0o7777");
+      }
+    }
+    options.abortSignal?.throwIfAborted();
+    const env: Record<string, string> = {
+      [PATH_ENV]: target,
+      [TEMP_ENV]: `.archil-write-${transferId()}`,
+    };
+    if (options.mode !== undefined) {
+      env[MODE_ENV] = options.mode.toString(8);
+    }
+    const process = await this._sandbox.run(WRITE_COMMAND, { cwd: "/", env, collectOutput: true });
+    const removeAbortListener = onAbort(options.abortSignal, () => void process.kill().catch(() => {}));
+    let failed = false;
+    try {
+      for await (const chunk of writeChunks(content, options.abortSignal)) {
+        options.abortSignal?.throwIfAborted();
+        await process.sendInput(chunk);
+      }
+      await process.closeStdin();
+      const result = await raceAbort(process.wait(), options.abortSignal);
+      if (result.exitCode === WRONG_TYPE_EXIT_CODE) {
+        throw new Error(`Cannot write ${target}: is a directory`);
+      }
+      assertScriptOk(result, `write ${target}`);
+    } catch (error) {
+      failed = true;
+      await process.kill().catch(() => {});
+      throw error;
+    } finally {
+      removeAbortListener();
+      await process.disconnect().catch(() => {});
+      if (failed) {
+        await this._runScript(REMOVE_WRITE_TEMP_COMMAND, env).catch(() => {});
+      }
+    }
+  }
+
+  /**
+   * Delete a file, symlink, or (when `recursive` is true) directory tree.
+   * Returns `true` if removed and `false` if the path did not exist.
+   */
+  async delete(
+    path: string,
+    options: SandboxFileDeleteOptions = {},
+  ): Promise<boolean> {
+    const target = absolutePath(path);
+    const script = options.recursive ? DELETE_RECURSIVE_COMMAND : DELETE_COMMAND;
+    const result = await this._runScript(script, { [PATH_ENV]: target }, options.abortSignal);
+    if (result.exitCode === NOT_FOUND_EXIT_CODE) return false;
+    if (result.exitCode === WRONG_TYPE_EXIT_CODE) {
+      throw new Error(`Cannot delete ${target}: is a directory`);
+    }
+    assertScriptOk(result, `delete ${target}`);
+    return true;
+  }
+
+  /** Create `path` and any missing parent directories (`mkdir -p`). */
+  async mkdir(
+    path: string,
+    options: SandboxFileOptions = {},
+  ): Promise<void> {
+    const target = absolutePath(path);
+    const result = await this._runScript(MKDIR_COMMAND, { [PATH_ENV]: target }, options.abortSignal);
+    assertScriptOk(result, `create directory ${target}`);
   }
 
   async uploadFile(
@@ -179,6 +485,23 @@ export class SandboxFiles {
       await process?.disconnect();
     }
   }
+
+  private async _runScript(
+    script: string,
+    env: Record<string, string>,
+    abortSignal?: AbortSignal,
+  ): Promise<SandboxProcessResult> {
+    abortSignal?.throwIfAborted();
+    const process = await this._sandbox.run(script, { cwd: "/", env, collectOutput: true });
+    const removeAbortListener = onAbort(abortSignal, () => void process.kill().catch(() => {}));
+    try {
+      await process.closeStdin().catch(() => {});
+      return await raceAbort(process.wait(), abortSignal);
+    } finally {
+      removeAbortListener();
+      await process.disconnect().catch(() => {});
+    }
+  }
 }
 
 async function* fileChunks(source: SandboxFileSource): AsyncGenerator<Uint8Array> {
@@ -201,19 +524,59 @@ async function* fileChunks(source: SandboxFileSource): AsyncGenerator<Uint8Array
   yield* readableChunks(source);
 }
 
+async function* writeChunks(
+  source: SandboxFileWriteSource,
+  abortSignal?: AbortSignal,
+): AsyncGenerator<Uint8Array> {
+  if (typeof source === "string") {
+    yield new TextEncoder().encode(source);
+    return;
+  }
+  if (source instanceof Uint8Array) {
+    yield source;
+    return;
+  }
+  if (source instanceof ArrayBuffer) {
+    yield new Uint8Array(source);
+    return;
+  }
+  if (source instanceof Blob) {
+    yield* readableChunks(source.stream(), abortSignal);
+    return;
+  }
+  if (source instanceof ReadableStream) {
+    yield* readableChunks(source, abortSignal);
+    return;
+  }
+  for await (const chunk of source) {
+    abortSignal?.throwIfAborted();
+    yield new Uint8Array(chunk);
+  }
+}
+
 async function* readableChunks(
   source: ReadableStream<Uint8Array>,
+  abortSignal?: AbortSignal,
 ): AsyncGenerator<Uint8Array> {
   const reader = source.getReader();
   try {
     while (true) {
-      const { done, value } = await reader.read();
+      const { done, value } = await raceAbort(reader.read(), abortSignal);
       if (done) return;
-      yield value;
+      if (value.byteLength > 0) yield value;
     }
   } finally {
+    await reader.cancel().catch(() => {});
     reader.releaseLock();
   }
+}
+
+function absolutePath(path: string): string {
+  if (path.includes("\0")) throw new TypeError("remote path cannot contain NUL");
+  if (!path.startsWith("/")) {
+    throw new TypeError("remote path must be an absolute path");
+  }
+  return path;
 }
 
 function remoteFilePath(path: string): { path: string; parent: string } {
@@ -234,10 +597,52 @@ function assertSuccessful(
   );
 }
 
+function assertScriptOk(result: SandboxProcessResult, action: string): void {
+  if (result.status === "completed" && result.exitCode === 0) return;
+  const detail = result.stderr.trim() || result.exitReason || `exit ${result.exitCode ?? result.status}`;
+  throw new Error(`Failed to ${action}: ${detail}`);
+}
+
 async function abort(process: SandboxProcess): Promise<void> {
   try {
     await process.kill();
   } catch {}
+}
+
+function onAbort(signal: AbortSignal | undefined, handler: () => void): () => void {
+  if (!signal) return () => {};
+  if (signal.aborted) {
+    handler();
+    return () => {};
+  }
+  signal.addEventListener("abort", handler, { once: true });
+  return () => signal.removeEventListener("abort", handler);
+}
+
+function raceAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) {
+    promise.catch(() => {});
+    return Promise.reject(abortReason(signal));
+  }
+  return new Promise<T>((resolve, reject) => {
+    const aborted = () => reject(abortReason(signal));
+    signal.addEventListener("abort", aborted, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", aborted);
+        resolve(value);
+      },
+      (error: unknown) => {
+        signal.removeEventListener("abort", aborted);
+        reject(error);
+      },
+    );
+  });
+}
+
+function abortReason(signal: AbortSignal): unknown {
+  return signal.reason ?? new Error("Operation aborted");
 }
 
 function transferId(): string {
@@ -259,4 +664,10 @@ function toError(error: unknown): Error {
 export const sandboxFileCommands = {
   upload: UPLOAD_COMMAND,
   download: DOWNLOAD_COMMAND,
+  stat: STAT_COMMAND,
+  list: LIST_COMMAND,
+  write: WRITE_COMMAND,
+  delete: DELETE_COMMAND,
+  deleteRecursive: DELETE_RECURSIVE_COMMAND,
+  mkdir: MKDIR_COMMAND,
 };

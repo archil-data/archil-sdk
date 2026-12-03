@@ -1,19 +1,15 @@
 import { Archil, type CreateSandboxRequest, type Sandbox } from "disk";
 import {
   deleteSandbox,
-  ensureDirectory,
   ensureSandboxRunning,
   ensureSessionSandbox,
   ensureTemplateSandbox,
   findSandboxByName,
   GONE_SANDBOX_STATUSES,
   pauseSandboxIdempotent,
-  readSandboxFile,
-  removeSandboxPath,
   shortHash,
   statusOf,
   wrapSandboxProcess,
-  writeSandboxFile,
 } from "disk/internal/sandbox";
 import {
   defineSandboxProvider,
@@ -104,7 +100,7 @@ export function archilSandboxImplementation(options: ArchilSandboxOptions) {
         createSettings: settings,
         onReuse: () => ctx.log(`reusing Archil template sandbox ${templateName}`),
         prepare: async (created) => {
-          await ensureDirectory(created, WORKSPACE_ROOT);
+          await created.files.mkdir(WORKSPACE_ROOT);
           await ctx.populate(connectSandbox(created));
         },
       });
@@ -125,7 +121,7 @@ export function archilSandboxImplementation(options: ArchilSandboxOptions) {
         create: () => createSessionSandbox(archil, settings, name, artifact.templateName),
       });
       await ensureSandboxRunning(sandbox);
-      await ensureDirectory(sandbox, WORKSPACE_ROOT);
+      await sandbox.files.mkdir(WORKSPACE_ROOT);
       return { connection: connectSandbox(sandbox), state: { sandboxId: sandbox.id, sandboxName: name } };
     },
 
@@ -210,7 +206,7 @@ export function connectSandbox(sandbox: Sandbox, workspaceRoot: string = WORKSPA
   return {
     workspaceRoot,
     spawn: (options) => spawnProcess(sandbox, options),
-    readFile: ({ path, signal }) => readSandboxFile(sandbox, path, { abortSignal: signal }),
+    readFile: ({ path, signal }) => sandbox.files.read(path, { abortSignal: signal }),
     writeFiles: (options) => writeFiles(sandbox, options),
     removePath: (options) => removePath(sandbox, options),
     stop: async () => {
@@ -235,17 +231,16 @@ async function spawnProcess(
 
 async function writeFiles(sandbox: Sandbox, { files, signal }: SandboxWriteFilesOptions): Promise<void> {
   for (const file of files) {
-    await writeSandboxFile(sandbox, file.path, file.content, {
-      abortSignal: signal,
-      tempPrefix: ".archil-eve-write-",
-    });
+    await sandbox.files.write(file.path, file.content, { abortSignal: signal });
   }
 }
 
 async function removePath(sandbox: Sandbox, options: SandboxRemovePathOptions): Promise<void> {
-  await removeSandboxPath(sandbox, options.path, {
+  const deleted = await sandbox.files.delete(options.path, {
     recursive: options.recursive,
-    force: options.force,
     abortSignal: options.signal,
   });
+  if (!deleted && options.force !== true) {
+    throw new Error(`Path does not exist: ${options.path}`);
+  }
 }

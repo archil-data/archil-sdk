@@ -204,11 +204,6 @@ async def ensure_session_sandbox(
             await asyncio.sleep(poll_seconds)
 
 
-async def ensure_directory(sandbox: Any, dir_path: str) -> None:
-    result = await call_async(sandbox.exec, f"mkdir -p -- {shlex.quote(dir_path)}")
-    expect_exit_zero(result, f"create directory {dir_path}")
-
-
 async def run_setup_commands_once(
     sandbox: Any,
     commands: Sequence[str],

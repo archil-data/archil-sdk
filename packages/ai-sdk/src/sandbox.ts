@@ -6,15 +6,10 @@ import type {
 } from "ai";
 import type { Sandbox, SandboxProcess as NativeProcess } from "disk";
 import {
-  deleteSandboxFile,
   exitCodeOf,
-  listSandboxDirectory,
   onAbort,
   raceAbort,
-  readSandboxFile,
-  statSandboxFile,
   wrapSandboxProcess,
-  writeSandboxFile,
 } from "disk/internal/sandbox";
 
 type RunOptions = Parameters<SandboxSession["run"]>[0];
@@ -146,7 +141,7 @@ export class ArchilSandboxSession implements SandboxSession {
   async readBinaryFile({ path, abortSignal }: PathOptions): Promise<Uint8Array | null> {
     abortSignal?.throwIfAborted();
     const absolute = await this.resolvePath(path);
-    return readSandboxFile(this.sandbox, absolute, { abortSignal });
+    return this.sandbox.files.read(absolute, { abortSignal });
   }
 
   async readTextFile({ path, encoding = "utf-8", startLine, endLine, abortSignal }: ReadTextFileOptions): Promise<string | null> {
@@ -158,19 +153,13 @@ export class ArchilSandboxSession implements SandboxSession {
   async writeFile({ path, content, abortSignal }: WriteFileOptions): Promise<void> {
     abortSignal?.throwIfAborted();
     const absolute = await this.resolvePath(path);
-    await writeSandboxFile(this.sandbox, absolute, content, {
-      abortSignal,
-      tempPrefix: ".archil-ai-sdk-write-",
-    });
+    await this.sandbox.files.write(absolute, content, { abortSignal });
   }
 
   async writeBinaryFile({ path, content, abortSignal }: WriteBinaryFileOptions): Promise<void> {
     abortSignal?.throwIfAborted();
     const absolute = await this.resolvePath(path);
-    await writeSandboxFile(this.sandbox, absolute, content, {
-      abortSignal,
-      tempPrefix: ".archil-ai-sdk-write-",
-    });
+    await this.sandbox.files.write(absolute, content, { abortSignal });
   }
 
   async writeTextFile({ path, content, encoding = "utf-8", abortSignal }: WriteTextFileOptions): Promise<void> {
@@ -184,19 +173,19 @@ export class ArchilSandboxSession implements SandboxSession {
   async stat({ path, abortSignal }: PathOptions): Promise<SandboxFileStat | null> {
     abortSignal?.throwIfAborted();
     const absolute = await this.resolvePath(path);
-    return statSandboxFile(this.sandbox, absolute, { abortSignal });
+    return this.sandbox.files.stat(absolute, { abortSignal });
   }
 
   async listDirectory({ path, abortSignal }: PathOptions): Promise<SandboxDirectoryEntry[] | null> {
     abortSignal?.throwIfAborted();
     const absolute = await this.resolvePath(path);
-    return listSandboxDirectory(this.sandbox, absolute, { abortSignal });
+    return this.sandbox.files.list(absolute, { abortSignal });
   }
 
   async deleteFile({ path, abortSignal }: PathOptions): Promise<boolean> {
     abortSignal?.throwIfAborted();
     const absolute = await this.resolvePath(path);
-    return deleteSandboxFile(this.sandbox, absolute, { abortSignal });
+    return this.sandbox.files.delete(absolute, { abortSignal });
   }
 
   /** The directory that relative paths and commands resolve against. */

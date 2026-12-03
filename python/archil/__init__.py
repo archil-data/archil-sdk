@@ -116,6 +116,12 @@ from ._sandbox_desktop import (
     DesktopStart,
     desktop_viewer_path,
 )
+from ._sandbox_files import (
+    SandboxDirectoryEntry,
+    SandboxDirectoryEntryType,
+    SandboxFileStat,
+    SandboxFileType,
+)
 from .errors import (
     ArchilApiError,
     ArchilError,
@@ -139,6 +145,10 @@ __all__ = [
     "Sandboxes",
     "Sandbox",
     "SandboxFiles",
+    "SandboxFileStat",
+    "SandboxFileType",
+    "SandboxDirectoryEntry",
+    "SandboxDirectoryEntryType",
     "SandboxDesktop",
     "DesktopSize",
     "DesktopStart",
