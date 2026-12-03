@@ -1,4 +1,5 @@
 import type { SandboxEgressRule, SandboxNetwork } from "disk";
+import { buildDefaultDenyEgressPolicy } from "disk/internal/sandbox";
 
 /** Default Anthropic API host used by Claude Managed Agents workers. */
 export const ANTHROPIC_API_HOST = "api.anthropic.com";
@@ -29,50 +30,23 @@ export interface ClaudeEgressPolicyOptions {
  * plus optional GitHub release hosts and caller-supplied allow rules.
  */
 export function buildClaudeEgressPolicy(options: ClaudeEgressPolicyOptions = {}): SandboxNetwork {
-  const allow: Array<string | SandboxEgressRule> = [];
-  const seenHosts = new Set<string>();
-
-  const addHost = (host: string) => {
-    const normalized = host.trim().toLowerCase();
-    if (!normalized || seenHosts.has(normalized)) return;
-    seenHosts.add(normalized);
-    allow.push(normalized);
-  };
-
+  const hosts: string[] = [];
   if (options.baseUrl) {
     try {
       const parsed = new URL(options.baseUrl);
-      if (!parsed.hostname) {
-        throw new Error("missing hostname");
-      }
-      addHost(parsed.hostname);
+      if (!parsed.hostname) throw new Error("missing hostname");
+      hosts.push(parsed.hostname);
     } catch {
       throw new Error(`Invalid baseUrl for Claude egress policy: "${options.baseUrl}".`);
     }
   } else {
-    addHost(ANTHROPIC_API_HOST);
+    hosts.push(ANTHROPIC_API_HOST);
   }
-
-  if (options.allowAntInstall) {
-    for (const host of ANT_INSTALL_HOSTS) addHost(host);
-  }
-
-  for (const rule of options.allow ?? []) {
-    if (typeof rule === "string") {
-      addHost(rule);
-    } else {
-      allow.push(rule);
-    }
-  }
-
-  return {
-    egress: {
-      default: "deny",
-      allow,
-      ...(options.deny && options.deny.length > 0 ? { deny: [...options.deny] } : {}),
-      ...(options.drainOnPause && options.drainOnPause.length > 0
-        ? { drain_on_pause: [...options.drainOnPause] }
-        : {}),
-    },
-  };
+  if (options.allowAntInstall) hosts.push(...ANT_INSTALL_HOSTS);
+  return buildDefaultDenyEgressPolicy({
+    hosts,
+    allow: options.allow,
+    deny: options.deny,
+    drainOnPause: options.drainOnPause,
+  });
 }

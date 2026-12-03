@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import {
   Archil,
   type CreateSandboxRequest,
@@ -7,6 +6,22 @@ import {
   type SandboxProcessOutputHandler,
   type SandboxProcessResult,
 } from "disk";
+import {
+  deleteSandbox,
+  ensureDirectory,
+  ensureSandboxRunning,
+  ensureSessionSandbox,
+  ensureTemplateSandbox,
+  expectExitZero,
+  findSandboxByName,
+  GONE_SANDBOX_STATUSES,
+  isPidFileRunning,
+  pauseSandboxIdempotent,
+  runSetupCommandsOnce,
+  shellQuote,
+  shortHash,
+  stableStringify,
+} from "disk/internal/sandbox";
 import {
   extractOpenAIConnectionTarget,
   OpenAIWebhookVerificationError,
@@ -23,10 +38,6 @@ const DEFAULT_CODEX_PACKAGE = "@openai/codex@alpha";
 const DEFAULT_CODEX_BINARY = "codex";
 const TEMPLATE_VERSION = 1;
 const SETUP_SENTINEL = "/var/tmp/.archil-openai-managed-agent-setup";
-const POLL_MS = 2_000;
-const TRANSITION_WAIT_MS = 5 * 60_000;
-const TEMPLATE_WAIT_MS = 30 * 60_000;
-const GONE_STATUSES: ReadonlySet<string> = new Set(["failed", "deleting", "deleted"]);
 
 export type OpenAIIdleAction = "pause" | "stop" | "keep-alive";
 export type OpenAIFailedAction = "stop" | "delete" | "keep-alive";
@@ -94,10 +105,7 @@ export interface OpenAIConnectOptions {
   onOutput?: SandboxProcessOutputHandler;
   /** Retain `codex exec-server` stdout/stderr in memory on the process handle. Defaults to `false`. */
   collectOutput?: boolean;
-  /**
-   * Disconnect the local process WebSocket right after `codex exec-server` starts,
-   * leaving the executor running in the sandbox. Defaults to `false`.
-   */
+  /** Disconnect the local process WebSocket right after `codex exec-server` starts. Defaults to `false`. */
   detach?: boolean;
   /** Optional abort signal for sandbox provisioning and setup. */
   abortSignal?: AbortSignal;
@@ -120,13 +128,7 @@ export interface OpenAIWebhookHandleOptions {
 
 export interface OpenAIWebhookResult {
   handled: boolean;
-  action:
-    | "connected"
-    | "resumed"
-    | "paused"
-    | "stopped"
-    | "deleted"
-    | "ignored";
+  action: "connected" | "resumed" | "paused" | "stopped" | "deleted" | "ignored";
   event: OpenAIWebhookEvent;
   sandbox?: Sandbox;
   session?: OpenAIManagedAgentSession;
@@ -177,12 +179,12 @@ export class OpenAIManagedAgentSession {
   /** Pause the underlying Archil sandbox, preserving memory and disk mounts. */
   async pause(): Promise<Sandbox> {
     await this.detach();
-    return this.sandbox.pause();
+    return pauseSandboxIdempotent(this.sandbox);
   }
 
   /** Resume the underlying Archil sandbox. */
   async resume(): Promise<Sandbox> {
-    return this.sandbox.resume();
+    return ensureSandboxRunning(this.sandbox);
   }
 
   /** Stop the underlying Archil sandbox. */
@@ -194,7 +196,7 @@ export class OpenAIManagedAgentSession {
   /** Delete the underlying Archil sandbox. */
   async delete(): Promise<void> {
     await this.detach();
-    await this.sandbox.delete();
+    await deleteSandbox(this.sandbox);
   }
 }
 
@@ -251,8 +253,8 @@ export class OpenAIManagedAgentRuntime {
 
   /** Look up an existing sandbox for the given session or environment ID. */
   async getSandbox(sessionOrEnvironmentId: string): Promise<Sandbox | undefined> {
-    const byName = await this.client.sandboxes.list({ name: this.sandboxName(sessionOrEnvironmentId) });
-    if (byName[0]) return byName[0];
+    const byName = await findSandboxByName(this.client, this.sandboxName(sessionOrEnvironmentId));
+    if (byName) return byName;
 
     const bySession = await this.client.sandboxes.list({
       labels: {
@@ -260,7 +262,8 @@ export class OpenAIManagedAgentRuntime {
         "archil.openai.session_id": sessionOrEnvironmentId,
       },
     });
-    if (bySession[0]) return bySession[0];
+    const activeSession = bySession.find((s) => s.status !== "deleted");
+    if (activeSession) return activeSession;
 
     const byEnv = await this.client.sandboxes.list({
       labels: {
@@ -268,62 +271,35 @@ export class OpenAIManagedAgentRuntime {
         "archil.openai.environment_id": sessionOrEnvironmentId,
       },
     });
-    return byEnv[0];
+    return byEnv.find((s) => s.status !== "deleted");
   }
 
-  /**
-   * Prepare (or reuse) a stopped template sandbox with `codex` and
-   * `setupCommands` baked in. Forking from a prepared template avoids
-   * reinstalling `@openai/codex` on every session.
-   */
+  /** Prepare (or reuse) a stopped template sandbox with `codex` and `setupCommands` baked in. */
   async prepareTemplate(options: { abortSignal?: AbortSignal } = {}): Promise<Sandbox> {
-    const abortSignal = options.abortSignal;
-    const name = this.resolveTemplateName();
-    const deadline = Date.now() + TEMPLATE_WAIT_MS;
-
-    for (;;) {
-      abortSignal?.throwIfAborted();
-      const [existing] = await this.client.sandboxes.list({ name });
-      if (existing === undefined) {
-        let created: Sandbox;
-        try {
-          const { mounts: _mounts, ...templateSettings } = this.sandboxSettings;
-          created = await this.client.sandboxes.create({
-            ...templateSettings,
-            name,
-            ...(this.imageId !== undefined ? { imageId: this.imageId } : { baseImage: this.baseImage }),
-            labels: {
-              ...this.sandboxSettings.labels,
-              "archil.managed_agent": "openai-template",
-            },
-          });
-        } catch (error) {
-          if ((error as { status?: unknown })?.status === 409) {
-            await waitStep(deadline, "template sandbox", name, abortSignal);
-            continue;
-          }
-          throw error;
-        }
-        try {
-          await this.ensureWorkspace(created, this.workspaceDir);
-          await this.ensureCodexInstalled(created);
-          await this.runSetupCommands(created, this.workspaceDir);
-          return await created.stop();
-        } catch (error) {
-          await created.delete().catch(() => {});
-          throw error;
-        }
-      }
-      if (existing.status === "stopped") return existing;
-      if (GONE_STATUSES.has(existing.status)) {
-        await existing.delete().catch(() => {});
-        continue;
-      }
-      if (!["pending", "running", "stopping"].includes(existing.status)) {
-        throw new Error(`Template sandbox "${name}" is ${existing.status}; delete it to rebuild.`);
-      }
-      await waitStep(deadline, "template sandbox", name, abortSignal);
-    }
+    const { mounts: _mounts, ...templateSettings } = this.sandboxSettings;
+    return ensureTemplateSandbox({
+      archil: this.client,
+      name: this.resolveTemplateName(),
+      replaceFailed: true,
+      abortSignal: options.abortSignal,
+      createSettings: {
+        ...templateSettings,
+        ...(this.imageId !== undefined ? { imageId: this.imageId } : { baseImage: this.baseImage }),
+        labels: {
+          ...this.sandboxSettings.labels,
+          "archil.managed_agent": "openai-template",
+        },
+      },
+      prepare: async (created) => {
+        await ensureDirectory(created, this.workspaceDir, { abortSignal: options.abortSignal });
+        await this.ensureCodexInstalled(created);
+        await runSetupCommandsOnce(created, this.setupCommands, {
+          cwd: this.workspaceDir,
+          sentinelPath: SETUP_SENTINEL,
+          abortSignal: options.abortSignal,
+        });
+      },
+    });
   }
 
   /**
@@ -341,13 +317,16 @@ export class OpenAIManagedAgentRuntime {
     const sandboxName = target.name ?? this.sandboxName(target.sessionId ?? target.environmentId);
 
     const sandbox = await this.ensureSandbox(sandboxName, target, options.abortSignal);
-    await this.ensureWorkspace(sandbox, workspaceDir);
+    await ensureDirectory(sandbox, workspaceDir, { abortSignal: options.abortSignal });
     await this.ensureCodexInstalled(sandbox);
-    await this.runSetupCommands(sandbox, workspaceDir);
+    await runSetupCommandsOnce(sandbox, this.setupCommands, {
+      cwd: workspaceDir,
+      sentinelPath: SETUP_SENTINEL,
+      abortSignal: options.abortSignal,
+    });
 
     const pidFile = executorPidFile(target.environmentId);
-    const alreadyRunning = await this.isExecutorRunning(sandbox, pidFile);
-    if (alreadyRunning) {
+    if (await isPidFileRunning(sandbox, pidFile)) {
       return new OpenAIManagedAgentSession({
         sandbox,
         environmentId: target.environmentId,
@@ -368,10 +347,7 @@ export class OpenAIManagedAgentRuntime {
 
     const proc = await sandbox.run(command, {
       cwd: workspaceDir,
-      env: {
-        ...options.env,
-        CODEX_API_KEY: executorApiKey,
-      },
+      env: { ...options.env, CODEX_API_KEY: executorApiKey },
       onOutput: options.onOutput,
       collectOutput: options.collectOutput ?? false,
     });
@@ -386,10 +362,7 @@ export class OpenAIManagedAgentRuntime {
       reusedProcess: false,
     });
 
-    if (options.detach) {
-      await session.detach();
-    }
-
+    if (options.detach) await session.detach();
     return session;
   }
 
@@ -397,8 +370,7 @@ export class OpenAIManagedAgentRuntime {
   async pause(sessionOrEnvironmentId: string): Promise<Sandbox | undefined> {
     const sandbox = await this.getSandbox(sessionOrEnvironmentId);
     if (!sandbox) return undefined;
-    if (sandbox.status === "paused") return sandbox;
-    if (sandbox.status === "running") return sandbox.pause();
+    if (sandbox.status === "running") return pauseSandboxIdempotent(sandbox);
     return sandbox;
   }
 
@@ -406,15 +378,16 @@ export class OpenAIManagedAgentRuntime {
   async resume(sessionOrEnvironmentId: string): Promise<Sandbox | undefined> {
     const sandbox = await this.getSandbox(sessionOrEnvironmentId);
     if (!sandbox) return undefined;
-    return this.ensureRunning(sandbox);
+    return ensureSandboxRunning(sandbox);
   }
 
   /** Stop the sandbox associated with `sessionOrEnvironmentId`, if it exists. */
   async stop(sessionOrEnvironmentId: string): Promise<Sandbox | undefined> {
     const sandbox = await this.getSandbox(sessionOrEnvironmentId);
     if (!sandbox) return undefined;
-    if (sandbox.status === "stopped") return sandbox;
-    if (!GONE_STATUSES.has(sandbox.status)) return sandbox.stop();
+    if (sandbox.status !== "stopped" && !GONE_SANDBOX_STATUSES.has(sandbox.status)) {
+      return sandbox.stop();
+    }
     return sandbox;
   }
 
@@ -422,7 +395,7 @@ export class OpenAIManagedAgentRuntime {
   async delete(sessionOrEnvironmentId: string): Promise<boolean> {
     const sandbox = await this.getSandbox(sessionOrEnvironmentId);
     if (!sandbox) return false;
-    await sandbox.delete();
+    await deleteSandbox(sandbox);
     return true;
   }
 
@@ -544,8 +517,7 @@ export class OpenAIManagedAgentRuntime {
 
   /**
    * Create a Web Fetch API handler `(request: Request) => Promise<Response>`
-   * for OpenAI Agents API webhooks (compatible with Next.js App Router, Hono,
-   * Cloudflare Workers, Bun, and Node 22+).
+   * for OpenAI Agents API webhooks.
    */
   createWebhookHandler(
     options: OpenAIWebhookHandleOptions = {},
@@ -591,22 +563,21 @@ export class OpenAIManagedAgentRuntime {
   private resolveTemplateName(): string {
     if (this.templateName) return this.templateName;
     const { mounts: _mounts, ...templateSettings } = this.sandboxSettings;
-    const digest = createHash("sha256")
-      .update(
-        stableStringify([
-          TEMPLATE_VERSION,
-          this.namespace,
-          this.baseImage,
-          this.imageId,
-          this.codexPackage,
-          this.codexBinary,
-          this.workspaceDir,
-          this.setupCommands,
-          templateSettings,
-        ]),
-      )
-      .digest("hex");
-    return `${this.namespace}-tpl-v${TEMPLATE_VERSION}-${digest.slice(0, 20)}`;
+    const digest = shortHash(
+      stableStringify([
+        TEMPLATE_VERSION,
+        this.namespace,
+        this.baseImage,
+        this.imageId,
+        this.codexPackage,
+        this.codexBinary,
+        this.workspaceDir,
+        this.setupCommands,
+        templateSettings,
+      ]),
+      20,
+    );
+    return `${this.namespace}-tpl-v${TEMPLATE_VERSION}-${digest}`;
   }
 
   private async ensureSandbox(
@@ -614,70 +585,36 @@ export class OpenAIManagedAgentRuntime {
     target: { environmentId: string; sessionId?: string },
     abortSignal?: AbortSignal,
   ): Promise<Sandbox> {
-    const deadline = Date.now() + TRANSITION_WAIT_MS;
-    for (;;) {
-      abortSignal?.throwIfAborted();
-      const [existing] = await this.client.sandboxes.list({ name });
-      if (existing) {
-        if (GONE_STATUSES.has(existing.status)) {
-          await existing.delete().catch(() => {});
-        } else {
-          return this.ensureRunning(existing, abortSignal);
-        }
-      }
+    const labels: Record<string, string> = {
+      ...this.sandboxSettings.labels,
+      "archil.managed_agent": "openai",
+      "archil.openai.environment_id": target.environmentId,
+      ...(target.sessionId ? { "archil.openai.session_id": target.sessionId } : {}),
+    };
 
-      const labels: Record<string, string> = {
-        ...this.sandboxSettings.labels,
-        "archil.managed_agent": "openai",
-        "archil.openai.environment_id": target.environmentId,
-        ...(target.sessionId ? { "archil.openai.session_id": target.sessionId } : {}),
-      };
-
-      try {
+    const sandbox = await ensureSessionSandbox({
+      archil: this.client,
+      name,
+      abortSignal,
+      create: async () => {
         if (this.useTemplate) {
           const template = await this.prepareTemplate({ abortSignal });
           const forked = await template.fork({ name, labels });
           if (this.sandboxSettings.mounts && this.sandboxSettings.mounts.length > 0) {
             await forked.stop();
-            return await forked.start({ mounts: this.sandboxSettings.mounts });
+            return forked.start({ mounts: this.sandboxSettings.mounts });
           }
           return forked;
         }
-        return await this.client.sandboxes.create({
+        return this.client.sandboxes.create({
           ...this.sandboxSettings,
           name,
           ...(this.imageId !== undefined ? { imageId: this.imageId } : { baseImage: this.baseImage }),
           labels,
         });
-      } catch (error) {
-        if ((error as { status?: unknown })?.status === 409) {
-          await waitStep(deadline, "sandbox", name, abortSignal);
-          continue;
-        }
-        throw error;
-      }
-    }
-  }
-
-  private async ensureRunning(sandbox: Sandbox, abortSignal?: AbortSignal): Promise<Sandbox> {
-    const deadline = Date.now() + TRANSITION_WAIT_MS;
-    let current = sandbox;
-    for (;;) {
-      abortSignal?.throwIfAborted();
-      if (current.status === "running") return current;
-      if (current.status === "paused") return current.resume();
-      if (current.status === "stopped") return current.start();
-      if (GONE_STATUSES.has(current.status)) {
-        throw new Error(`Archil sandbox "${current.name}" is ${current.status} and cannot be resumed.`);
-      }
-      await waitStep(deadline, "sandbox", current.name, abortSignal);
-      current = await current.refresh();
-    }
-  }
-
-  private async ensureWorkspace(sandbox: Sandbox, workspaceDir: string): Promise<void> {
-    const result = await sandbox.exec(`mkdir -p ${shellQuote(workspaceDir)}`);
-    expectExitZero(result, `create workspace directory ${workspaceDir}`);
+      },
+    });
+    return ensureSandboxRunning(sandbox, { abortSignal });
   }
 
   private async ensureCodexInstalled(sandbox: Sandbox): Promise<void> {
@@ -686,25 +623,6 @@ export class OpenAIManagedAgentRuntime {
     if (check.exitCode === 0) return;
     const install = await sandbox.exec(`npm install -g ${shellQuote(this.codexPackage)}`);
     expectExitZero(install, `install ${this.codexPackage}`);
-  }
-
-  private async runSetupCommands(sandbox: Sandbox, workspaceDir: string): Promise<void> {
-    if (this.setupCommands.length === 0) return;
-    const check = await sandbox.exec(`test -f ${shellQuote(SETUP_SENTINEL)}`);
-    if (check.exitCode === 0) return;
-    for (const command of this.setupCommands) {
-      const result = await sandbox.exec(command, { cwd: workspaceDir });
-      expectExitZero(result, `run setup command: ${command}`);
-    }
-    const mark = await sandbox.exec(`touch ${shellQuote(SETUP_SENTINEL)}`);
-    expectExitZero(mark, "mark setup commands complete");
-  }
-
-  private async isExecutorRunning(sandbox: Sandbox, pidFile: string): Promise<boolean> {
-    const check = await sandbox.exec(
-      `if [ -f ${shellQuote(pidFile)} ]; then pid=$(cat ${shellQuote(pidFile)} 2>/dev/null); [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; else exit 1; fi`,
-    );
-    return check.exitCode === 0;
   }
 }
 
@@ -745,48 +663,4 @@ function executorPidFile(environmentId: string): string {
 function parseWebhookPayload(payload: string | Uint8Array): OpenAIWebhookEvent {
   const raw = typeof payload === "string" ? payload : Buffer.from(payload).toString("utf8");
   return JSON.parse(raw) as OpenAIWebhookEvent;
-}
-
-function expectExitZero(result: SandboxProcessResult, description: string): void {
-  if (result.exitCode === 0) return;
-  const detail = result.stderr.trim() || result.stdout.trim() || result.status;
-  throw new Error(`Failed to ${description} (exit ${result.exitCode ?? result.status}): ${detail}`);
-}
-
-function shortHash(value: string): string {
-  return createHash("sha256").update(value).digest("hex").slice(0, 24);
-}
-
-function shellQuote(value: string): string {
-  return `'${value.replace(/'/g, `'\\''`)}'`;
-}
-
-function stableStringify(value: unknown): string {
-  return JSON.stringify(value, (_key, item: unknown) =>
-    item !== null && typeof item === "object" && !Array.isArray(item)
-      ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
-      : item,
-  );
-}
-
-async function waitStep(
-  deadline: number,
-  kind: string,
-  name: string,
-  abortSignal?: AbortSignal,
-): Promise<void> {
-  if (Date.now() > deadline) {
-    throw new Error(`Timed out waiting for ${kind} "${name}".`);
-  }
-  await new Promise<void>((resolve, reject) => {
-    const timer = setTimeout(() => {
-      abortSignal?.removeEventListener("abort", onAbort);
-      resolve();
-    }, POLL_MS);
-    const onAbort = () => {
-      clearTimeout(timer);
-      reject(abortSignal?.reason);
-    };
-    abortSignal?.addEventListener("abort", onAbort, { once: true });
-  });
 }

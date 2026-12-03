@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import {
   Archil,
   type CreateSandboxRequest,
@@ -7,6 +6,23 @@ import {
   type SandboxProcessOutputHandler,
   type SandboxProcessResult,
 } from "disk";
+import {
+  deleteSandbox,
+  ensureDirectory,
+  ensureSandboxRunning,
+  ensureSessionSandbox,
+  ensureTemplateSandbox,
+  expectExitZero,
+  findSandboxByName,
+  GONE_SANDBOX_STATUSES,
+  isPidFileRunning,
+  pauseSandboxIdempotent,
+  runSetupCommandsOnce,
+  shellQuote,
+  shortHash,
+  sleep,
+  stableStringify,
+} from "disk/internal/sandbox";
 import {
   ClaudeEnvironmentWorkClient,
   DEFAULT_ANTHROPIC_BASE_URL,
@@ -32,10 +48,6 @@ const DEFAULT_MAX_IDLE = "60s";
 const DEFAULT_LOG_FORMAT = "json";
 const TEMPLATE_VERSION = 1;
 const SETUP_SENTINEL = "/var/tmp/.archil-claude-managed-agent-setup";
-const POLL_MS = 2_000;
-const TRANSITION_WAIT_MS = 5 * 60_000;
-const TEMPLATE_WAIT_MS = 30 * 60_000;
-const GONE_STATUSES: ReadonlySet<string> = new Set(["failed", "deleting", "deleted"]);
 
 export type ClaudeIdleAction = "pause" | "stop" | "keep-alive";
 export type ClaudeTerminatedAction = "stop" | "delete" | "keep-alive";
@@ -95,11 +107,7 @@ export interface ClaudeManagedAgentRuntimeOptions {
   useTemplate?: boolean;
   /** Explicit template sandbox name when `useTemplate` is enabled. */
   templateName?: string;
-  /**
-   * How per-work secrets are delivered to `ant beta:worker run` inside the sandbox:
-   * - `"file"` (default): written to a `0600` temp file referenced by `ANTHROPIC_WORK_SECRET_FILE` and deleted on exit.
-   * - `"stdin"`: full work JSON piped to stdin of `ant beta:worker run`.
-   */
+  /** How per-work secrets are delivered to `ant beta:worker run` inside the sandbox (`"file"` or `"stdin"`). */
   secretDelivery?: ClaudeSecretDelivery;
   /** Action taken on `session.status_idled` or after a polled run completes. Defaults to `"pause"`. */
   onIdle?: ClaudeIdleAction;
@@ -112,92 +120,56 @@ export interface ClaudeManagedAgentRuntimeOptions {
 }
 
 export interface ClaudeDispatchOptions {
-  /** Override workspace directory (`--workdir`) for this session. */
   workspaceDir?: string;
-  /** Override `--max-idle` for this run. */
   maxIdle?: string;
-  /** Override secret delivery mode (`"file"` or `"stdin"`). */
   secretDelivery?: ClaudeSecretDelivery;
-  /** Extra environment variables merged into `ant beta:worker run`. */
   env?: Record<string, string>;
-  /** Stream `ant beta:worker run` stdout/stderr chunks while attached. */
   onOutput?: SandboxProcessOutputHandler;
-  /** Retain process stdout/stderr in memory. Defaults to `false`. */
   collectOutput?: boolean;
-  /** Disconnect the local process WebSocket right after `ant beta:worker run` starts. Defaults to `false`. */
   detach?: boolean;
-  /** Optional abort signal for sandbox provisioning and setup. */
   abortSignal?: AbortSignal;
 }
 
 export interface ClaudeRunPollerOptions {
-  /** Maximum concurrent per-session runs dispatched at once. Defaults to `4`. */
   maxConcurrency?: number;
-  /** Delay in milliseconds after an empty poll or transient error before polling again. Defaults to `1000`. */
   pollDelayMs?: number;
-  /** Abort signal to stop polling gracefully. */
   signal?: AbortSignal;
-  /** Apply the runtime's `onIdle` policy to the sandbox after `ant beta:worker run` exits cleanly. Defaults to `true`. */
   applyIdleAction?: boolean;
-  /** Dispatch options forwarded to `dispatchWork()`. */
   dispatchOptions?: Omit<ClaudeDispatchOptions, "detach" | "abortSignal">;
-  /** Invoked whenever a work item is claimed and dispatched. */
   onWork?: (run: ClaudeManagedAgentRun) => void | Promise<void>;
-  /** Invoked when a poll or dispatch fails; polling continues unless `signal` is aborted. */
   onError?: (error: unknown, work?: ClaudeWorkItem) => void | Promise<void>;
 }
 
 export interface ClaudePollerSandboxOptions {
-  /** Sandbox name for the always-on poller sandbox. Defaults to `${namespace}-poller`. */
   name?: string;
-  /** Override environment key passed to `ant beta:worker poll`. */
   environmentKey?: string;
-  /** Override workspace directory (`--workdir`). */
   workspaceDir?: string;
-  /** Override `--max-idle`. */
   maxIdle?: string;
-  /** Extra environment variables for `ant beta:worker poll`. */
   env?: Record<string, string>;
-  /** Stream `ant beta:worker poll` output. */
   onOutput?: SandboxProcessOutputHandler;
-  /** Retain output in memory. Defaults to `false`. */
   collectOutput?: boolean;
-  /** Disconnect the local process WebSocket after starting the poller. Defaults to `false`. */
   detach?: boolean;
-  /** Optional abort signal. */
   abortSignal?: AbortSignal;
 }
 
 export interface ClaudeWebhookHandleOptions {
-  /** Override webhook signing key (`whsec_...`). */
   secret?: string;
-  /** Skip signature verification (only for local testing or when already verified upstream). */
   skipVerification?: boolean;
-  /** Override timestamp tolerance in seconds. */
   toleranceSeconds?: number;
-  /** Override current unix timestamp in seconds (primarily for tests). */
   nowSeconds?: number;
   /**
    * When `session.status_run_started` arrives and the session does not already
    * have a running worker in its sandbox, poll the environment work queue and
    * dispatch a claimed work item if environment credentials are configured.
-   * Defaults to `false` (use `runPoller()` as the queue consumer so webhooks
-   * only wake/resume the session's own sandbox).
+   * Defaults to `false`.
    */
   pollOnRunStarted?: boolean;
-  /** Optional abort signal. */
   abortSignal?: AbortSignal;
 }
 
 export interface ClaudeWebhookResult {
   handled: boolean;
-  action:
-    | "dispatched"
-    | "resumed"
-    | "paused"
-    | "stopped"
-    | "deleted"
-    | "ignored";
+  action: "dispatched" | "resumed" | "paused" | "stopped" | "deleted" | "ignored";
   event: ClaudeWebhookEvent;
   sessionId?: string;
   sandbox?: Sandbox;
@@ -233,12 +205,10 @@ export class ClaudeManagedAgentRun {
     this.reusedProcess = input.reusedProcess ?? false;
   }
 
-  /** Close the client process WebSocket without stopping `ant beta:worker run` inside the sandbox. */
   async detach(): Promise<void> {
     await this.process?.disconnect();
   }
 
-  /** Wait for `ant beta:worker run` to exit. */
   async wait(): Promise<SandboxProcessResult> {
     if (!this.process) {
       throw new Error("Cannot wait on a reused worker process; attach to it or inspect the sandbox.");
@@ -246,27 +216,23 @@ export class ClaudeManagedAgentRun {
     return this.process.wait();
   }
 
-  /** Pause the underlying Archil sandbox, preserving memory and disk mounts. */
   async pause(): Promise<Sandbox> {
     await this.detach();
-    return this.sandbox.pause();
+    return pauseSandboxIdempotent(this.sandbox);
   }
 
-  /** Resume the underlying Archil sandbox. */
   async resume(): Promise<Sandbox> {
-    return this.sandbox.resume();
+    return ensureSandboxRunning(this.sandbox);
   }
 
-  /** Stop the underlying Archil sandbox. */
   async stop(): Promise<Sandbox> {
     await this.detach();
     return this.sandbox.stop();
   }
 
-  /** Delete the underlying Archil sandbox. */
   async delete(): Promise<void> {
     await this.detach();
-    await this.sandbox.delete();
+    await deleteSandbox(this.sandbox);
   }
 }
 
@@ -304,7 +270,7 @@ export class ClaudeManagedAgentPollerSandbox {
 
   async delete(): Promise<void> {
     await this.detach();
-    await this.sandbox.delete();
+    await deleteSandbox(this.sandbox);
   }
 }
 
@@ -349,10 +315,7 @@ export class ClaudeManagedAgentRuntime {
     this.client = options.client ?? new Archil();
     this.environmentId = options.environmentId;
     this.environmentKey = options.environmentKey;
-    this.baseUrl = (options.baseUrl ?? process.env.ANTHROPIC_BASE_URL ?? DEFAULT_ANTHROPIC_BASE_URL).replace(
-      /\/+$/,
-      "",
-    );
+    this.baseUrl = (options.baseUrl ?? process.env.ANTHROPIC_BASE_URL ?? DEFAULT_ANTHROPIC_BASE_URL).replace(/\/+$/, "");
     this.anthropicVersion = options.anthropicVersion ?? DEFAULT_ANTHROPIC_VERSION;
     this.anthropicBeta = options.anthropicBeta ?? DEFAULT_MANAGED_AGENTS_BETA;
     this.workerId = options.workerId;
@@ -401,8 +364,8 @@ export class ClaudeManagedAgentRuntime {
 
   /** Look up an existing sandbox for the given Claude session ID. */
   async getSandbox(sessionId: string): Promise<Sandbox | undefined> {
-    const byName = await this.client.sandboxes.list({ name: this.sandboxName(sessionId) });
-    if (byName[0]) return byName[0];
+    const byName = await findSandboxByName(this.client, this.sandboxName(sessionId));
+    if (byName) return byName;
 
     const byLabel = await this.client.sandboxes.list({
       labels: {
@@ -410,78 +373,49 @@ export class ClaudeManagedAgentRuntime {
         "archil.claude.session_id": sessionId,
       },
     });
-    return byLabel[0];
+    return byLabel.find((s) => s.status !== "deleted");
   }
 
-  /**
-   * Prepare (or reuse) a stopped template sandbox with `ant` and `setupCommands`
-   * baked in. Forking from a prepared template avoids downloading `ant` per session.
-   */
+  /** Prepare (or reuse) a stopped template sandbox with `ant` and `setupCommands` baked in. */
   async prepareTemplate(options: { abortSignal?: AbortSignal } = {}): Promise<Sandbox> {
-    const abortSignal = options.abortSignal;
-    const name = this.resolveTemplateName();
-    const deadline = Date.now() + TEMPLATE_WAIT_MS;
-
-    for (;;) {
-      abortSignal?.throwIfAborted();
-      const [existing] = await this.client.sandboxes.list({ name });
-      if (existing === undefined) {
-        let created: Sandbox;
-        try {
-          const { mounts: _mounts, ...templateSettings } = this.sandboxSettings;
-          created = await this.client.sandboxes.create({
-            ...templateSettings,
-            name,
-            ...(this.imageId !== undefined ? { imageId: this.imageId } : { baseImage: this.baseImage }),
-            labels: {
-              ...this.sandboxSettings.labels,
-              "archil.managed_agent": "claude-template",
-            },
-          });
-        } catch (error) {
-          if ((error as { status?: unknown })?.status === 409) {
-            await waitStep(deadline, "template sandbox", name, abortSignal);
-            continue;
-          }
-          throw error;
-        }
-        try {
-          await this.ensureWorkspace(created, this.workspaceDir);
-          await this.ensureAntInstalled(created);
-          await this.runSetupCommands(created, this.workspaceDir);
-          return await created.stop();
-        } catch (error) {
-          await created.delete().catch(() => {});
-          throw error;
-        }
-      }
-      if (existing.status === "stopped") return existing;
-      if (GONE_STATUSES.has(existing.status)) {
-        await existing.delete().catch(() => {});
-        continue;
-      }
-      if (!["pending", "running", "stopping"].includes(existing.status)) {
-        throw new Error(`Template sandbox "${name}" is ${existing.status}; delete it to rebuild.`);
-      }
-      await waitStep(deadline, "template sandbox", name, abortSignal);
-    }
+    const { mounts: _mounts, ...templateSettings } = this.sandboxSettings;
+    return ensureTemplateSandbox({
+      archil: this.client,
+      name: this.resolveTemplateName(),
+      replaceFailed: true,
+      abortSignal: options.abortSignal,
+      createSettings: {
+        ...templateSettings,
+        ...(this.imageId !== undefined ? { imageId: this.imageId } : { baseImage: this.baseImage }),
+        labels: {
+          ...this.sandboxSettings.labels,
+          "archil.managed_agent": "claude-template",
+        },
+      },
+      prepare: async (created) => {
+        await ensureDirectory(created, this.workspaceDir, { abortSignal: options.abortSignal });
+        await this.ensureAntInstalled(created);
+        await runSetupCommandsOnce(created, this.setupCommands, {
+          cwd: this.workspaceDir,
+          sentinelPath: SETUP_SENTINEL,
+          abortSignal: options.abortSignal,
+        });
+      },
+    });
   }
 
   /**
    * Provision (or reuse/resume) an Archil sandbox for a claimed Claude Managed
    * Agents work item and start `ant beta:worker run` inside it.
-   *
-   * Least-privilege isolation: `ANTHROPIC_API_KEY` and `ANTHROPIC_ENVIRONMENT_KEY`
-   * are never passed into per-session sandboxes. Instead, the work item's scoped
-   * `secret` is written to a `0600` file referenced by `ANTHROPIC_WORK_SECRET_FILE`
-   * (removed on process exit) or piped over stdin.
    */
   async dispatchWork(
     input: ClaudeWorkItem | string,
     options: ClaudeDispatchOptions = {},
   ): Promise<ClaudeManagedAgentRun> {
     options.abortSignal?.throwIfAborted();
-    const work = typeof input === "string" ? parseWorkItem(input) : parseWorkItem(input as unknown as Record<string, unknown>);
+    const work = typeof input === "string"
+      ? parseWorkItem(input)
+      : parseWorkItem(input as unknown as Record<string, unknown>);
     const sessionId = work.data.id;
     const environmentId = work.environment_id;
     const workspaceDir = options.workspaceDir ?? this.workspaceDir;
@@ -493,12 +427,16 @@ export class ClaudeManagedAgentRuntime {
       { sessionId, environmentId },
       options.abortSignal,
     );
-    await this.ensureWorkspace(sandbox, workspaceDir);
+    await ensureDirectory(sandbox, workspaceDir, { abortSignal: options.abortSignal });
     await this.ensureAntInstalled(sandbox);
-    await this.runSetupCommands(sandbox, workspaceDir);
+    await runSetupCommandsOnce(sandbox, this.setupCommands, {
+      cwd: workspaceDir,
+      sentinelPath: SETUP_SENTINEL,
+      abortSignal: options.abortSignal,
+    });
 
     const pidFile = workerPidFile(sessionId);
-    if (await this.isWorkerRunning(sandbox, pidFile)) {
+    if (await isPidFileRunning(sandbox, pidFile)) {
       return new ClaudeManagedAgentRun({
         sandbox,
         work,
@@ -563,18 +501,11 @@ export class ClaudeManagedAgentRuntime {
       reusedProcess: false,
     });
 
-    if (options.detach) {
-      await run.detach();
-    }
-
+    if (options.detach) await run.detach();
     return run;
   }
 
-  /**
-   * Run a control-plane poll loop that claims work items from Anthropic's
-   * self-hosted environment queue and dispatches each one to its session's
-   * Archil sandbox.
-   */
+  /** Control-plane poll loop claiming work items and dispatching them to per-session sandboxes. */
   async runPoller(options: ClaudeRunPollerOptions = {}): Promise<void> {
     const maxConcurrency = Math.max(1, options.maxConcurrency ?? 4);
     const pollDelayMs = Math.max(0, options.pollDelayMs ?? 1_000);
@@ -594,36 +525,31 @@ export class ClaudeManagedAgentRuntime {
       } catch (error) {
         if (signal?.aborted) break;
         await options.onError?.(error);
-        await sleepOrAbort(pollDelayMs, signal);
+        await sleep(pollDelayMs, signal).catch(() => {});
         continue;
       }
 
       if (!work) {
-        await sleepOrAbort(pollDelayMs, signal);
+        await sleep(pollDelayMs, signal).catch(() => {});
         continue;
       }
 
       const task = (async () => {
         try {
-          const run = await this.dispatchWork(work, {
-            ...options.dispatchOptions,
-            abortSignal: signal,
-          });
+          const run = await this.dispatchWork(work, options.dispatchOptions);
           await options.onWork?.(run);
           if (!run.reusedProcess) {
             await run.wait();
             if (applyIdleAction && this.onIdle !== "keep-alive") {
               if (this.onIdle === "pause") {
-                await run.sandbox.pause().catch(() => {});
+                await pauseSandboxIdempotent(run.sandbox).catch(() => {});
               } else if (this.onIdle === "stop") {
                 await run.sandbox.stop().catch(() => {});
               }
             }
           }
         } catch (error) {
-          if (!signal?.aborted) {
-            await options.onError?.(error, work);
-          }
+          await options.onError?.(error, work);
         }
       })();
 
@@ -636,10 +562,7 @@ export class ClaudeManagedAgentRuntime {
     await Promise.allSettled(active);
   }
 
-  /**
-   * Boot a single persistent Archil sandbox that runs `ant beta:worker poll`
-   * directly inside the sandbox (useful for single-tenant or development setups).
-   */
+  /** Boot a single persistent Archil sandbox running `ant beta:worker poll` directly. */
   async startPollerSandbox(
     options: ClaudePollerSandboxOptions = {},
   ): Promise<ClaudeManagedAgentPollerSandbox> {
@@ -662,14 +585,14 @@ export class ClaudeManagedAgentRuntime {
     const workspaceDir = options.workspaceDir ?? this.workspaceDir;
     const maxIdle = options.maxIdle ?? this.maxIdle;
 
-    const sandbox = await this.ensureSandbox(
-      name,
-      { environmentId },
-      options.abortSignal,
-    );
-    await this.ensureWorkspace(sandbox, workspaceDir);
+    const sandbox = await this.ensureSandbox(name, { environmentId }, options.abortSignal);
+    await ensureDirectory(sandbox, workspaceDir, { abortSignal: options.abortSignal });
     await this.ensureAntInstalled(sandbox);
-    await this.runSetupCommands(sandbox, workspaceDir);
+    await runSetupCommandsOnce(sandbox, this.setupCommands, {
+      cwd: workspaceDir,
+      sentinelPath: SETUP_SENTINEL,
+      abortSignal: options.abortSignal,
+    });
 
     const env: Record<string, string> = {
       ...options.env,
@@ -703,43 +626,36 @@ export class ClaudeManagedAgentRuntime {
       workspaceDir,
     });
 
-    if (options.detach) {
-      await handle.detach();
-    }
-
+    if (options.detach) await handle.detach();
     return handle;
   }
 
-  /** Pause the sandbox associated with `sessionId`, if it exists and is running. */
   async pause(sessionId: string): Promise<Sandbox | undefined> {
     const sandbox = await this.getSandbox(sessionId);
     if (!sandbox) return undefined;
-    if (sandbox.status === "paused") return sandbox;
-    if (sandbox.status === "running") return sandbox.pause();
+    if (sandbox.status === "running") return pauseSandboxIdempotent(sandbox);
     return sandbox;
   }
 
-  /** Resume (or start) the sandbox associated with `sessionId`. */
   async resume(sessionId: string): Promise<Sandbox | undefined> {
     const sandbox = await this.getSandbox(sessionId);
     if (!sandbox) return undefined;
-    return this.ensureRunning(sandbox);
+    return ensureSandboxRunning(sandbox);
   }
 
-  /** Stop the sandbox associated with `sessionId`, if it exists. */
   async stop(sessionId: string): Promise<Sandbox | undefined> {
     const sandbox = await this.getSandbox(sessionId);
     if (!sandbox) return undefined;
-    if (sandbox.status === "stopped") return sandbox;
-    if (!GONE_STATUSES.has(sandbox.status)) return sandbox.stop();
+    if (sandbox.status !== "stopped" && !GONE_SANDBOX_STATUSES.has(sandbox.status)) {
+      return sandbox.stop();
+    }
     return sandbox;
   }
 
-  /** Delete the sandbox associated with `sessionId`, if it exists. */
   async delete(sessionId: string): Promise<boolean> {
     const sandbox = await this.getSandbox(sessionId);
     if (!sandbox) return false;
-    await sandbox.delete();
+    await deleteSandbox(sandbox);
     return true;
   }
 
@@ -786,7 +702,7 @@ export class ClaudeManagedAgentRuntime {
         let resumedSandbox: Sandbox | undefined;
         if (sessionId) {
           resumedSandbox = await this.resume(sessionId);
-          if (resumedSandbox && (await this.isWorkerRunning(resumedSandbox, workerPidFile(sessionId)))) {
+          if (resumedSandbox && (await isPidFileRunning(resumedSandbox, workerPidFile(sessionId)))) {
             return { handled: true, action: "resumed", event, sessionId, sandbox: resumedSandbox };
           }
         }
@@ -857,10 +773,7 @@ export class ClaudeManagedAgentRuntime {
     }
   }
 
-  /**
-   * Create a Web Fetch API handler `(request: Request) => Promise<Response>`
-   * for Claude Managed Agents webhooks.
-   */
+  /** Create a Web Fetch API handler `(request: Request) => Promise<Response>` for Claude webhooks. */
   createWebhookHandler(
     options: ClaudeWebhookHandleOptions = {},
   ): (request: Request) => Promise<Response> {
@@ -896,23 +809,22 @@ export class ClaudeManagedAgentRuntime {
   private resolveTemplateName(): string {
     if (this.templateName) return this.templateName;
     const { mounts: _mounts, ...templateSettings } = this.sandboxSettings;
-    const digest = createHash("sha256")
-      .update(
-        stableStringify([
-          TEMPLATE_VERSION,
-          this.namespace,
-          this.baseImage,
-          this.imageId,
-          this.installAnt,
-          this.antVersion,
-          this.antBinary,
-          this.workspaceDir,
-          this.setupCommands,
-          templateSettings,
-        ]),
-      )
-      .digest("hex");
-    return `${this.namespace}-tpl-v${TEMPLATE_VERSION}-${digest.slice(0, 20)}`;
+    const digest = shortHash(
+      stableStringify([
+        TEMPLATE_VERSION,
+        this.namespace,
+        this.baseImage,
+        this.imageId,
+        this.installAnt,
+        this.antVersion,
+        this.antBinary,
+        this.workspaceDir,
+        this.setupCommands,
+        templateSettings,
+      ]),
+      20,
+    );
+    return `${this.namespace}-tpl-v${TEMPLATE_VERSION}-${digest}`;
   }
 
   private async ensureSandbox(
@@ -920,70 +832,36 @@ export class ClaudeManagedAgentRuntime {
     target: { environmentId: string; sessionId?: string },
     abortSignal?: AbortSignal,
   ): Promise<Sandbox> {
-    const deadline = Date.now() + TRANSITION_WAIT_MS;
-    for (;;) {
-      abortSignal?.throwIfAborted();
-      const [existing] = await this.client.sandboxes.list({ name });
-      if (existing) {
-        if (GONE_STATUSES.has(existing.status)) {
-          await existing.delete().catch(() => {});
-        } else {
-          return this.ensureRunning(existing, abortSignal);
-        }
-      }
+    const labels: Record<string, string> = {
+      ...this.sandboxSettings.labels,
+      "archil.managed_agent": "claude",
+      "archil.claude.environment_id": target.environmentId,
+      ...(target.sessionId ? { "archil.claude.session_id": target.sessionId } : {}),
+    };
 
-      const labels: Record<string, string> = {
-        ...this.sandboxSettings.labels,
-        "archil.managed_agent": "claude",
-        "archil.claude.environment_id": target.environmentId,
-        ...(target.sessionId ? { "archil.claude.session_id": target.sessionId } : {}),
-      };
-
-      try {
+    const sandbox = await ensureSessionSandbox({
+      archil: this.client,
+      name,
+      abortSignal,
+      create: async () => {
         if (this.useTemplate) {
           const template = await this.prepareTemplate({ abortSignal });
           const forked = await template.fork({ name, labels });
           if (this.sandboxSettings.mounts && this.sandboxSettings.mounts.length > 0) {
             await forked.stop();
-            return await forked.start({ mounts: this.sandboxSettings.mounts });
+            return forked.start({ mounts: this.sandboxSettings.mounts });
           }
           return forked;
         }
-        return await this.client.sandboxes.create({
+        return this.client.sandboxes.create({
           ...this.sandboxSettings,
           name,
           ...(this.imageId !== undefined ? { imageId: this.imageId } : { baseImage: this.baseImage }),
           labels,
         });
-      } catch (error) {
-        if ((error as { status?: unknown })?.status === 409) {
-          await waitStep(deadline, "sandbox", name, abortSignal);
-          continue;
-        }
-        throw error;
-      }
-    }
-  }
-
-  private async ensureRunning(sandbox: Sandbox, abortSignal?: AbortSignal): Promise<Sandbox> {
-    const deadline = Date.now() + TRANSITION_WAIT_MS;
-    let current = sandbox;
-    for (;;) {
-      abortSignal?.throwIfAborted();
-      if (current.status === "running") return current;
-      if (current.status === "paused") return current.resume();
-      if (current.status === "stopped") return current.start();
-      if (GONE_STATUSES.has(current.status)) {
-        throw new Error(`Archil sandbox "${current.name}" is ${current.status} and cannot be resumed.`);
-      }
-      await waitStep(deadline, "sandbox", current.name, abortSignal);
-      current = await current.refresh();
-    }
-  }
-
-  private async ensureWorkspace(sandbox: Sandbox, workspaceDir: string): Promise<void> {
-    const result = await sandbox.exec(`mkdir -p ${shellQuote(workspaceDir)}`);
-    expectExitZero(result, `create workspace directory ${workspaceDir}`);
+      },
+    });
+    return ensureSandboxRunning(sandbox, { abortSignal });
   }
 
   private async ensureAntInstalled(sandbox: Sandbox): Promise<void> {
@@ -992,25 +870,6 @@ export class ClaudeManagedAgentRuntime {
     if (check.exitCode === 0) return;
     const install = await sandbox.exec(buildAntInstallCommand(this.antVersion));
     expectExitZero(install, `install ant CLI v${this.antVersion}`);
-  }
-
-  private async runSetupCommands(sandbox: Sandbox, workspaceDir: string): Promise<void> {
-    if (this.setupCommands.length === 0) return;
-    const check = await sandbox.exec(`test -f ${shellQuote(SETUP_SENTINEL)}`);
-    if (check.exitCode === 0) return;
-    for (const command of this.setupCommands) {
-      const result = await sandbox.exec(command, { cwd: workspaceDir });
-      expectExitZero(result, `run setup command: ${command}`);
-    }
-    const mark = await sandbox.exec(`touch ${shellQuote(SETUP_SENTINEL)}`);
-    expectExitZero(mark, "mark setup commands complete");
-  }
-
-  private async isWorkerRunning(sandbox: Sandbox, pidFile: string): Promise<boolean> {
-    const check = await sandbox.exec(
-      `if [ -f ${shellQuote(pidFile)} ]; then pid=$(cat ${shellQuote(pidFile)} 2>/dev/null); [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; else exit 1; fi`,
-    );
-    return check.exitCode === 0;
   }
 }
 
@@ -1074,10 +933,6 @@ export function buildAntWorkerRunCommand(options: {
   return `trap ${cleanupCmd} EXIT INT TERM; ${workerCmd} & pid=$!; echo "$pid" > ${qPid}; wait "$pid"`;
 }
 
-function workerPidFile(sessionId: string): string {
-  return `/var/tmp/archil-ant-worker-${shortHash(sessionId)}.pid`;
-}
-
 /** Build the command line for `ant beta:worker poll`. */
 export function buildAntWorkerPollCommand(options: {
   binary?: string;
@@ -1105,64 +960,11 @@ export function buildAntWorkerPollCommand(options: {
   return `exec ${args.join(" ")}`;
 }
 
+function workerPidFile(sessionId: string): string {
+  return `/var/tmp/archil-ant-worker-${shortHash(sessionId)}.pid`;
+}
+
 function parseWebhookPayload(payload: string | Uint8Array): ClaudeWebhookEvent {
   const raw = typeof payload === "string" ? payload : Buffer.from(payload).toString("utf8");
   return JSON.parse(raw) as ClaudeWebhookEvent;
-}
-
-function expectExitZero(result: SandboxProcessResult, description: string): void {
-  if (result.exitCode === 0) return;
-  const detail = result.stderr.trim() || result.stdout.trim() || result.status;
-  throw new Error(`Failed to ${description} (exit ${result.exitCode ?? result.status}): ${detail}`);
-}
-
-function shortHash(value: string): string {
-  return createHash("sha256").update(value).digest("hex").slice(0, 24);
-}
-
-function shellQuote(value: string): string {
-  return `'${value.replace(/'/g, `'\\''`)}'`;
-}
-
-function stableStringify(value: unknown): string {
-  return JSON.stringify(value, (_key, item: unknown) =>
-    item !== null && typeof item === "object" && !Array.isArray(item)
-      ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
-      : item,
-  );
-}
-
-async function waitStep(
-  deadline: number,
-  kind: string,
-  name: string,
-  abortSignal?: AbortSignal,
-): Promise<void> {
-  if (Date.now() > deadline) {
-    throw new Error(`Timed out waiting for ${kind} "${name}".`);
-  }
-  await sleepOrAbort(POLL_MS, abortSignal, true);
-}
-
-async function sleepOrAbort(
-  ms: number,
-  signal?: AbortSignal,
-  rejectOnAbort = false,
-): Promise<void> {
-  if (signal?.aborted) {
-    if (rejectOnAbort) throw signal.reason;
-    return;
-  }
-  await new Promise<void>((resolve, reject) => {
-    const timer = setTimeout(() => {
-      signal?.removeEventListener("abort", onAbort);
-      resolve();
-    }, ms);
-    const onAbort = () => {
-      clearTimeout(timer);
-      if (rejectOnAbort) reject(signal?.reason);
-      else resolve();
-    };
-    signal?.addEventListener("abort", onAbort, { once: true });
-  });
 }

@@ -69,7 +69,21 @@ function createFakeArchil() {
         }
         return { status: "completed", exitCode: 0, stdout: "", stderr: "" };
       },
-      async run(command: string, opts?: { cwd?: string; env?: Record<string, string> }): Promise<SandboxProcess> {
+      async run(command: string, opts?: { cwd?: string; env?: Record<string, string>; collectOutput?: boolean }): Promise<SandboxProcess> {
+        if (opts?.collectOutput && command.startsWith("mkdir -p")) {
+          state.execCalls.push({ command, cwd: opts.cwd });
+          return {
+            id: `script_${state.execCalls.length}`,
+            status: "running",
+            async sendInput() {},
+            async closeStdin() {},
+            async disconnect() {},
+            async wait() {
+              return { status: "completed", exitCode: 0, stdout: "", stderr: "" };
+            },
+            async kill() {},
+          } as unknown as SandboxProcess;
+        }
         const record = { command, cwd: opts?.cwd, env: opts?.env, stdin: [] as string[], stdinClosed: false };
         state.runCalls.push(record);
         if (command.includes("beta:worker run")) {

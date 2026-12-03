@@ -60,12 +60,30 @@ function createFakeArchil(initial: FakeSandboxState[] = []) {
         }
         return { status: "completed", exitCode: 0, stdout: "", stderr: "" };
       },
-      async run(command: string, opts?: { cwd?: string; env?: Record<string, string> }): Promise<SandboxProcess> {
+      async run(command: string, opts?: { cwd?: string; env?: Record<string, string>; collectOutput?: boolean }): Promise<SandboxProcess> {
+        if (opts?.collectOutput && command.startsWith("mkdir -p")) {
+          state.execCalls.push({ command, cwd: opts.cwd });
+          return {
+            id: `script_${state.execCalls.length}`,
+            status: "running",
+            async sendInput() {},
+            async closeStdin() {},
+            async disconnect() {},
+            async wait() {
+              return { status: "completed", exitCode: 0, stdout: "", stderr: "" };
+            },
+            async kill() {},
+          } as unknown as SandboxProcess;
+        }
         state.runCalls.push({ command, cwd: opts?.cwd, env: opts?.env });
-        state.executorRunning = true;
+        if (command.includes("exec-server")) {
+          state.executorRunning = true;
+        }
         return {
           id: `proc_${state.runCalls.length}`,
           status: "running",
+          async sendInput() {},
+          async closeStdin() {},
           async disconnect() {
             state.disconnectedProcesses += 1;
           },

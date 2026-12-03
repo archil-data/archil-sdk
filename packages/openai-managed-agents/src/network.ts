@@ -1,4 +1,5 @@
 import type { SandboxEgressRule, SandboxNetwork } from "disk";
+import { buildDefaultDenyEgressPolicy } from "disk/internal/sandbox";
 
 /** OpenAI API host used by `codex exec-server` for environment registration. */
 export const OPENAI_API_HOST = "api.openai.com";
@@ -29,48 +30,20 @@ export interface OpenAIEgressPolicyOptions {
  * and caller-supplied allow rules.
  */
 export function buildOpenAIEgressPolicy(options: OpenAIEgressPolicyOptions = {}): SandboxNetwork {
-  const allow: Array<string | SandboxEgressRule> = [];
-  const seenHosts = new Set<string>();
-
-  const addHost = (host: string) => {
-    const normalized = host.trim().toLowerCase();
-    if (!normalized || seenHosts.has(normalized)) return;
-    seenHosts.add(normalized);
-    allow.push(normalized);
-  };
-
-  addHost(OPENAI_API_HOST);
-  addHost(OPENAI_EXECUTOR_WS_HOST);
-
+  const hosts = [OPENAI_API_HOST, OPENAI_EXECUTOR_WS_HOST];
   if (options.remoteUrl) {
     try {
       const parsed = new URL(options.remoteUrl);
-      if (parsed.hostname) addHost(parsed.hostname);
+      if (parsed.hostname) hosts.push(parsed.hostname);
     } catch {
       throw new Error(`Invalid remoteUrl for OpenAI egress policy: "${options.remoteUrl}".`);
     }
   }
-
-  if (options.allowNpmInstall) {
-    addHost(NPM_REGISTRY_HOST);
-  }
-
-  for (const rule of options.allow ?? []) {
-    if (typeof rule === "string") {
-      addHost(rule);
-    } else {
-      allow.push(rule);
-    }
-  }
-
-  return {
-    egress: {
-      default: "deny",
-      allow,
-      ...(options.deny && options.deny.length > 0 ? { deny: [...options.deny] } : {}),
-      ...(options.drainOnPause && options.drainOnPause.length > 0
-        ? { drain_on_pause: [...options.drainOnPause] }
-        : {}),
-    },
-  };
+  if (options.allowNpmInstall) hosts.push(NPM_REGISTRY_HOST);
+  return buildDefaultDenyEgressPolicy({
+    hosts,
+    allow: options.allow,
+    deny: options.deny,
+    drainOnPause: options.drainOnPause,
+  });
 }
