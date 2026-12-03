@@ -38,6 +38,13 @@ DesktopScrollDirection = Literal["up", "down", "left", "right"]
 
 
 @dataclass(frozen=True)
+class DesktopStart:
+    """What ``sandbox.desktop.start()`` returns: the viewer ``token``."""
+
+    token: str
+
+
+@dataclass(frozen=True)
 class DesktopSize:
     """The desktop's screen size in pixels."""
 
@@ -60,11 +67,11 @@ class _SandboxDesktop:
     def __init__(self, sandbox: Any) -> None:
         self._sandbox = sandbox  # impl _Sandbox
 
-    async def start(self) -> str:
+    async def start(self) -> DesktopStart:
         """Start the desktop if it isn't running (safe to call repeatedly) and
-        return the viewer token. Anyone holding the token can view and control
-        the desktop through a link to its port."""
-        return str(json.loads(await self._run("desktopctl up"))["token"])
+        return its viewer ``token``. Anyone holding the token can view and
+        control the desktop through a link to its port."""
+        return DesktopStart(token=str(json.loads(await self._run("desktopctl up"))["token"]))
 
     async def token(self, *, rotate: bool = False) -> str:
         """The current viewer token. ``rotate`` replaces it first; a fork should
@@ -75,7 +82,7 @@ class _SandboxDesktop:
         """Publish the desktop on a public HTTPS hostname and return a viewer
         link. Anyone with the link can see and control the desktop until
         ``unshare()``."""
-        token = await self.start()
+        token = (await self.start()).token
         hostname = await self._sandbox.expose_port(DESKTOP_PORT)
         return f"https://{hostname}{desktop_viewer_path(token)}"
 

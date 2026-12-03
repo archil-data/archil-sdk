@@ -93,7 +93,7 @@ def sync_usage() -> None:
     )
     _network = sandbox.update_network(SandboxNetwork())
     desk = client.sandboxes.create(desktop=True)
-    _desktop_token: str = desk.desktop.start()
+    _desktop_token: str = desk.desktop.start().token
     _link: str = desk.desktop.share()
     _shot: bytes = desk.desktop.screenshot()
     _desktop_size: archil.DesktopSize = desk.desktop.size()

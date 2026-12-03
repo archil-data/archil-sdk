@@ -113,6 +113,7 @@ from ._sandbox_desktop import (
     DesktopMouseButton,
     DesktopScrollDirection,
     DesktopSize,
+    DesktopStart,
     desktop_viewer_path,
 )
 from .errors import (
@@ -140,6 +141,7 @@ __all__ = [
     "SandboxFiles",
     "SandboxDesktop",
     "DesktopSize",
+    "DesktopStart",
     "DesktopMouseButton",
     "DesktopScrollDirection",
     "DESKTOP_IMAGE",

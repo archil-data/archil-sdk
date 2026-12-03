@@ -49,7 +49,7 @@ async def test_start_share_and_unshare_run_desktopctl_and_publish_the_desktop_po
     sandbox = FakeSandbox()
     desktop = _SandboxDesktop(sandbox)  # type: ignore[arg-type]
 
-    assert await desktop.start() == TOKEN
+    assert (await desktop.start()).token == TOKEN
     link = await desktop.share()
     await desktop.unshare()
 

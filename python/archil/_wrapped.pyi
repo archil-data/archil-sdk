@@ -1216,17 +1216,17 @@ class SandboxDesktop:
         ...
 
     class __start_spec(typing_extensions.Protocol):
-        def __call__(self, /) -> str:
+        def __call__(self, /) -> archil._sandbox_desktop.DesktopStart:
             """Start the desktop if it isn't running (safe to call repeatedly) and
-            return the viewer token. Anyone holding the token can view and control
-            the desktop through a link to its port.
+            return its viewer ``token``. Anyone holding the token can view and
+            control the desktop through a link to its port.
             """
             ...
 
-        async def aio(self, /) -> str:
+        async def aio(self, /) -> archil._sandbox_desktop.DesktopStart:
             """Start the desktop if it isn't running (safe to call repeatedly) and
-            return the viewer token. Anyone holding the token can view and control
-            the desktop through a link to its port.
+            return its viewer ``token``. Anyone holding the token can view and
+            control the desktop through a link to its port.
             """
             ...
 
