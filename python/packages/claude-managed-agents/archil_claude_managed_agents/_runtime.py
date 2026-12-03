@@ -68,6 +68,15 @@ def build_ant_install_command(version: str = DEFAULT_ANT_VERSION) -> str:
     )
 
 
+def _worker_pid_file(session_id: str) -> str:
+    return f"/var/tmp/archil-ant-worker-{_short_hash(session_id)}.pid"
+
+
+def _pid_check_command(pid_file: str) -> str:
+    quoted = shlex.quote(pid_file)
+    return f'if [ -f {quoted} ]; then pid=$(cat {quoted} 2>/dev/null); [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; else exit 1; fi'
+
+
 def build_ant_worker_run_command(
     *,
     environment_id: str,
@@ -77,6 +86,7 @@ def build_ant_worker_run_command(
     log_format: ClaudeLogFormat = DEFAULT_LOG_FORMAT,
     extra_args: Sequence[str] = (),
     cleanup_file: Optional[str] = None,
+    pid_file: Optional[str] = None,
 ) -> str:
     """Build the command line for ``ant beta:worker run``."""
     parts = [
@@ -95,9 +105,17 @@ def build_ant_worker_run_command(
     ]
     worker_cmd = " ".join(parts)
     if not cleanup_file:
-        return f"exec {worker_cmd}"
-    cleanup_cmd = shlex.quote(f"rm -f {shlex.quote(cleanup_file)}")
-    return f"trap {cleanup_cmd} EXIT INT TERM; {worker_cmd}"
+        if not pid_file:
+            return f"exec {worker_cmd}"
+        return f"echo $$ > {shlex.quote(pid_file)} && exec {worker_cmd}"
+    cleanup_targets = [shlex.quote(cleanup_file)]
+    if pid_file:
+        cleanup_targets.append(shlex.quote(pid_file))
+    cleanup_cmd = shlex.quote(f"rm -f {' '.join(cleanup_targets)}")
+    if not pid_file:
+        return f"trap {cleanup_cmd} EXIT INT TERM; {worker_cmd}"
+    q_pid = shlex.quote(pid_file)
+    return f'trap {cleanup_cmd} EXIT INT TERM; {worker_cmd} & pid=$!; echo "$pid" > {q_pid}; wait "$pid"'
 
 
 def build_ant_worker_poll_command(
@@ -183,16 +201,20 @@ class ClaudeManagedAgentRun:
     """Synchronous handle to an Archil sandbox running ``ant beta:worker run``."""
 
     sandbox: Sandbox
-    process: SandboxProcess
+    process: Optional[SandboxProcess]
     work: ClaudeWorkItem
     session_id: str
     environment_id: str
     workspace_dir: str
+    reused_process: bool = False
 
     def detach(self) -> None:
-        self.process.disconnect()
+        if self.process is not None:
+            self.process.disconnect()
 
     def wait(self) -> SandboxProcessResult:
+        if self.process is None:
+            raise RuntimeError("Cannot wait on a reused worker process; attach to it or inspect the sandbox.")
         return self.process.wait()
 
     def pause(self) -> Sandbox:
@@ -216,16 +238,20 @@ class AsyncClaudeManagedAgentRun:
     """Asynchronous handle to an Archil sandbox running ``ant beta:worker run``."""
 
     sandbox: Sandbox
-    process: SandboxProcess
+    process: Optional[SandboxProcess]
     work: ClaudeWorkItem
     session_id: str
     environment_id: str
     workspace_dir: str
+    reused_process: bool = False
 
     async def detach(self) -> None:
-        await _call_async(self.process.disconnect)
+        if self.process is not None:
+            await _call_async(self.process.disconnect)
 
     async def wait(self) -> SandboxProcessResult:
+        if self.process is None:
+            raise RuntimeError("Cannot wait on a reused worker process; attach to it or inspect the sandbox.")
         return await _call_async(self.process.wait)
 
     async def pause(self) -> Sandbox:
@@ -536,6 +562,18 @@ class ClaudeManagedAgentRuntime(_ClaudeRuntimeConfig):
         self._ensure_ant_installed(sandbox)
         self._run_setup_commands(sandbox, workdir)
 
+        pid_file = _worker_pid_file(item.session_id)
+        if sandbox.exec(_pid_check_command(pid_file)).exit_code == 0:
+            return ClaudeManagedAgentRun(
+                sandbox=sandbox,
+                process=None,
+                work=item,
+                session_id=item.session_id,
+                environment_id=item.environment_id,
+                workspace_dir=workdir,
+                reused_process=True,
+            )
+
         proc_env: dict[str, str] = {
             **(dict(env) if env else {}),
             "ANTHROPIC_ENVIRONMENT_ID": item.environment_id,
@@ -560,6 +598,7 @@ class ClaudeManagedAgentRuntime(_ClaudeRuntimeConfig):
             log_format=self._log_format,
             extra_args=self._extra_args,
             cleanup_file=secret_file,
+            pid_file=pid_file,
         )
         proc = sandbox.run(
             command,
@@ -579,6 +618,7 @@ class ClaudeManagedAgentRuntime(_ClaudeRuntimeConfig):
             session_id=item.session_id,
             environment_id=item.environment_id,
             workspace_dir=workdir,
+            reused_process=False,
         )
         if detach:
             run.detach()
@@ -683,7 +723,7 @@ class ClaudeManagedAgentRuntime(_ClaudeRuntimeConfig):
         skip_verification: bool = False,
         tolerance_seconds: Optional[int] = None,
         now_seconds: Optional[int] = None,
-        poll_on_run_started: bool = True,
+        poll_on_run_started: bool = False,
     ) -> ClaudeWebhookResult:
         if skip_verification:
             raw = payload.decode("utf-8") if isinstance(payload, bytes) else payload
@@ -701,6 +741,17 @@ class ClaudeManagedAgentRuntime(_ClaudeRuntimeConfig):
         event_type = event.get("type")
 
         if event_type == "session.status_run_started":
+            resumed_sandbox: Optional[Sandbox] = None
+            if session_id:
+                resumed_sandbox = self.resume(session_id)
+                if resumed_sandbox is not None and resumed_sandbox.exec(_pid_check_command(_worker_pid_file(session_id))).exit_code == 0:
+                    return ClaudeWebhookResult(
+                        handled=True,
+                        action="resumed",
+                        event=event,
+                        session_id=session_id,
+                        sandbox=resumed_sandbox,
+                    )
             if poll_on_run_started and self._has_work_credentials():
                 work = self.work_client.poll()
                 if work is not None:
@@ -713,16 +764,14 @@ class ClaudeManagedAgentRuntime(_ClaudeRuntimeConfig):
                         sandbox=run.sandbox,
                         run=run,
                     )
-            if session_id:
-                sandbox = self.resume(session_id)
-                if sandbox is not None:
-                    return ClaudeWebhookResult(
-                        handled=True,
-                        action="resumed",
-                        event=event,
-                        session_id=session_id,
-                        sandbox=sandbox,
-                    )
+            if resumed_sandbox is not None:
+                return ClaudeWebhookResult(
+                    handled=True,
+                    action="resumed",
+                    event=event,
+                    session_id=session_id,
+                    sandbox=resumed_sandbox,
+                )
             return ClaudeWebhookResult(handled=False, action="ignored", event=event, session_id=session_id)
 
         if event_type == "session.status_idled":
@@ -784,7 +833,10 @@ class ClaudeManagedAgentRuntime(_ClaudeRuntimeConfig):
             try:
                 if self._use_template:
                     template = self.prepare_template()
-                    forked = template.fork(name=name)
+                    forked = template.fork(
+                        name=name,
+                        labels=self._session_labels(environment_id=environment_id, session_id=session_id),
+                    )
                     mounts = self._sandbox_settings.get("mounts")
                     if mounts:
                         forked.stop()
@@ -967,6 +1019,18 @@ class AsyncClaudeManagedAgentRuntime(_ClaudeRuntimeConfig):
         await self._ensure_ant_installed(sandbox)
         await self._run_setup_commands(sandbox, workdir)
 
+        pid_file = _worker_pid_file(item.session_id)
+        if (await _call_async(sandbox.exec, _pid_check_command(pid_file))).exit_code == 0:
+            return AsyncClaudeManagedAgentRun(
+                sandbox=sandbox,
+                process=None,
+                work=item,
+                session_id=item.session_id,
+                environment_id=item.environment_id,
+                workspace_dir=workdir,
+                reused_process=True,
+            )
+
         proc_env: dict[str, str] = {
             **(dict(env) if env else {}),
             "ANTHROPIC_ENVIRONMENT_ID": item.environment_id,
@@ -991,6 +1055,7 @@ class AsyncClaudeManagedAgentRuntime(_ClaudeRuntimeConfig):
             log_format=self._log_format,
             extra_args=self._extra_args,
             cleanup_file=secret_file,
+            pid_file=pid_file,
         )
         proc = await _call_async(
             sandbox.run,
@@ -1011,6 +1076,7 @@ class AsyncClaudeManagedAgentRuntime(_ClaudeRuntimeConfig):
             session_id=item.session_id,
             environment_id=item.environment_id,
             workspace_dir=workdir,
+            reused_process=False,
         )
         if detach:
             await run.detach()
@@ -1064,15 +1130,16 @@ class AsyncClaudeManagedAgentRuntime(_ClaudeRuntimeConfig):
                         maybe_work = on_work(run)
                         if inspect.isawaitable(maybe_work):
                             await maybe_work
-                    await run.wait()
-                    if apply_idle_action and self._on_idle != "keep-alive":
-                        try:
-                            if self._on_idle == "pause":
-                                await _call_async(run.sandbox.pause)
-                            elif self._on_idle == "stop":
-                                await _call_async(run.sandbox.stop)
-                        except Exception:
-                            pass
+                    if not run.reused_process:
+                        await run.wait()
+                        if apply_idle_action and self._on_idle != "keep-alive":
+                            try:
+                                if self._on_idle == "pause":
+                                    await _call_async(run.sandbox.pause)
+                                elif self._on_idle == "stop":
+                                    await _call_async(run.sandbox.stop)
+                            except Exception:
+                                pass
                 except Exception as exc:
                     if not is_stopped() and on_error is not None:
                         maybe_err = on_error(exc, item)
@@ -1186,7 +1253,7 @@ class AsyncClaudeManagedAgentRuntime(_ClaudeRuntimeConfig):
         skip_verification: bool = False,
         tolerance_seconds: Optional[int] = None,
         now_seconds: Optional[int] = None,
-        poll_on_run_started: bool = True,
+        poll_on_run_started: bool = False,
     ) -> ClaudeWebhookResult:
         if skip_verification:
             raw = payload.decode("utf-8") if isinstance(payload, bytes) else payload
@@ -1204,6 +1271,21 @@ class AsyncClaudeManagedAgentRuntime(_ClaudeRuntimeConfig):
         event_type = event.get("type")
 
         if event_type == "session.status_run_started":
+            resumed_sandbox: Optional[Sandbox] = None
+            if session_id:
+                resumed_sandbox = await self.resume(session_id)
+                if (
+                    resumed_sandbox is not None
+                    and (await _call_async(resumed_sandbox.exec, _pid_check_command(_worker_pid_file(session_id)))).exit_code
+                    == 0
+                ):
+                    return ClaudeWebhookResult(
+                        handled=True,
+                        action="resumed",
+                        event=event,
+                        session_id=session_id,
+                        sandbox=resumed_sandbox,
+                    )
             if poll_on_run_started and self._has_work_credentials():
                 work = await self.work_client.poll()
                 if work is not None:
@@ -1216,16 +1298,14 @@ class AsyncClaudeManagedAgentRuntime(_ClaudeRuntimeConfig):
                         sandbox=run.sandbox,
                         run=run,
                     )
-            if session_id:
-                sandbox = await self.resume(session_id)
-                if sandbox is not None:
-                    return ClaudeWebhookResult(
-                        handled=True,
-                        action="resumed",
-                        event=event,
-                        session_id=session_id,
-                        sandbox=sandbox,
-                    )
+            if resumed_sandbox is not None:
+                return ClaudeWebhookResult(
+                    handled=True,
+                    action="resumed",
+                    event=event,
+                    session_id=session_id,
+                    sandbox=resumed_sandbox,
+                )
             return ClaudeWebhookResult(handled=False, action="ignored", event=event, session_id=session_id)
 
         if event_type == "session.status_idled":
@@ -1287,7 +1367,11 @@ class AsyncClaudeManagedAgentRuntime(_ClaudeRuntimeConfig):
             try:
                 if self._use_template:
                     template = await self.prepare_template()
-                    forked = await _call_async(template.fork, name=name)
+                    forked = await _call_async(
+                        template.fork,
+                        name=name,
+                        labels=self._session_labels(environment_id=environment_id, session_id=session_id),
+                    )
                     mounts = self._sandbox_settings.get("mounts")
                     if mounts:
                         await _call_async(forked.stop)

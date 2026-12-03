@@ -636,7 +636,7 @@ export class OpenAIManagedAgentRuntime {
       try {
         if (this.useTemplate) {
           const template = await this.prepareTemplate({ abortSignal });
-          const forked = await template.fork({ name });
+          const forked = await template.fork({ name, labels });
           if (this.sandboxSettings.mounts && this.sandboxSettings.mounts.length > 0) {
             await forked.stop();
             return await forked.start({ mounts: this.sandboxSettings.mounts });

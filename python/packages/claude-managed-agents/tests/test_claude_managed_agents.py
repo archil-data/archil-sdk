@@ -64,6 +64,8 @@ class _FakeProcess:
         self.state.disconnected += 1
 
     def wait(self) -> SandboxProcessResult:
+        if "beta:worker run" in self.record["command"]:
+            self.state.worker_running = False
         return SandboxProcessResult(status="completed", exit_code=0, exit_reason=None, stdout="", stderr="")
 
 
@@ -76,6 +78,7 @@ class _FakeSandbox:
     mounts: list[Any] = field(default_factory=list)
     ant_installed: bool = False
     setup_done: bool = False
+    worker_running: bool = False
     written_files: dict[str, str] = field(default_factory=dict)
     exec_calls: list[dict[str, Any]] = field(default_factory=list)
     run_calls: list[dict[str, Any]] = field(default_factory=list)
@@ -106,6 +109,14 @@ class _FakeSandbox:
         if command.startswith("touch "):
             self.setup_done = True
             return SandboxProcessResult(status="completed", exit_code=0, exit_reason=None, stdout="", stderr="")
+        if "kill -0" in command:
+            return SandboxProcessResult(
+                status="completed" if self.worker_running else "failed",
+                exit_code=0 if self.worker_running else 1,
+                exit_reason=None,
+                stdout="",
+                stderr="",
+            )
         return SandboxProcessResult(status="completed", exit_code=0, exit_reason=None, stdout="", stderr="")
 
     def run(
@@ -114,6 +125,8 @@ class _FakeSandbox:
         secret_target = None
         if command.startswith("umask 077 && cat > "):
             secret_target = command.removeprefix("umask 077 && cat > ").strip("'")
+        if "beta:worker run" in command:
+            self.worker_running = True
         record: dict[str, Any] = {
             "command": command,
             "cwd": cwd,
@@ -142,6 +155,19 @@ class _FakeSandbox:
         if mounts is not None:
             self.mounts = list(mounts)
         return self
+
+    def fork(self, *, name: Optional[str] = None, labels: Optional[dict[str, str]] = None) -> "_FakeSandbox":
+        forked = _FakeSandbox(
+            id=f"sbx_fork_{len(self.store) + 1}",
+            name=name or f"fork-{len(self.store) + 1}",
+            status="running",
+            labels=dict(labels) if labels is not None else dict(self.labels),
+            ant_installed=self.ant_installed,
+            setup_done=self.setup_done,
+            store=self.store,
+        )
+        self.store[forked.name] = forked
+        return forked
 
     def delete(self) -> None:
         self.status = "deleted"
@@ -300,6 +326,56 @@ def test_sync_dispatch_work_least_privilege_secret_file() -> None:
     secret_file = worker_launch["env"]["ANTHROPIC_WORK_SECRET_FILE"]
     assert state.written_files[secret_file] == json.dumps({"sessions_token": "scoped_secret_only"})
     assert "trap " in worker_launch["command"] and secret_file in worker_launch["command"]
+
+    # Second dispatch while worker is still alive reuses it without spawning a second worker.
+    second = runtime.dispatch_work(SAMPLE_WORK)
+    assert second.reused_process is True
+    assert second.process is None
+    assert len([c for c in state.run_calls if "beta:worker run" in c["command"]]) == 1
+
+
+def test_claude_template_fork_preserves_session_labels_and_webhook_resume_avoids_duplicate_worker() -> None:
+    client = _fake_client()
+    secret = f"whsec_{base64.b64encode(b'claude-tpl-secret').decode('ascii')}"
+    polls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal polls
+        polls += 1
+        return httpx.Response(200, json=SAMPLE_WORK)
+
+    runtime = ClaudeManagedAgentRuntime(
+        client=client,
+        environment_id="env_123",
+        environment_key="sk-ant-oat01-key",
+        webhook_secret=secret,
+        use_template=True,
+        install_ant=False,
+        http_client=httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+
+    runtime.dispatch_work(SAMPLE_WORK, detach=True)
+    state = client.sandboxes.store[runtime.sandbox_name("sess_xyz")]
+    assert state.labels["archil.managed_agent"] == "claude"
+    assert state.labels["archil.claude.session_id"] == "sess_xyz"
+    assert runtime.get_sandbox("sess_xyz") is not None
+
+    # Pause on idle, then restart webhook should resume without polling or spawning a second worker.
+    idle_body = json.dumps({"type": "session.status_idled", "data": {"id": "sess_xyz"}})
+    assert runtime.handle_webhook(idle_body, _sign(idle_body, secret), now_seconds=1750287020).action == "paused"
+    assert state.status == "paused"
+
+    restart_body = json.dumps({"type": "session.status_run_started", "data": {"id": "sess_xyz"}})
+    res_restart = runtime.handle_webhook(
+        restart_body,
+        _sign(restart_body, secret),
+        now_seconds=1750287020,
+        poll_on_run_started=True,
+    )
+    assert res_restart.action == "resumed"
+    assert state.status == "running"
+    assert polls == 0
+    assert len([c for c in state.run_calls if "beta:worker run" in c["command"]]) == 1
 
 
 @pytest.mark.asyncio

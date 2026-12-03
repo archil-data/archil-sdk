@@ -2,6 +2,8 @@
 
 Run [OpenAI Managed Agents](https://developers.openai.com) (`environment: { type: "self_hosted" }`) inside persistent [Archil](https://archil.com) sandboxes with mounted Archil disks.
 
+Full documentation is at [docs.archil.com](https://docs.archil.com/integrations/openai-managed-agents).
+
 ## Install
 
 ```bash

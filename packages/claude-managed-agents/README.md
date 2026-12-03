@@ -2,6 +2,8 @@
 
 Run [Claude Managed Agents](https://platform.claude.com/docs/en/managed-agents/overview) self-hosted environments (`config: { type: "self_hosted" }`) inside persistent [Archil](https://archil.com) sandboxes with mounted Archil disks.
 
+Full documentation is at [docs.archil.com](https://docs.archil.com/integrations/claude-managed-agents).
+
 ## Install
 
 ```bash

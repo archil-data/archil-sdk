@@ -97,12 +97,12 @@ function createFakeArchil(initial: FakeSandboxState[] = []) {
         if (opts?.mounts) state.mounts = opts.mounts;
         return obj;
       },
-      async fork(opts?: { name?: string }) {
+      async fork(opts?: { name?: string; labels?: Record<string, string> }) {
         const forked: FakeSandboxState = {
           id: `sbx_${nextId++}`,
           name: opts?.name ?? `fork-${nextId}`,
           status: "running",
-          labels: { ...state.labels },
+          labels: opts?.labels ? { ...opts.labels } : { ...state.labels },
           mounts: [],
           codexInstalled: state.codexInstalled,
           setupDone: state.setupDone,
@@ -252,6 +252,13 @@ describe("OpenAIManagedAgentRuntime", () => {
     expect(sessionState.mounts).toEqual([{ disk: "disk_99", path: "/workspace" }]);
     // codex was already baked into the template, so no npm install inside the fork.
     expect(sessionState.execCalls.some((c) => c.command.startsWith("npm install"))).toBe(false);
+    // Session labels replace the template labels so label-based lookup finds the fork.
+    expect(sessionState.labels).toMatchObject({
+      "archil.managed_agent": "openai",
+      "archil.openai.session_id": "sess_a",
+      "archil.openai.environment_id": "ccarenv_a",
+    });
+    expect((await runtime.getSandbox("ccarenv_a"))?.id).toBe(sessionState.id);
   });
 
   it("handles full webhook lifecycle: created -> idle (pause) -> in_progress (resume) -> failed (stop)", async () => {

@@ -11,6 +11,7 @@ interface FakeSandboxState {
   mounts: unknown[];
   antInstalled: boolean;
   setupDone: boolean;
+  workerRunning: boolean;
   writtenFiles: Map<string, { content: string; mode?: number }>;
   execCalls: Array<{ command: string; cwd?: string }>;
   runCalls: Array<{ command: string; cwd?: string; env?: Record<string, string>; stdin: string[]; stdinClosed: boolean }>;
@@ -63,11 +64,17 @@ function createFakeArchil() {
           state.setupDone = true;
           return { status: "completed", exitCode: 0, stdout: "", stderr: "" };
         }
+        if (command.includes("kill -0")) {
+          return { status: state.workerRunning ? "completed" : "failed", exitCode: state.workerRunning ? 0 : 1, stdout: "", stderr: "" };
+        }
         return { status: "completed", exitCode: 0, stdout: "", stderr: "" };
       },
       async run(command: string, opts?: { cwd?: string; env?: Record<string, string> }): Promise<SandboxProcess> {
         const record = { command, cwd: opts?.cwd, env: opts?.env, stdin: [] as string[], stdinClosed: false };
         state.runCalls.push(record);
+        if (command.includes("beta:worker run")) {
+          state.workerRunning = true;
+        }
         return {
           id: `proc_${state.runCalls.length}`,
           status: "running",
@@ -81,9 +88,12 @@ function createFakeArchil() {
             state.disconnectedProcesses += 1;
           },
           async wait() {
+            state.workerRunning = false;
             return { status: "completed", exitCode: 0, stdout: "", stderr: "" };
           },
-          async kill() {},
+          async kill() {
+            state.workerRunning = false;
+          },
         } as unknown as SandboxProcess;
       },
       async pause() {
@@ -105,6 +115,27 @@ function createFakeArchil() {
         state.status = "running";
         if (opts?.mounts) state.mounts = opts.mounts;
         return obj;
+      },
+      async fork(opts?: { name?: string; labels?: Record<string, string> }) {
+        const forked: FakeSandboxState = {
+          id: `sbx_${nextId++}`,
+          name: opts?.name ?? `fork-${nextId}`,
+          status: "running",
+          labels: opts?.labels ? { ...opts.labels } : { ...state.labels },
+          mounts: [],
+          antInstalled: state.antInstalled,
+          setupDone: state.setupDone,
+          workerRunning: false,
+          writtenFiles: new Map(),
+          execCalls: [],
+          runCalls: [],
+          disconnectedProcesses: 0,
+          pausedCount: 0,
+          resumedCount: 0,
+          stoppedCount: 0,
+        };
+        sandboxes.set(forked.name, forked);
+        return wrap(forked);
       },
       async delete() {
         state.status = "failed";
@@ -142,6 +173,7 @@ function createFakeArchil() {
           mounts: req.mounts ?? [],
           antInstalled: false,
           setupDone: false,
+          workerRunning: false,
           writtenFiles: new Map(),
           execCalls: [],
           runCalls: [],
@@ -208,6 +240,31 @@ describe("ClaudeManagedAgentRuntime", () => {
     expect(launch.command).toContain(secretFile!);
     expect(launch.command).toContain("EXIT INT TERM;");
     expect(launch.command).toContain("'ant' beta:worker run --environment-id 'env_123' --workdir '/workspace'");
+
+    // A second dispatch while the worker is still running reuses it instead of launching a duplicate.
+    const second = await runtime.dispatchWork(sampleWork);
+    expect(second.reusedProcess).toBe(true);
+    expect(second.process).toBeUndefined();
+    expect(state.runCalls).toHaveLength(1);
+  });
+
+  it("applies session labels when forking from a template sandbox", async () => {
+    const fake = createFakeArchil();
+    const runtime = createClaudeManagedAgentRuntime({
+      client: fake.client,
+      environmentId: "env_123",
+      useTemplate: true,
+      installAnt: false,
+    });
+
+    await runtime.dispatchWork(sampleWork);
+    const state = fake.sandboxes.get(runtime.sandboxName("sess_xyz"))!;
+    expect(state.labels).toMatchObject({
+      "archil.managed_agent": "claude",
+      "archil.claude.environment_id": "env_123",
+      "archil.claude.session_id": "sess_xyz",
+    });
+    expect((await runtime.getSandbox("sess_xyz"))?.id).toBe(state.id);
   });
 
   it("supports stdin secret delivery mode", async () => {
@@ -274,7 +331,7 @@ describe("ClaudeManagedAgentRuntime", () => {
       installAnt: false,
       fetch: fetchMock as unknown as typeof fetch,
     });
-    const handler = runtime.createWebhookHandler();
+    const handler = runtime.createWebhookHandler({ pollOnRunStarted: true });
 
     const post = (event: object) => {
       const body = JSON.stringify(event);
@@ -296,6 +353,8 @@ describe("ClaudeManagedAgentRuntime", () => {
 
     const state = fake.sandboxes.get(runtime.sandboxName("sess_xyz"))!;
     expect(state.disconnectedProcesses).toBe(1);
+    expect(state.runCalls).toHaveLength(1);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
 
     const idleRes = await post({
       type: "session.status_idled",
@@ -303,6 +362,16 @@ describe("ClaudeManagedAgentRuntime", () => {
     });
     expect(await idleRes.json()).toMatchObject({ handled: true, action: "paused" });
     expect(state.status).toBe("paused");
+
+    // Restarting a paused session with a live worker resumes it without polling or spawning a duplicate worker.
+    const restartRes = await post({
+      type: "session.status_run_started",
+      data: { id: "sess_xyz", environment_id: "env_123" },
+    });
+    expect(await restartRes.json()).toMatchObject({ handled: true, action: "resumed", sessionId: "sess_xyz" });
+    expect(state.status).toBe("running");
+    expect(state.runCalls).toHaveLength(1);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
 
     const termRes = await post({
       type: "session.status_terminated",

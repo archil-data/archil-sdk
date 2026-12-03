@@ -555,7 +555,7 @@ class OpenAIManagedAgentRuntime(_OpenAIRuntimeConfig):
             try:
                 if self._use_template:
                     template = self.prepare_template()
-                    forked = template.fork(name=name)
+                    forked = template.fork(name=name, labels=self._session_labels(target))
                     mounts = self._sandbox_settings.get("mounts")
                     if mounts:
                         forked.stop()
@@ -865,7 +865,7 @@ class AsyncOpenAIManagedAgentRuntime(_OpenAIRuntimeConfig):
             try:
                 if self._use_template:
                     template = await self.prepare_template()
-                    forked = await _call_async(template.fork, name=name)
+                    forked = await _call_async(template.fork, name=name, labels=self._session_labels(target))
                     mounts = self._sandbox_settings.get("mounts")
                     if mounts:
                         await _call_async(forked.stop)

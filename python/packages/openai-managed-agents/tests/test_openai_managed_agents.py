@@ -121,12 +121,12 @@ class _FakeSandbox:
             self.mounts = list(mounts)
         return self
 
-    def fork(self, *, name: Optional[str] = None) -> "_FakeSandbox":
+    def fork(self, *, name: Optional[str] = None, labels: Optional[dict[str, str]] = None) -> "_FakeSandbox":
         forked = _FakeSandbox(
             id=f"sbx_fork_{len(self.store) + 1}",
             name=name or f"fork-{len(self.store) + 1}",
             status="running",
-            labels=dict(self.labels),
+            labels=dict(labels) if labels is not None else dict(self.labels),
             codex_installed=self.codex_installed,
             setup_done=self.setup_done,
             store=self.store,
@@ -258,6 +258,28 @@ def test_sync_runtime_connect_idempotent_and_template() -> None:
     )
     assert second.reused_process is True
     assert len(state.run_calls) == 1
+
+
+def test_template_fork_preserves_session_labels() -> None:
+    client = _fake_client()
+    runtime = OpenAIManagedAgentRuntime(
+        client=client,
+        executor_api_key="sk-exec-tpl",
+        use_template=True,
+    )
+    runtime.connect(
+        OpenAIConnectionTarget(
+            environment_id="ccarenv_tpl",
+            remote_url="https://api.openai.com/v1/agents/api",
+            session_id="sess_tpl",
+        )
+    )
+    forked = client.sandboxes.store[runtime.sandbox_name("sess_tpl")]
+    assert forked.labels["archil.managed_agent"] == "openai"
+    assert forked.labels["archil.openai.session_id"] == "sess_tpl"
+    assert forked.labels["archil.openai.environment_id"] == "ccarenv_tpl"
+    found = runtime.get_sandbox("ccarenv_tpl")
+    assert found is not None and found.id == forked.id
 
 
 @pytest.mark.asyncio
