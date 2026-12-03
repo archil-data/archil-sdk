@@ -94,6 +94,10 @@ exit_missing() {
 p=$${PATH_ENV}
 `;
 
+// Emit the handshake and chunk headers via `cat` (external process) rather than
+// the shell's `printf` builtin directly to stdout: shells like dash/ash fully
+// buffer builtin stdout when piped and would otherwise block on `read` before
+// flushing `"ok\n"` to the client.
 const READ_STREAM_COMMAND = `${EXIT_MISSING_FUNCTION}
 if [ -d "$p" ]; then
   echo "Is a directory" >&2
@@ -103,12 +107,11 @@ fi
 set -eu
 trap 'rm -f "$ARCHIL_FILE_TEMP"' EXIT HUP INT TERM
 exec 3< "$p"
-printf 'ok\\n'
+printf 'ok\\n' | cat
 while IFS= read -r count; do
     dd bs="$count" count=1 <&3 > "$ARCHIL_FILE_TEMP" 2>/dev/null
     size=$(wc -c < "$ARCHIL_FILE_TEMP")
-    printf '%s\\n' "$size"
-    cat "$ARCHIL_FILE_TEMP"
+    printf '%s\\n' "$size" | cat - "$ARCHIL_FILE_TEMP"
     rm -f "$ARCHIL_FILE_TEMP"
     [ "$size" -eq "$count" ] || break
 done`;
