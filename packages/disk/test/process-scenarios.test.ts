@@ -14,6 +14,7 @@ import {
   ChannelCore,
   ConnectionCore,
   ControlCore,
+  MAX_DATA,
   ProcessCore,
   execSandbox,
   type ConnectionHost,
@@ -34,6 +35,18 @@ function expand(value: Json): Json {
     return Object.fromEntries(Object.entries(value).map(([key, v]) => [key, expand(v)]));
   }
   return value;
+}
+
+/** Expands {"$zeroRun": {channelId, stream, offset, bytes}} into that much zero output in full-size messages. */
+function frames(entry: Json): Json[] {
+  const run = entry.$zeroRun;
+  if (!run) return [entry];
+  const result = [];
+  for (let offset = run.offset; offset < run.offset + run.bytes; offset += MAX_DATA) {
+    const length = Math.min(MAX_DATA, run.offset + run.bytes - offset);
+    result.push({ channelId: run.channelId, [run.stream]: { offset: String(offset), data: { $zeros: length } } });
+  }
+  return result;
 }
 
 function bytes(step: Json): Uint8Array {
@@ -112,7 +125,7 @@ function runScenario(scenario: Json): void {
     let result: unknown;
     let thrown: unknown;
     try {
-      result = act(step);
+      for (let i = 0; i < (step.repeat ?? 1); i++) result = act(step);
     } catch (error) {
       thrown = error;
     }
@@ -193,7 +206,7 @@ function runScenario(scenario: Json): void {
       return;
     }
     if (step.receive !== undefined) {
-      for (const frame of [step.receive].flat()) {
+      for (const frame of [step.receive].flat().flatMap(frames)) {
         const data = toBinary(ServerFrameSchema, fromJson(ServerFrameSchema, expand(frame) as JsonValue));
         const suffix = Buffer.from(step.rawSuffix ?? "", "hex");
         connection.receive(new Uint8Array([...data, ...suffix]));

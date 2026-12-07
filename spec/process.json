@@ -14,6 +14,7 @@
     "execMountRoot": "/mnt/archil",
     "idleMs": 5000,
     "maxBufferedWrite": 262144,
+    "receiveWindow": 8388608,
     "defaultTerminalCols": 80,
     "defaultTerminalRows": 24,
     "maxSafeOffset": 9007199254740991

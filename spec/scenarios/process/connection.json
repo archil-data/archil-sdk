@@ -82,9 +82,21 @@
               }
             },
             {
+              "channelId": 1,
+              "windowUpdate": {
+                "bytes": 8126464
+              }
+            },
+            {
               "channelId": 2,
               "start": {
                 "command": "two"
+              }
+            },
+            {
+              "channelId": 2,
+              "windowUpdate": {
+                "bytes": 8126464
               }
             }
           ]

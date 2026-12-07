@@ -24,6 +24,7 @@ import {
   EXEC_MOUNT_ROOT,
   MAX_CHANNELS,
   MAX_SAFE_OFFSET,
+  RECEIVE_WINDOW,
   codes,
   messages,
 } from "./generated/process-spec.js";
@@ -348,14 +349,17 @@ export class ChannelCore {
         break;
       case "kill":
         this.connection.send(this.id, { case: "kill", value: { processId: request.process_id } });
-        break;
+        return;
       case "resize":
         this.connection.send(this.id, {
           case: "resize",
           value: { processId: request.process_id, terminal: { rows: request.rows, cols: request.cols } },
         });
-        break;
+        return;
     }
+    // Output moves at most one window per round trip; the protocol's initial window alone holds a distant client to a few MB/s.
+    this.connection.send(this.id, { case: "windowUpdate", value: { bytes: RECEIVE_WINDOW - INITIAL_WINDOW } });
+    this.receiveCredit = RECEIVE_WINDOW;
   }
 
   /** Queue stdin; returns the position `stdinSent` reaches once it is all sent. */
@@ -435,7 +439,7 @@ export class ChannelCore {
     if (this.state === "closed") return;
     this.consumed += cost;
     // Batched: with half the window held back, the runtime can still send.
-    if (this.consumed < INITIAL_WINDOW / 2) return;
+    if (this.consumed < RECEIVE_WINDOW / 2) return;
     this.receiveCredit += this.consumed;
     this.connection.send(this.id, { case: "windowUpdate", value: { bytes: this.consumed } });
     this.consumed = 0;

@@ -32,7 +32,7 @@
     "name": "disconnecting detaches, and leaves a running process failed as disconnected",
     "steps": [
       { "start": "p", "request": { "command": "sleep" } },
-      { "receive": { "channelId": 1, "started": { "processId": "proc-1" } }, "expect": { "sent": [{ "channelId": 1, "start": { "command": "sleep" } }] } },
+      { "receive": { "channelId": 1, "started": { "processId": "proc-1" } }, "expect": { "sent": [{ "channelId": 1, "start": { "command": "sleep" } }, { "channelId": 1, "windowUpdate": { "bytes": 8126464 } }] } },
       { "disconnect": "p", "expect": { "sent": [{ "channelId": 1, "detach": {} }], "process": { "p": { "connected": false, "error": null } } } },
       { "receive": { "channelId": 1, "detached": {} }, "expect": { "process": { "p": { "channelClosed": true, "error": null } }, "connection": { "channels": 0, "idleTimer": true } } },
       { "disconnected": "p", "expect": { "process": { "p": { "error": "disconnected" } } } }
@@ -44,7 +44,7 @@
       { "start": "p", "request": { "command": "true" } },
       { "receive": { "channelId": 1, "started": { "processId": "proc-1" } } },
       { "receive": { "channelId": 1, "exit": { "status": "COMPLETED", "exitCode": 0 } } },
-      { "disconnect": "p", "expect": { "sent": [{ "channelId": 1, "start": { "command": "true" } }] } },
+      { "disconnect": "p", "expect": { "sent": [{ "channelId": 1, "start": { "command": "true" } }, { "channelId": 1, "windowUpdate": { "bytes": 8126464 } }] } },
       { "disconnected": "p", "expect": { "process": { "p": { "error": null } } } }
     ]
   },
@@ -52,7 +52,7 @@
     "name": "a closed connection fails a running process without replaying its start",
     "steps": [
       { "start": "p", "request": { "command": "once" } },
-      { "receive": { "channelId": 1, "started": { "processId": "proc-1" } }, "expect": { "sent": [{ "channelId": 1, "start": { "command": "once" } }] } },
+      { "receive": { "channelId": 1, "started": { "processId": "proc-1" } }, "expect": { "sent": [{ "channelId": 1, "start": { "command": "once" } }, { "channelId": 1, "windowUpdate": { "bytes": 8126464 } }] } },
       {
         "socketClosed": true,
         "expect": {
@@ -83,7 +83,7 @@
       {
         "receive": { "channelId": 1, "exit": { "status": 99, "exitCode": 0 } },
         "expect": {
-          "sent": [{ "channelId": 1, "start": { "command": "one" } }, { "channelId": 2, "start": { "command": "two" } }, { "channelId": 1, "detach": {} }],
+          "sent": [{ "channelId": 1, "start": { "command": "one" } }, { "channelId": 1, "windowUpdate": { "bytes": 8126464 } }, { "channelId": 2, "start": { "command": "two" } }, { "channelId": 2, "windowUpdate": { "bytes": 8126464 } }, { "channelId": 1, "detach": {} }],
           "process": {
             "p": { "error": { "message": "runtimeError", "args": { "code": "unsupported_exit_status", "message": "Unknown process exit status 99" } } },
             "q": { "error": null }

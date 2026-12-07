@@ -80,7 +80,9 @@ Steps:
   `processId`, `offset`, `shared`, `collectOutput`).
 - `control`: send a kill or resize (`request`) for the process named in `of`.
 - `receive`: one frame or a list, as protobuf JSON; `rawSuffix` appends hex
-  bytes, for fields a newer runtime might add.
+  bytes, for fields a newer runtime might add. A frame of
+  `{"$zeroRun": {"channelId", "stream", "offset", "bytes"}}` stands for that
+  many bytes of zero output in full-size messages.
 - `input` (`text` or `bytes`, named by `as`), `closeStdin`, `closeStdinFailed`,
   `beginIterating`, `next`, `stoppedIterating`, `disconnect`, `disconnected`,
   `checkResize`: call that method on the process.
@@ -89,6 +91,8 @@ Steps:
 - `open`, `drain`, `idleExpired`, `socketClosed`: act on the connection.
 - `peerClosed`: the socket closed, but the shell has not yet told the core.
 - `check`: nothing, for an `expect` on its own.
+
+A step with `repeat` runs that many times before its `expect` is checked.
 
 Expectations:
 

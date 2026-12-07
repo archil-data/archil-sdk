@@ -16,6 +16,8 @@ from websockets.protocol import State
 import archil._process_connection as connection_module
 import archil._sandbox as sandbox_module
 from archil import ArchilApiError, SandboxProcessOutput, SandboxTerminal
+from archil._process_core import INITIAL_WINDOW
+from archil._process_spec import RECEIVE_WINDOW
 from archil_api_types import process_pb2 as pb
 from conftest import error_envelope, ok_envelope
 from test_sandboxes import NOW, sandbox_json
@@ -144,7 +146,12 @@ async def test_concurrent_and_sequential_processes_share_one_connection_until_it
     assert socket.url == "wss://runtime.example/connect"
     assert socket.offered == ["archil.connect.v2", "archil.token.signed"]
     assert len(runtime) == 1 and len(RuntimeSocket.instances) == 1
-    assert [(frame.channel_id, frame.WhichOneof("body")) for frame in socket.sent] == [(1, "start"), (2, "start")]
+    assert [(frame.channel_id, frame.WhichOneof("body")) for frame in socket.sent] == [
+        (1, "start"),
+        (1, "window_update"),
+        (2, "start"),
+        (2, "window_update"),
+    ]
     assert socket.sent[0].start.cwd == "/workspace"
 
     socket.output(2, 0, b"\x00\xffA")
@@ -199,7 +206,7 @@ async def test_stdin_spends_credit_in_chunks_before_eof(archil, runtime):
     with pytest.raises(RuntimeError, match="stdin is closed"):
         await process.send_input.aio("late")
     await asyncio.gather(sending, closing)
-    assert socket.bodies() == ["start", *["stdin"] * 32, "close_stdin"]
+    assert socket.bodies() == ["start", "window_update", *["stdin"] * 32, "close_stdin"]
     socket.exit(1)
     await process.wait.aio()
 
@@ -229,7 +236,8 @@ async def test_detach_resize_and_kill_leave_other_channels_and_the_socket_alone(
     )
     socket = RuntimeSocket.instances[0]
     assert socket.sent[0].start.terminal.cols == 80 and socket.sent[0].start.terminal.rows == 24
-    assert (socket.sent[1].attach.offset, socket.sent[1].attach.shared) == (3, True)
+    attach = next(frame.attach for frame in socket.sent if frame.WhichOneof("body") == "attach")
+    assert (attach.offset, attach.shared) == (3, True)
     await first.resize.aio(cols=100, rows=40)
     await first.kill.aio()
     await first.disconnect.aio()
@@ -316,7 +324,7 @@ async def test_leaving_the_iterator_early_disconnects_a_running_process(archil, 
     outputs = process.output.aio()
     assert (await anext(outputs)).data == b"line\n"
     await outputs.aclose()
-    assert socket.bodies() == ["start", "detach"]
+    assert socket.bodies() == ["start", "window_update", "detach"]
     assert not process.connected
     with pytest.raises(RuntimeError, match="Process is disconnected"):
         await process.wait.aio()
@@ -350,19 +358,21 @@ async def test_an_async_on_output_holds_back_its_process_credit(archil, runtime)
 
     await sandbox.run.aio("slow", collect_output=False, on_output=handler)
     socket = RuntimeSocket.instances[0]
-    for n in range(4):
+    chunks = RECEIVE_WINDOW // 2 // 65536
+    for n in range(chunks):
         socket.output(1, n * 65536, bytes(65536))
     await settle()
 
     def granted() -> int:
         return sum(frame.window_update.bytes for frame in socket.sent if frame.WhichOneof("body") == "window_update")
 
+    opening_grant = RECEIVE_WINDOW - INITIAL_WINDOW
     assert calls == 1
-    assert granted() == 0
+    assert granted() == opening_grant
     release.set()
     await settle()
-    assert calls == 4
-    assert granted() == 256 * 1024
+    assert calls == chunks
+    assert granted() == opening_grant + RECEIVE_WINDOW // 2
     await sandbox.processes.disconnect.aio()
 
 
@@ -439,7 +449,7 @@ async def test_a_run_cancelled_before_the_process_starts_releases_its_channel(ar
     with pytest.raises(asyncio.TimeoutError):
         await asyncio.wait_for(sandbox.run.aio("slow"), 0.2)
     await settle()
-    assert RuntimeSocket.instances[0].bodies() == ["start", "detach"]
+    assert RuntimeSocket.instances[0].bodies() == ["start", "window_update", "detach"]
 
 
 @pytest.mark.asyncio
@@ -512,7 +522,7 @@ async def test_run_sends_its_options_and_string_input_as_utf8(archil, runtime):
     assert (dict(start.env), start.timeout_seconds) == ({"A": "1"}, 10)
     assert (start.terminal.cols, start.terminal.rows) == (132, 43)
     await process.send_input.aio("héllo\n")
-    assert socket.sent[1].stdin == "héllo\n".encode()
+    assert next(frame.stdin for frame in socket.sent if frame.WhichOneof("body") == "stdin") == "héllo\n".encode()
     await process.resize.aio(cols=100, rows=40)
     resize = next(frame.resize for frame in socket.sent if frame.WhichOneof("body") == "resize")
     assert (resize.process_id, resize.terminal.cols, resize.terminal.rows) == ("process_1", 100, 40)
@@ -527,7 +537,8 @@ async def test_the_deprecated_processes_start_and_connect_forward_to_run_and_att
     attached = await sandbox.processes.connect.aio("process_9", offset=5)
     socket = RuntimeSocket.instances[0]
     assert socket.sent[0].start.cwd == "/w"
-    assert (socket.sent[1].attach.process_id, socket.sent[1].attach.offset) == ("process_9", 5)
+    attach = next(frame.attach for frame in socket.sent if frame.WhichOneof("body") == "attach")
+    assert (attach.process_id, attach.offset) == ("process_9", 5)
     socket.exit(1)
     socket.exit(2)
     await started.wait.aio()

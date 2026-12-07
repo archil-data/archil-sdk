@@ -9,6 +9,10 @@ import {
 } from "@archildata/api-types/process";
 import { Sandbox, type SandboxWire } from "../src/sandbox.js";
 import type { ApiClient } from "../src/client.js";
+import { INITIAL_WINDOW } from "../src/process-core.js";
+import { RECEIVE_WINDOW } from "../src/generated/process-spec.js";
+
+const OPENING_GRANT = RECEIVE_WINDOW - INITIAL_WINDOW;
 
 class RuntimeSocket extends EventTarget {
   static OPEN = 1;
@@ -149,7 +153,9 @@ test("concurrent and sequential processes reuse one authorized binary connection
     socket.sent.map((f) => [f.channelId, f.body.case]),
     [
       [1, "start"],
+      [1, "windowUpdate"],
       [2, "start"],
+      [2, "windowUpdate"],
     ],
   );
   socket.emit(2, {
@@ -222,7 +228,7 @@ test("stdin chunks spend returned credit and precede EOF", async () => {
   const closing = process.closeStdin();
   await assert.rejects(process.sendInput("late"), /stdin is closed/);
   await Promise.all([sending, closing]);
-  assert.deepEqual(socket.sent.map(frame => frame.body.case), ["start", ...Array(32).fill("stdin"), "closeStdin"]);
+  assert.deepEqual(socket.sent.map(frame => frame.body.case), ["start", "windowUpdate", ...Array(32).fill("stdin"), "closeStdin"]);
   socket.exit(1);
   await process.wait();
   await processes.disconnect();
@@ -373,7 +379,7 @@ test("disconnect closes a drained connection that still carries channels", async
 
 test("output is paced by credit and never detached, however many channels buffer", async () => {
   const { processes } = setup();
-  // Each channel buffers a full window without pausing any other.
+  // Each channel buffers output without pausing any other.
   const started = await Promise.all(Array.from({ length: 17 }, (_, n) => processes.start(`p${n}`, { collectOutput: false })));
   const socket = RuntimeSocket.instances[0];
   const chunk = new Uint8Array(64 * 1024);
@@ -384,15 +390,10 @@ test("output is paced by credit and never detached, however many channels buffer
   for (const process of started) assert.equal(process.cursor, 4 * chunk.length);
   const granted = () => socket.sent.filter(f => f.channelId === 1 && f.body.case === "windowUpdate")
     .reduce((sum, f) => sum + (f.body.case === "windowUpdate" ? f.body.value.bytes : 0), 0);
-  assert.equal(granted(), 0, "credit returned before the application consumed output");
+  assert.equal(granted(), OPENING_GRANT, "credit returned before the application consumed output");
   const output = started[0].output[Symbol.asyncIterator]();
-  await output.next();
-  assert.equal(granted(), 0, "credit is batched");
-  await output.next();
-  assert.equal(granted(), 128 * 1024);
-  await output.next();
-  await output.next();
-  assert.equal(granted(), 256 * 1024);
+  for (let n = 0; n < 4; n++) await output.next();
+  assert.equal(granted(), OPENING_GRANT, "credit is batched");
   socket.exit(1);
   assert.equal((await output.next()).done, true);
   await processes.disconnect();
@@ -403,7 +404,7 @@ test("output beyond the granted window closes the connection", async () => {
   const process = await processes.start("noisy", { collectOutput: false });
   const socket = RuntimeSocket.instances[0];
   const chunk = new Uint8Array(64 * 1024);
-  for (let n = 0; n < 5; n++) socket.emit(1, { case: "stdout", value: { offset: BigInt(n * chunk.length), data: chunk } });
+  for (let n = 0; n <= RECEIVE_WINDOW / chunk.length; n++) socket.emit(1, { case: "stdout", value: { offset: BigInt(n * chunk.length), data: chunk } });
   await assert.rejects(process.wait(), /connection_closed/);
   assert.equal(socket.readyState, RuntimeSocket.CLOSED);
 });
@@ -450,16 +451,17 @@ test("a pending onOutput holds back that process's output credit", async () => {
   });
   const socket = RuntimeSocket.instances[0];
   const chunk = new Uint8Array(64 * 1024);
-  for (let n = 0; n < 4; n++) socket.emit(1, { case: "stdout", value: { offset: BigInt(n * chunk.length), data: chunk } });
+  const chunks = RECEIVE_WINDOW / 2 / chunk.length;
+  for (let n = 0; n < chunks; n++) socket.emit(1, { case: "stdout", value: { offset: BigInt(n * chunk.length), data: chunk } });
   await new Promise((resolve) => setTimeout(resolve, 0));
   const granted = () => socket.sent.filter(f => f.channelId === 1 && f.body.case === "windowUpdate")
     .reduce((sum, f) => sum + (f.body.case === "windowUpdate" ? f.body.value.bytes : 0), 0);
   assert.equal(calls, 1);
-  assert.equal(granted(), 0, "credit returned while the handler was still busy");
+  assert.equal(granted(), OPENING_GRANT, "credit returned while the handler was still busy");
   release();
   await new Promise((resolve) => setTimeout(resolve, 0));
-  assert.equal(calls, 4);
-  assert.equal(granted(), 256 * 1024);
+  assert.equal(calls, chunks);
+  assert.equal(granted(), OPENING_GRANT + RECEIVE_WINDOW / 2);
   await processes.disconnect();
 });
 
