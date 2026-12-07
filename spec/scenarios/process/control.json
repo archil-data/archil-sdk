@@ -3,7 +3,7 @@
     "name": "a kill is sent and confirmed on its own channel",
     "steps": [
       { "start": "p", "request": { "command": "sleep" } },
-      { "receive": { "channelId": 1, "started": { "processId": "proc-1" } }, "expect": { "sent": [{ "channelId": 1, "start": { "command": "sleep" } }] } },
+      { "receive": { "channelId": 1, "started": { "processId": "proc-1" } }, "expect": { "sent": [{ "channelId": 1, "start": { "command": "sleep" } }, { "channelId": 1, "windowUpdate": { "bytes": 8126464 } }] } },
       { "control": "k", "of": "p", "request": { "type": "kill" }, "expect": { "sent": [{ "channelId": 2, "kill": { "processId": "proc-1" } }], "control": { "k": "pending" } } },
       { "receive": { "channelId": 2, "killed": {} }, "expect": { "control": { "k": "done" }, "sent": [{ "channelId": 2, "detach": {} }], "connection": { "channels": 1 } } }
     ]
@@ -20,7 +20,7 @@
         "request": { "type": "resize", "rows": 40, "cols": 100 },
         "expect": {
           "sent": [
-            { "channelId": 1, "start": { "command": "sh", "terminal": { "rows": 24, "cols": 80 } } },
+            { "channelId": 1, "start": { "command": "sh", "terminal": { "rows": 24, "cols": 80 } } }, { "channelId": 1, "windowUpdate": { "bytes": 8126464 } },
             { "channelId": 2, "resize": { "processId": "proc-1", "terminal": { "rows": 40, "cols": 100 } } }
           ]
         }

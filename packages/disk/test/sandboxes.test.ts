@@ -1051,7 +1051,7 @@ test.each([undefined, "/workspace/a 'quote' $literal"])("exec forwards cwd=%s an
     env: { HELLO: "world" },
     timeoutSeconds: 10,
   });
-  await vi.waitFor(() => assert.equal(TestWebSocket.instances[0].sent.length, 1));
+  await vi.waitFor(() => assert.equal(TestWebSocket.instances[0].sent.length, 2));
   const socket = TestWebSocket.instances[0];
   const start = socket.request("start");
   socket.reply(start.channelId, started());
@@ -1093,7 +1093,7 @@ test("process connections send the token as a subprotocol, not in the URL", asyn
   const sandbox = new Sandbox(sandboxWire("running") as any, client);
 
   const starting = sandbox.run("true");
-  await vi.waitFor(() => assert.equal(TestWebSocket.instances[0]?.sent.length, 1));
+  await vi.waitFor(() => assert.equal(TestWebSocket.instances[0]?.sent.length, 2));
   const socket = TestWebSocket.instances[0];
   assert.equal(socket.url, "wss://sandbox.example/connect/0198-sandbox");
   assert.deepEqual(socket.protocols, ["archil.connect.v2", "archil.token.c2lnbmVk"]);
@@ -1114,7 +1114,7 @@ test.each([
   const sandbox = new Sandbox(sandboxWire("running") as any, client);
 
   const attaching = sandbox.attach("0198-process", { shared });
-  await vi.waitFor(() => assert.equal(TestWebSocket.instances[0]?.sent.length, 1));
+  await vi.waitFor(() => assert.equal(TestWebSocket.instances[0]?.sent.length, 2));
   const socket = TestWebSocket.instances[0];
   const attach = socket.request("attach");
   assert.deepEqual(
@@ -1165,7 +1165,7 @@ test("process connections retry API and WebSocket handshake failures", async () 
   assert.equal(connectionAttempts, 4);
   assert.equal(first.sent.length, 0);
   second.emit("open", {});
-  await vi.waitFor(() => assert.equal(second.sent.length, 1));
+  await vi.waitFor(() => assert.equal(second.sent.length, 2));
   const start = second.request("start");
   second.reply(start.channelId, started());
 
@@ -1204,7 +1204,7 @@ test.each(["sandbox", "processes"] as const)("%s API returns a process before ex
     env: { HELLO: "world" },
     timeoutSeconds: 10,
   });
-  await vi.waitFor(() => assert.equal(TestWebSocket.instances[0].sent.length, 1));
+  await vi.waitFor(() => assert.equal(TestWebSocket.instances[0].sent.length, 2));
   const socket = TestWebSocket.instances[0];
   const request = socket.request("start");
   socket.reply(request.channelId, started());
@@ -1309,7 +1309,7 @@ test("process iterators report a replay gap after retention expires", async () =
   const connecting = sandbox.attach("0198-process", {
     offset: 1_000,
   });
-  await vi.waitFor(() => assert.equal(TestWebSocket.instances[0].sent.length, 1));
+  await vi.waitFor(() => assert.equal(TestWebSocket.instances[0].sent.length, 2));
   const socket = TestWebSocket.instances[0];
   const request = socket.request("attach");
   assert.deepEqual(
@@ -1341,7 +1341,7 @@ test("a terminal is a process with terminal sizing, input, and kill", async () =
   const starting = sandbox.run("codex", {
     terminal: { cols: 132, rows: 43 },
   });
-  await vi.waitFor(() => assert.equal(TestWebSocket.instances[0].sent.length, 1));
+  await vi.waitFor(() => assert.equal(TestWebSocket.instances[0].sent.length, 2));
   const socket = TestWebSocket.instances[0];
   const request = socket.request("start");
   socket.reply(request.channelId, started());
@@ -1396,7 +1396,7 @@ test("process input is streamed as ordered protocol messages", async () => {
 
   const starting = sandbox.run("cat", {
   });
-  await vi.waitFor(() => assert.equal(TestWebSocket.instances[0].sent.length, 1));
+  await vi.waitFor(() => assert.equal(TestWebSocket.instances[0].sent.length, 2));
   const socket = TestWebSocket.instances[0];
   const request = socket.request("start");
   socket.reply(request.channelId, started());
@@ -1436,7 +1436,7 @@ test("failed stdin close can be retried", async () => {
   const sandbox = new Sandbox(sandboxWire("running") as any, client);
 
   const starting = sandbox.run("cat");
-  await vi.waitFor(() => assert.equal(TestWebSocket.instances[0].sent.length, 1));
+  await vi.waitFor(() => assert.equal(TestWebSocket.instances[0].sent.length, 2));
   const socket = TestWebSocket.instances[0];
   socket.reply(socket.request("start").channelId, started());
   const process = await starting;
@@ -1449,7 +1449,7 @@ test("failed stdin close can be retried", async () => {
 
   socket.send = send;
   await process.closeStdin();
-  assert.equal(socket.sent[1].body.case, "closeStdin");
+  assert.equal(socket.sent[2].body.case, "closeStdin");
 });
 
 test("process exit closes stdin locally", async () => {
@@ -1465,7 +1465,7 @@ test("process exit closes stdin locally", async () => {
   const sandbox = new Sandbox(sandboxWire("running") as any, client);
 
   const starting = sandbox.run("cat");
-  await vi.waitFor(() => assert.equal(TestWebSocket.instances[0].sent.length, 1));
+  await vi.waitFor(() => assert.equal(TestWebSocket.instances[0].sent.length, 2));
   const socket = TestWebSocket.instances[0];
   const request = socket.request("start");
   socket.reply(request.channelId, started());
@@ -1491,7 +1491,7 @@ test("output iterators surface runtime connection errors", async () => {
   const sandbox = new Sandbox(sandboxWire("running") as any, client);
 
   const starting = sandbox.run("echo hello");
-  await vi.waitFor(() => assert.equal(TestWebSocket.instances[0].sent.length, 1));
+  await vi.waitFor(() => assert.equal(TestWebSocket.instances[0].sent.length, 2));
   const socket = TestWebSocket.instances[0];
   const request = socket.request("start");
   socket.reply(request.channelId, started());
@@ -1523,7 +1523,7 @@ test("process output collection can be disabled while streaming", async () => {
   const starting = sandbox.run("echo hello", {
     collectOutput: false,
   });
-  await vi.waitFor(() => assert.equal(TestWebSocket.instances[0].sent.length, 1));
+  await vi.waitFor(() => assert.equal(TestWebSocket.instances[0].sent.length, 2));
   const socket = TestWebSocket.instances[0];
   const request = socket.request("start");
   socket.reply(request.channelId, started());
@@ -1553,7 +1553,7 @@ test("process start surfaces runtime rejection", async () => {
   const sandbox = new Sandbox(sandboxWire("running") as any, client);
 
   const starting = sandbox.run("");
-  await vi.waitFor(() => assert.equal(TestWebSocket.instances[0].sent.length, 1));
+  await vi.waitFor(() => assert.equal(TestWebSocket.instances[0].sent.length, 2));
   const socket = TestWebSocket.instances[0];
   socket.reply(socket.request("start").channelId, failed("invalid_request", "command is required"));
 

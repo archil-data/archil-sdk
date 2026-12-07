@@ -6,7 +6,7 @@
         "start": "p",
         "request": { "command": "cat", "cwd": "/workspace", "env": { "A": "1" }, "timeout_seconds": 10 },
         "expect": {
-          "sent": [{ "channelId": 1, "start": { "command": "cat", "cwd": "/workspace", "env": { "A": "1" }, "timeoutSeconds": "10" } }],
+          "sent": [{ "channelId": 1, "start": { "command": "cat", "cwd": "/workspace", "env": { "A": "1" }, "timeoutSeconds": "10" } }, { "channelId": 1, "windowUpdate": { "bytes": 8126464 } }],
           "process": { "p": { "ready": "pending", "connected": true } }
         }
       },
@@ -22,7 +22,7 @@
       {
         "start": "p",
         "request": { "command": "sh", "terminal": true },
-        "expect": { "sent": [{ "channelId": 1, "start": { "command": "sh", "terminal": { "rows": 24, "cols": 80 } } }] }
+        "expect": { "sent": [{ "channelId": 1, "start": { "command": "sh", "terminal": { "rows": 24, "cols": 80 } } }, { "channelId": 1, "windowUpdate": { "bytes": 8126464 } }] }
       }
     ]
   },
@@ -35,7 +35,7 @@
         "offset": 5,
         "shared": true,
         "expect": {
-          "sent": [{ "channelId": 1, "attach": { "processId": "proc-1", "offset": "5", "shared": true } }],
+          "sent": [{ "channelId": 1, "attach": { "processId": "proc-1", "offset": "5", "shared": true } }, { "channelId": 1, "windowUpdate": { "bytes": 8126464 } }],
           "process": { "p": { "cursor": 5 } }
         }
       },
@@ -51,7 +51,7 @@
       {
         "receive": { "channelId": 1, "attached": { "processId": "proc-1" } },
         "expect": {
-          "sent": [{ "channelId": 1, "start": { "command": "cat" } }, { "channelId": 1, "detach": {} }],
+          "sent": [{ "channelId": 1, "start": { "command": "cat" } }, { "channelId": 1, "windowUpdate": { "bytes": 8126464 } }, { "channelId": 1, "detach": {} }],
           "process": { "p": { "ready": "unexpectedIdentity", "error": "unexpectedIdentity" } }
         }
       }

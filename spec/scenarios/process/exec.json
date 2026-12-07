@@ -55,6 +55,12 @@
                   ]
                 }
               }
+            },
+            {
+              "channelId": 1,
+              "windowUpdate": {
+                "bytes": 8126464
+              }
             }
           ]
         }
@@ -69,7 +75,7 @@
         "exec": "p",
         "request": { "command": "true" },
         "options": { "imageId": "img-1", "mounts": [] },
-        "expect": { "sent": [{ "channelId": 1, "exec": { "start": { "command": "true" }, "sandbox": { "imageId": "img-1" } } }] }
+        "expect": { "sent": [{ "channelId": 1, "exec": { "start": { "command": "true" }, "sandbox": { "imageId": "img-1" } } }, { "channelId": 1, "windowUpdate": { "bytes": 8126464 } }] }
       }
     ]
   },

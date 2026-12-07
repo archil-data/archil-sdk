@@ -185,39 +185,11 @@
       {
         "receive": [
           {
-            "channelId": 1,
-            "stdout": {
-              "offset": "0",
-              "data": {
-                "$zeros": 65536
-              }
-            }
-          },
-          {
-            "channelId": 1,
-            "stdout": {
-              "offset": "65536",
-              "data": {
-                "$zeros": 65536
-              }
-            }
-          },
-          {
-            "channelId": 1,
-            "stdout": {
-              "offset": "131072",
-              "data": {
-                "$zeros": 65536
-              }
-            }
-          },
-          {
-            "channelId": 1,
-            "stdout": {
-              "offset": "196608",
-              "data": {
-                "$zeros": 65536
-              }
+            "$zeroRun": {
+              "channelId": 1,
+              "stream": "stdout",
+              "offset": 0,
+              "bytes": 8388608
             }
           }
         ],
@@ -228,17 +200,24 @@
               "start": {
                 "command": "noisy"
               }
+            },
+            {
+              "channelId": 1,
+              "windowUpdate": {
+                "bytes": 8126464
+              }
             }
           ],
           "process": {
             "p": {
-              "cursor": 262144
+              "cursor": 8388608
             }
           }
         }
       },
       {
         "next": "p",
+        "repeat": 63,
         "expect": {
           "sent": []
         }
@@ -250,7 +229,7 @@
             {
               "channelId": 1,
               "windowUpdate": {
-                "bytes": 131072
+                "bytes": 4194304
               }
             }
           ]
@@ -258,6 +237,7 @@
       },
       {
         "next": "p",
+        "repeat": 63,
         "expect": {
           "sent": []
         }
@@ -269,7 +249,7 @@
             {
               "channelId": 1,
               "windowUpdate": {
-                "bytes": 131072
+                "bytes": 4194304
               }
             }
           ]
@@ -304,45 +284,17 @@
       {
         "receive": [
           {
-            "channelId": 1,
-            "stdout": {
-              "offset": "0",
-              "data": {
-                "$zeros": 65536
-              }
+            "$zeroRun": {
+              "channelId": 1,
+              "stream": "stdout",
+              "offset": 0,
+              "bytes": 8388608
             }
           },
           {
             "channelId": 1,
             "stdout": {
-              "offset": "65536",
-              "data": {
-                "$zeros": 65536
-              }
-            }
-          },
-          {
-            "channelId": 1,
-            "stdout": {
-              "offset": "131072",
-              "data": {
-                "$zeros": 65536
-              }
-            }
-          },
-          {
-            "channelId": 1,
-            "stdout": {
-              "offset": "196608",
-              "data": {
-                "$zeros": 65536
-              }
-            }
-          },
-          {
-            "channelId": 1,
-            "stdout": {
-              "offset": "262144",
+              "offset": "8388608",
               "data": {
                 "$zeros": 1
               }
@@ -486,6 +438,12 @@
             },
             {
               "channelId": 1,
+              "windowUpdate": {
+                "bytes": 8126464
+              }
+            },
+            {
+              "channelId": 1,
               "detach": {}
             }
           ],
@@ -549,6 +507,12 @@
               "channelId": 1,
               "start": {
                 "command": "cat"
+              }
+            },
+            {
+              "channelId": 1,
+              "windowUpdate": {
+                "bytes": 8126464
               }
             },
             {

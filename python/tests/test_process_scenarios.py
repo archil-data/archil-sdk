@@ -15,7 +15,7 @@ import pytest
 from google.protobuf import json_format
 
 from archil_api_types import process_pb2 as pb
-from archil._process_core import ChannelCore, ConnectionCore, ControlCore, ProcessCore, exec_sandbox
+from archil._process_core import MAX_DATA, ChannelCore, ConnectionCore, ControlCore, ProcessCore, exec_sandbox
 from archil._process_spec import messages
 
 SPEC = Path(__file__).resolve().parents[2] / "spec"
@@ -39,6 +39,18 @@ def expand(value: Any) -> Any:
             return base64.b64encode(value["$text"].encode()).decode()
         return {key: expand(item) for key, item in value.items()}
     return value
+
+
+def frames(entry: Any) -> list[Any]:
+    """Expands {"$zeroRun": {channelId, stream, offset, bytes}} into that much zero output in full-size messages."""
+    run = entry.get("$zeroRun")
+    if run is None:
+        return [entry]
+    end = run["offset"] + run["bytes"]
+    return [
+        {"channelId": run["channelId"], run["stream"]: {"offset": str(offset), "data": {"$zeros": min(MAX_DATA, end - offset)}}}
+        for offset in range(run["offset"], end, MAX_DATA)
+    ]
 
 
 def error_text(expected: Any) -> str:
@@ -157,8 +169,8 @@ def run_scenario(scenario: dict[str, Any]) -> None:
             control.start()
             return None
         if "receive" in step:
-            frames = step["receive"] if isinstance(step["receive"], list) else [step["receive"]]
-            for frame in frames:
+            entries = step["receive"] if isinstance(step["receive"], list) else [step["receive"]]
+            for frame in [expanded for entry in entries for expanded in frames(entry)]:
                 data = json_format.ParseDict(expand(frame), pb.ServerFrame()).SerializeToString()
                 connection.receive(data + bytes.fromhex(step.get("rawSuffix", "")))
             return None
@@ -210,7 +222,8 @@ def run_scenario(scenario: dict[str, Any]) -> None:
         result: Any = None
         thrown: Exception | None = None
         try:
-            result = act(step)
+            for _ in range(step.get("repeat", 1)):
+                result = act(step)
         except Exception as error:
             thrown = error
         expect = step.get("expect", {})

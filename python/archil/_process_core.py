@@ -11,6 +11,7 @@ messages and constants come from spec/process.json.
 from __future__ import annotations
 
 import codecs
+import io
 from dataclasses import dataclass
 from typing import Any, Callable, Literal, Optional, Protocol, Union
 
@@ -26,6 +27,7 @@ from ._process_spec import (
     EXEC_MOUNT_ROOT,
     MAX_CHANNELS,
     MAX_SAFE_OFFSET,
+    RECEIVE_WINDOW,
     messages,
 )
 
@@ -344,12 +346,17 @@ class ChannelCore:
             )
         elif kind == "kill":
             self._connection.send(self.id, "kill", {"process_id": request["process_id"]})
+            return
         elif kind == "resize":
             self._connection.send(
                 self.id,
                 "resize",
                 {"process_id": request["process_id"], "terminal": {"rows": request["rows"], "cols": request["cols"]}},
             )
+            return
+        # Output moves at most one window per round trip; the protocol's initial window alone holds a distant client to a few MB/s.
+        self._connection.send(self.id, "window_update", {"bytes": RECEIVE_WINDOW - INITIAL_WINDOW})
+        self._receive_credit = RECEIVE_WINDOW
 
     def queue_stdin(self, data: bytes) -> int:
         """Queue stdin; returns the position _stdin_sent reaches once it is all sent."""
@@ -432,7 +439,7 @@ class ChannelCore:
             return
         self._consumed += cost
         # Batched: with half the window held back, the runtime can still send.
-        if self._consumed < INITIAL_WINDOW / 2:
+        if self._consumed < RECEIVE_WINDOW / 2:
             return
         self._receive_credit += self._consumed
         self._connection.send(self.id, "window_update", {"bytes": self._consumed})
@@ -538,8 +545,8 @@ class ProcessCore:
         # Next byte after output accepted into the buffer.
         self.cursor = cursor
         self.status: ProcessStatus = "running"
-        self.stdout = ""
-        self.stderr = ""
+        self._stdout = io.StringIO()
+        self._stderr = io.StringIO()
         self.ready: Readiness = "pending"
         self.error: Optional[Exception] = None
         self.result: Optional[SandboxProcessResult] = None
@@ -559,6 +566,14 @@ class ProcessCore:
         # utf-8-sig drops a leading byte-order mark, as JS's TextDecoder does.
         self._stdout_decoder = codecs.getincrementaldecoder("utf-8-sig")(errors="replace")
         self._stderr_decoder = codecs.getincrementaldecoder("utf-8-sig")(errors="replace")
+
+    @property
+    def stdout(self) -> str:
+        return self._stdout.getvalue()
+
+    @property
+    def stderr(self) -> str:
+        return self._stderr.getvalue()
 
     @property
     def connected(self) -> bool:
@@ -752,10 +767,7 @@ class ProcessCore:
         self.cursor = end
 
     def _append_text(self, stream: str, data: str) -> None:
-        if stream == "stdout":
-            self.stdout += data
-        else:
-            self.stderr += data
+        (self._stdout if stream == "stdout" else self._stderr).write(data)
 
 
 class ControlCore:

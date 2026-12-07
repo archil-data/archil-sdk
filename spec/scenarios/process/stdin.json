@@ -22,6 +22,12 @@
               "start": {
                 "command": "cat"
               }
+            },
+            {
+              "channelId": 1,
+              "windowUpdate": {
+                "bytes": 8126464
+              }
             }
           ]
         }
@@ -125,6 +131,12 @@
               "channelId": 1,
               "start": {
                 "command": "cat"
+              }
+            },
+            {
+              "channelId": 1,
+              "windowUpdate": {
+                "bytes": 8126464
               }
             }
           ]
@@ -236,6 +248,12 @@
               "start": {
                 "command": "cat"
               }
+            },
+            {
+              "channelId": 1,
+              "windowUpdate": {
+                "bytes": 8126464
+              }
             }
           ]
         }
@@ -301,6 +319,12 @@
               "channelId": 1,
               "start": {
                 "command": "cat"
+              }
+            },
+            {
+              "channelId": 1,
+              "windowUpdate": {
+                "bytes": 8126464
               }
             }
           ]
@@ -373,6 +397,12 @@
               "channelId": 1,
               "start": {
                 "command": "cat"
+              }
+            },
+            {
+              "channelId": 1,
+              "windowUpdate": {
+                "bytes": 8126464
               }
             }
           ]

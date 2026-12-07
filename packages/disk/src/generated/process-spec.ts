@@ -8,6 +8,7 @@ export const EXEC_STREAM_PATH = "/api/exec/stream";
 export const EXEC_MOUNT_ROOT = "/mnt/archil";
 export const IDLE_MS = 5000;
 export const MAX_BUFFERED_WRITE = 262144;
+export const RECEIVE_WINDOW = 8388608;
 export const DEFAULT_TERMINAL_COLS = 80;
 export const DEFAULT_TERMINAL_ROWS = 24;
 export const MAX_SAFE_OFFSET = 9007199254740991;
