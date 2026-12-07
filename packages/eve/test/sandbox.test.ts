@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { lstatSync, mkdirSync, readFileSync, symlinkSync, writeFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "vitest";
-import type { Archil, CreateSandboxRequest, Sandbox, SandboxProcessResult } from "disk";
+import { SandboxFiles, type Archil, type CreateSandboxRequest, type Sandbox, type SandboxProcessResult } from "disk";
 import {
   SandboxSessionGoneError,
   SandboxTemplateNotProvisionedError,
@@ -393,7 +393,9 @@ function fakeArchil() {
           async wait() { return result; },
         };
       },
+      files: undefined as unknown as SandboxFiles,
     };
+    sandbox.files = new SandboxFiles(sandbox as unknown as Sandbox);
     return sandbox as unknown as Sandbox;
   };
 

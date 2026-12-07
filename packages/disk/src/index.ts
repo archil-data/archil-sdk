@@ -79,8 +79,16 @@ export type {
 } from "./sandbox-process.js";
 export { SandboxFiles } from "./sandbox-files.js";
 export type {
+  SandboxDirectoryEntry,
+  SandboxDirectoryEntryType,
+  SandboxFileDeleteOptions,
+  SandboxFileOptions,
   SandboxFileSource,
+  SandboxFileStat,
+  SandboxFileType,
   SandboxFileUploadOptions,
+  SandboxFileWriteOptions,
+  SandboxFileWriteSource,
   SandboxFileWriter,
 } from "./sandbox-files.js";
 

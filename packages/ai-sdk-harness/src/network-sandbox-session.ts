@@ -8,6 +8,8 @@ import {
 import { ArchilSandboxSession } from "@archildata/ai-sdk";
 import type { Experimental_SandboxSession as SandboxSession } from "ai";
 import type { CreatedSandboxPortToken, Sandbox, SandboxNetwork } from "disk";
+import { deleteSandbox, pauseSandboxIdempotent } from "disk/internal/sandbox";
+export { deleteSandbox };
 import { ARCHIL_PROVIDER_ID, toArchilNetwork, hostScopedTransformations } from "./network-policy.js";
 
 const PORT_TOKEN_HEADER = "X-Archil-Token";
@@ -144,13 +146,7 @@ export class ArchilNetworkSandboxSession
 
   stop = async (): Promise<void> => {
     if (this.stopped || this.destroyed) return;
-    try {
-      await this.sandbox.pause();
-    } catch (error) {
-      // Already paused or stopped by someone else counts as stopped.
-      await this.sandbox.refresh();
-      if (this.sandbox.status !== "paused" && this.sandbox.status !== "stopped") throw error;
-    }
+    await pauseSandboxIdempotent(this.sandbox);
     this.stopped = true;
   };
 
@@ -170,19 +166,5 @@ export class ArchilNetworkSandboxSession
     });
     this.networkQueue = run.catch(() => {});
     return run;
-  }
-}
-
-/**
- * Delete a sandbox in any state. Archil deletes only inactive sandboxes, so a
- * live one is stopped first; one that is already gone counts as deleted.
- */
-export async function deleteSandbox(sandbox: Sandbox): Promise<void> {
-  try {
-    await sandbox.refresh();
-    if (!["stopped", "exited", "failed", "deleting", "deleted"].includes(sandbox.status)) await sandbox.stop();
-    await sandbox.delete();
-  } catch (error) {
-    if ((error as { status?: unknown }).status !== 404) throw error;
   }
 }

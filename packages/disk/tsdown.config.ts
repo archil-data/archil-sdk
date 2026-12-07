@@ -14,6 +14,7 @@ const define = { __SDK_VERSION__: JSON.stringify(version) };
 const entries = {
   index: "src/index.ts",
   "internal/tools": "src/internal/tools.ts",
+  "internal/sandbox": "src/internal/sandbox.ts",
   // Node.js only: uses node:net and node:tls.
   tunnel: "src/tunnel.ts",
   webhooks: "src/webhooks.ts",
