@@ -1,5 +1,13 @@
 # @archildata/eve
 
+## 0.0.35
+
+### Patch Changes
+
+- Updated dependencies [2f8f905]
+- Updated dependencies [8159bd3]
+  - disk@1.19.1
+
 ## 0.0.34
 
 ### Patch Changes
