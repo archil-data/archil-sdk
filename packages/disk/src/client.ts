@@ -26,6 +26,9 @@ export interface ApiClientOptions {
 }
 
 function isNodeRuntime(): boolean {
+  // Cloudflare Workers with nodejs_compat set process.versions.node but can't
+  // run Undici, so they take the web fetch path.
+  if (typeof navigator !== "undefined" && navigator.userAgent === "Cloudflare-Workers") return false;
   return typeof process !== "undefined" && typeof process.versions?.node === "string";
 }
 
