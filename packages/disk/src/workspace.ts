@@ -416,7 +416,7 @@ export class Workspace implements FileSystem {
   /**
    * Run a command with every disk mounted and stream its input and output, as
    * a streamed `archil.exec` does. Takes the process options `sandbox.run()`
-   * takes. Requires Node.js or Bun.
+   * takes. Requires Node.js, Bun, or Cloudflare Workers.
    */
   exec(command: string, options: WorkspaceExecStreamOptions): Promise<SandboxProcess>;
   exec(

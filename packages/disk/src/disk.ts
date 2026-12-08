@@ -657,7 +657,7 @@ export class Disk implements FileSystem {
    * the command starts, and stream its input and output. Resolves once the
    * command has started, with the handle `sandbox.run()` returns: iterate its
    * `output`, send it input, and `wait()` for its exit. Takes the process
-   * options `sandbox.run()` takes. Requires Node.js or Bun.
+   * options `sandbox.run()` takes. Requires Node.js, Bun, or Cloudflare Workers.
    */
   exec(command: string, options: DiskExecStreamOptions): Promise<SandboxProcess>;
   async exec(

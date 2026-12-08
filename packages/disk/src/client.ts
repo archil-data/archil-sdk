@@ -25,10 +25,14 @@ export interface ApiClientOptions {
   timeout?: number;
 }
 
+function isCloudflareWorkers(): boolean {
+  return typeof navigator !== "undefined" && navigator.userAgent === "Cloudflare-Workers";
+}
+
 function isNodeRuntime(): boolean {
   // Cloudflare Workers with nodejs_compat set process.versions.node but can't
   // run Undici, so they take the web fetch path.
-  if (typeof navigator !== "undefined" && navigator.userAgent === "Cloudflare-Workers") return false;
+  if (isCloudflareWorkers()) return false;
   return typeof process !== "undefined" && typeof process.versions?.node === "string";
 }
 
@@ -198,11 +202,63 @@ export function apiKeyAuthorization(apiKey: string): string {
 
 const socketAgents = new Map<string, Promise<InstanceType<Undici["Agent"]>>>();
 
+/** A Workers `fetch` response to a WebSocket upgrade carries the accepted socket. */
+type WorkersUpgradeResponse = Response & { webSocket?: (WebSocket & { accept(): void }) | null };
+
+/**
+ * Opens a control-plane WebSocket in Cloudflare Workers. The WebSocket
+ * constructor cannot send headers there either, but a `fetch` that asks to
+ * upgrade can, and its response carries the socket. A handshake that fails is
+ * thrown when the socket is created, not here, so the caller retries or
+ * explains it as it does a socket that fails to open in Node.
+ */
+async function workersControlPlaneSocket(opts: {
+  baseUrl: string;
+  path: string;
+  protocols: string[];
+  authorization: string;
+}): Promise<() => WebSocket> {
+  let socket: (WebSocket & { accept(): void }) | undefined;
+  let failure: unknown;
+  try {
+    const response: WorkersUpgradeResponse = await fetch(new URL(opts.path, opts.baseUrl), {
+      headers: {
+        Upgrade: "websocket",
+        Authorization: opts.authorization,
+        "User-Agent": USER_AGENT,
+        "Sec-WebSocket-Protocol": opts.protocols.join(", "),
+      },
+    });
+    const upgraded = response.webSocket;
+    if (upgraded) {
+      // Workers leave `protocol` empty on a socket from an upgrade fetch; the
+      // handshake response names the subprotocol the server chose.
+      Object.defineProperty(upgraded, "protocol", {
+        value: response.headers.get("Sec-WebSocket-Protocol") ?? "",
+      });
+      socket = upgraded;
+    } else {
+      void response.body?.cancel().catch(() => {});
+      failure = new Error(`WebSocket upgrade was answered with status ${response.status}`);
+    }
+  } catch (error) {
+    failure = error;
+  }
+  return () => {
+    if (!socket) throw failure;
+    // Workers deliver binary frames as Blobs unless this is set before accepting.
+    socket.binaryType = "arraybuffer";
+    socket.accept();
+    return socket;
+  };
+}
+
 /**
  * @internal Prepares a WebSocket to the control plane, authenticated with the
  * API key in its `Authorization` header as every other API request is, and
- * returns how to open it. Only Node's WebSocket (undici) can send that header,
- * so elsewhere this fails before any socket is opened.
+ * returns how to open it. Node's WebSocket (undici) and a Cloudflare Workers
+ * upgrade `fetch` can send that header; a browser WebSocket cannot, so there
+ * this fails before any socket is opened.
  */
 export async function controlPlaneSocket(opts: {
   baseUrl: string;
@@ -211,8 +267,12 @@ export async function controlPlaneSocket(opts: {
   authorization: string;
   tls?: ArchilTlsOptions;
 }): Promise<() => WebSocket> {
+  // A client with a custom CA is refused outside Node when it is created.
+  if (isCloudflareWorkers()) return workersControlPlaneSocket(opts);
   if (!undiciModule) {
-    throw new Error("Streaming exec requires Node.js or Bun: a browser WebSocket cannot send the API key");
+    throw new Error(
+      "Streaming exec requires Node.js, Bun, or Cloudflare Workers: a browser WebSocket cannot send the API key",
+    );
   }
   const { Agent, WebSocket: NodeWebSocket } = await undiciModule;
   const ca = opts.tls?.ca === undefined
