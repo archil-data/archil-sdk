@@ -1048,4 +1048,3 @@ def exec_vm_body(
             "network": network.to_json() if network is not None else None,
         }
     )
-
