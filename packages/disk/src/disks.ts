@@ -164,11 +164,14 @@ export class Disks {
     options?: (ExecVmOptions & { stream?: false }) | DiskExecStreamOptions,
   ): Promise<ExecResult | SandboxProcess> {
     if (options?.stream) return streamDiskExec(this._execStream, id, command, options);
-    return completedExec<ExecResult>(
+    const startedAt = Date.now();
+    return completedExec(
+      this._client,
       await ops.execDisk(this._client, {
         params: { path: { id } },
         body: { ...execVmBody(options), command },
       }),
+      startedAt,
     );
   }
 }

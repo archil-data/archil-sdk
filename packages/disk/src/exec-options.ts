@@ -1,4 +1,7 @@
 import type { components } from "@archildata/api-types";
+import type { ApiClient } from "./client.js";
+import { ArchilApiError } from "./errors.js";
+import * as ops from "./generated/operations.js";
 import type { SandboxEgressPolicy } from "./sandbox.js";
 
 /** Network policy for an exec's container, using the sandbox egress rules. */
@@ -31,11 +34,45 @@ export function execVmBody(options: ExecVmOptions | undefined): {
   };
 }
 
+type ExecDiskResult = components["schemas"]["ExecDiskResult"];
+type ExecAccepted = components["schemas"]["ApiResponse_ExecAccepted"]["data"];
+
+/** How long each status request asks the API to wait for the exec to end. */
+const EXEC_STATUS_WAIT_SECONDS = 60;
+
 /**
  * @internal A REST exec's result as the SDK returns it: the completed one. The
- * API's `202` hand-off for a command still running after the request's wait is
- * not handled yet. python/archil/_models.py's completed_exec is the counterpart.
+ * API answers `202` with an exec ID for a command still running when the
+ * request's own wait runs out, so this waits on `GET /api/exec/{execId}` until
+ * the exec ends. A failed exec (timed out, cancelled, or couldn't run) throws.
+ * `startedAt` is when the exec request was sent (`Date.now()`): the status
+ * reports only the command's run time, so the total is measured here and the
+ * rest of it counted as queueing. python/archil/_exec.py's completed_exec is
+ * the counterpart.
  */
-export function completedExec<T>(envelope: { data?: unknown }): T {
-  return envelope.data as T;
+export async function completedExec(
+  client: ApiClient,
+  envelope: { data?: unknown },
+  startedAt: number,
+): Promise<ExecDiskResult> {
+  const data = envelope.data as ExecDiskResult | ExecAccepted;
+  if (!("execId" in data)) return data;
+  for (;;) {
+    const { data: status } = await ops.getExec(client, {
+      params: { path: { execId: data.execId }, query: { wait: EXEC_STATUS_WAIT_SECONDS } },
+    });
+    if (status.status === "failed") {
+      throw new ArchilApiError(status.error ?? `Exec ${data.execId} failed`, 500, "EXEC_FAILED");
+    }
+    if (status.status === "completed") {
+      const totalMs = Math.max(0, Date.now() - startedAt);
+      const executeMs = status.executeMs ?? 0;
+      return {
+        exitCode: status.exitCode as number,
+        stdout: status.stdout ?? "",
+        stderr: status.stderr ?? "",
+        timing: { totalMs, queueMs: Math.max(0, totalMs - executeMs), executeMs },
+      };
+    }
+  }
 }

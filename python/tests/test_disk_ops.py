@@ -478,3 +478,51 @@ def test_get_branch_not_found(archil, router):
         d.get_branch("missing")
 
     assert exc.value.status == 404
+
+
+def test_exec_waits_on_a_handed_off_exec(archil, router):
+    polls = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/api/disks/dsk-1/exec":
+            return httpx.Response(202, json={"success": True, "data": {"execId": "exec-1", "status": "running"}})
+        if req.url.path == "/api/exec/exec-1":
+            polls.append(req)
+            if len(polls) == 1:
+                return ok_envelope({"execId": "exec-1", "status": "running"})
+            return ok_envelope(
+                {
+                    "execId": "exec-1",
+                    "status": "completed",
+                    "exitCode": 3,
+                    "stdout": "out",
+                    "stderr": "err",
+                    "executeMs": 0,
+                }
+            )
+        return error_envelope(500, f"unexpected request: {req.method} {req.url}")
+
+    router.set(handler)
+    res = archil.disks.exec("dsk-1", "sleep 300")
+    assert (res.exit_code, res.stdout, res.stderr) == (3, "out", "err")
+    assert res.timing.execute_ms == 0
+    assert res.timing.queue_ms == res.timing.total_ms
+    assert len(polls) == 2
+    for req in polls:
+        assert req.method == "GET"
+        assert req.url.params["wait"] == "60"
+
+
+async def test_exec_raises_when_a_handed_off_exec_fails(archil, router):
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/api/exec":
+            return httpx.Response(202, json={"success": True, "data": {"execId": "exec-2", "status": "running"}})
+        if req.url.path == "/api/exec/exec-2":
+            return ok_envelope({"execId": "exec-2", "status": "failed", "error": "command timed out"})
+        return error_envelope(500, f"unexpected request: {req.method} {req.url}")
+
+    router.set(handler)
+    with pytest.raises(ArchilApiError) as excinfo:
+        await archil.exec.aio(command="sleep 9999")
+    assert str(excinfo.value) == "command timed out"
+    assert excinfo.value.code == "EXEC_FAILED"

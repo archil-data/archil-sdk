@@ -665,11 +665,14 @@ export class Disk implements FileSystem {
     options?: (ExecVmOptions & { stream?: false }) | DiskExecStreamOptions,
   ): Promise<ExecResult | SandboxProcess> {
     if (options?.stream) return streamDiskExec(this._execStream, this.id, command, options);
-    return completedExec<ExecResult>(
+    const startedAt = Date.now();
+    return completedExec(
+      this._client,
       await ops.execDisk(this._client, {
         params: { path: { id: this.id } },
         body: { ...execVmBody(options), command },
       }),
+      startedAt,
     );
   }
 

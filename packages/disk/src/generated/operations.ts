@@ -78,6 +78,10 @@ export function exec(client: ApiClient, init: CallInit<operations["exec"]>, opti
   return callOperation(client, {retry: "connect",waitsForCommand: true}, init, options, (i) => client.POST("/api/exec", i)) as Promise<Schemas["ApiResponse_Exec"] | Schemas["ApiResponse_ExecAccepted"]>;
 }
 
+export function getExec(client: ApiClient, init: CallInit<operations["getExec"]>, options?: CallOptions): Promise<Schemas["ApiResponse_ExecStatus"]> {
+  return callOperation(client, {retry: "transient",waitsForCommand: true}, init, options, (i) => client.GET("/api/exec/{execId}", i)) as Promise<Schemas["ApiResponse_ExecStatus"]>;
+}
+
 export function getImage(client: ApiClient, init: CallInit<operations["getImage"]>, options?: CallOptions): Promise<Schemas["ApiResponse_Image"]> {
   return callOperation(client, {retry: "transient"}, init, options, (i) => client.GET("/api/images/{image_id}", i)) as Promise<Schemas["ApiResponse_Image"]>;
 }
@@ -221,6 +225,8 @@ export type OperationChecks = [
   Expect<Equal<Operation<"/api/exec", "post">, operations["exec"]>>,
   Expect<Equal<JsonBody<operations["exec"]>, Schemas["ExecRequest"]>>,
   Expect<Equal<ResponseData<operations["exec"]>, Schemas["ApiResponse_Exec"] | Schemas["ApiResponse_ExecAccepted"]>>,
+  Expect<Equal<Operation<"/api/exec/{execId}", "get">, operations["getExec"]>>,
+  Expect<Equal<ResponseData<operations["getExec"]>, Schemas["ApiResponse_ExecStatus"]>>,
   Expect<Equal<Operation<"/api/images/{image_id}", "get">, operations["getImage"]>>,
   Expect<Equal<ResponseData<operations["getImage"]>, Schemas["ApiResponse_Image"]>>,
   Expect<Equal<Operation<"/api/images", "post">, operations["createImage"]>>,

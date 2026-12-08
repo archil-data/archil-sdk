@@ -18,6 +18,7 @@
     "grepDisk": { "method": "POST", "path": "/api/disks/{id}/grep", "retry": "transient", "request": "GrepDiskRequest", "response": "ApiResponse_GrepDisk" },
     "createShareUrl": { "method": "POST", "path": "/api/disks/{id}/share", "retry": "connect", "request": "CreateShareUrlRequest", "response": "ApiResponse_ShareUrl" },
     "exec": { "method": "POST", "path": "/api/exec", "retry": "connect", "waitsForCommand": true, "request": "ExecRequest", "response": ["ApiResponse_Exec", "ApiResponse_ExecAccepted"] },
+    "getExec": { "method": "GET", "path": "/api/exec/{execId}", "retry": "transient", "waitsForCommand": true, "response": "ApiResponse_ExecStatus" },
     "getImage": { "method": "GET", "path": "/api/images/{image_id}", "retry": "transient", "response": "ApiResponse_Image" },
     "createImage": { "method": "POST", "path": "/api/images", "retry": "transient", "request": "CreateImageRequest", "response": "ApiResponse_Image" },
     "listSandboxes": { "method": "GET", "path": "/api/sandboxes", "retry": "transient", "response": "ApiResponse_SandboxList" },

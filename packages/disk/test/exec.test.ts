@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "vitest";
-import { Archil } from "../src/index.js";
+import { Archil, ArchilApiError } from "../src/index.js";
 import { json, startOrigin } from "./helpers/origin.js";
 
 const execResult = {
@@ -118,6 +118,79 @@ test("exec without disks sends none", async () => {
     const exec = control.requests.find((request) => request.url.pathname === "/api/exec");
     assert.ok(exec, "expected a POST /api/exec request");
     assert.deepEqual(JSON.parse(exec.body), { command: "uname -a" });
+  } finally {
+    await control.close();
+  }
+});
+
+test("exec waits on the exec's status when the API hands off a still-running command", async () => {
+  let polls = 0;
+  const control = await startOrigin((request) => {
+    if (request.url.pathname === "/api/disks/dsk-1/exec") {
+      return json({ success: true, data: { execId: "exec-1", status: "running" } }, 202);
+    }
+    if (request.url.pathname === "/api/exec/exec-1") {
+      polls += 1;
+      if (polls === 1) return json({ success: true, data: { execId: "exec-1", status: "running" } });
+      return json({
+        success: true,
+        data: { execId: "exec-1", status: "completed", exitCode: 3, stdout: "out", stderr: "err", executeMs: 0 },
+      });
+    }
+    return json({ success: false, error: `unexpected request: ${request.method} ${request.url}` }, 500);
+  });
+
+  try {
+    const archil = new Archil({
+      apiKey: "key-test",
+      region: "aws-us-east-1",
+      baseUrl: control.url,
+      s3BaseUrl: "http://s3.test",
+    });
+
+    const result = await archil.disks.exec("dsk-1", "sleep 300");
+
+    assert.equal(result.exitCode, 3);
+    assert.equal(result.stdout, "out");
+    assert.equal(result.stderr, "err");
+    assert.equal(result.timing.executeMs, 0);
+    assert.equal(result.timing.queueMs, result.timing.totalMs);
+    const statusRequests = control.requests.filter((request) => request.url.pathname === "/api/exec/exec-1");
+    assert.equal(statusRequests.length, 2);
+    for (const request of statusRequests) {
+      assert.equal(request.method, "GET");
+      assert.equal(request.url.searchParams.get("wait"), "60");
+    }
+  } finally {
+    await control.close();
+  }
+});
+
+test("exec throws when a handed-off exec fails", async () => {
+  const control = await startOrigin((request) => {
+    if (request.url.pathname === "/api/exec") {
+      return json({ success: true, data: { execId: "exec-2", status: "running" } }, 202);
+    }
+    if (request.url.pathname === "/api/exec/exec-2") {
+      return json({ success: true, data: { execId: "exec-2", status: "failed", error: "command timed out" } });
+    }
+    return json({ success: false, error: `unexpected request: ${request.method} ${request.url}` }, 500);
+  });
+
+  try {
+    const archil = new Archil({
+      apiKey: "key-test",
+      region: "aws-us-east-1",
+      baseUrl: control.url,
+      s3BaseUrl: "http://s3.test",
+    });
+
+    await assert.rejects(archil.exec({ command: "sleep 9999" }), (error: unknown) => {
+      assert.ok(error instanceof ArchilApiError);
+      assert.equal(error.message, "command timed out");
+      assert.equal(error.code, "EXEC_FAILED");
+      return true;
+    });
   } finally {
     await control.close();
   }

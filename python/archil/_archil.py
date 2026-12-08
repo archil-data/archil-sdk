@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from ssl import SSLContext
 from dataclasses import dataclass
 from typing import Any, Literal, Optional, Union, overload
@@ -12,11 +13,12 @@ from websockets.exceptions import InvalidStatus
 
 from . import _operations as ops
 from ._disks import _Disks
+from ._exec import completed_exec
 from .git._client import _ArchilGit
 from ._http import DEFAULT_MAX_THROTTLE_WAIT, TlsCa, _Transport
 from ._http_core import is_handshake_rejection
 from ._images import _Images
-from ._models import ExecResult, SandboxNetwork, SandboxTerminal, completed_exec, exec_vm_body
+from ._models import ExecResult, SandboxNetwork, SandboxTerminal, exec_vm_body
 from ._process_connection import ProcessConnection, open_process_socket
 from ._process_core import exec_sandbox, state_error
 from ._process_spec import (
@@ -293,6 +295,7 @@ class _Archil:
                 payload[rel_path] = entry
             else:
                 payload[rel_path] = _disk_id(mount)
+        started_at = time.monotonic()
         envelope = await ops.exec(
             self._transport,
             body={
@@ -307,7 +310,7 @@ class _Archil:
                 "command": command,
             },
         )
-        return ExecResult.from_json(completed_exec(envelope))
+        return await completed_exec(self._transport, envelope, started_at)
 
     async def _exec_stream(
         self,
