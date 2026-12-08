@@ -281,7 +281,9 @@ export class Archil {
         disks[relPath] = diskIdFromMount(mount);
       }
     }
-    return completedExec<ExecDiskResult>(
+    const startedAt = Date.now();
+    return completedExec(
+      this._client,
       await ops.exec(this._client, {
         body: {
           ...execVmBody(opts),
@@ -289,6 +291,7 @@ export class Archil {
           command: opts.command,
         },
       }),
+      startedAt,
     );
   }
 

@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import time
 from typing import Any, AsyncIterator, Literal, Optional, Sequence, Union, overload
 
 from . import _operations as ops
 from ._disk import ExecStream, _Disk, stream_disk_exec
+from ._exec import completed_exec
 from ._http import _Transport
 from ._models import (
     AuthorizedUser,
@@ -15,7 +17,6 @@ from ._models import (
     RootAttrs,
     SandboxNetwork,
     SandboxTerminal,
-    completed_exec,
     exec_vm_body,
 )
 from ._sandbox_process import _SandboxProcess
@@ -226,6 +227,7 @@ class _Disks:
                 timeout_seconds=timeout_seconds,
                 collect_output=collect_output,
             )
+        started_at = time.monotonic()
         envelope = await ops.exec_disk(
             self._transport,
             id=disk_id,
@@ -240,4 +242,4 @@ class _Disks:
                 "command": command,
             },
         )
-        return ExecResult.from_json(completed_exec(envelope))
+        return await completed_exec(self._transport, envelope, started_at)

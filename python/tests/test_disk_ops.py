@@ -1,8 +1,10 @@
 import uuid
+from types import SimpleNamespace
 
 import httpx
 import pytest
 
+import archil._exec as exec_module
 from archil import ArchilApiError, AwsStsUser, Branch, Delegation, ExecMountSpec, S3User, TokenUser
 from conftest import error_envelope, ok_envelope
 
@@ -478,3 +480,111 @@ def test_get_branch_not_found(archil, router):
         d.get_branch("missing")
 
     assert exc.value.status == 404
+
+
+def test_exec_waits_on_a_handed_off_exec(archil, router):
+    polls = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/api/disks/dsk-1/exec":
+            return httpx.Response(202, json={"success": True, "data": {"execId": "exec-1", "status": "running"}})
+        if req.url.path == "/api/exec/exec-1":
+            polls.append(req)
+            if len(polls) == 1:
+                return ok_envelope({"execId": "exec-1", "status": "running"})
+            return ok_envelope(
+                {
+                    "execId": "exec-1",
+                    "status": "completed",
+                    "exitCode": 3,
+                    "stdout": "out",
+                    "stderr": "err",
+                    "executeMs": 0,
+                }
+            )
+        return error_envelope(500, f"unexpected request: {req.method} {req.url}")
+
+    router.set(handler)
+    res = archil.disks.exec("dsk-1", "sleep 300")
+    assert (res.exit_code, res.stdout, res.stderr) == (3, "out", "err")
+    assert res.timing.execute_ms == 0
+    assert res.timing.queue_ms == res.timing.total_ms
+    assert len(polls) == 2
+    for req in polls:
+        assert req.method == "GET"
+        assert req.url.params["wait"] == "60"
+
+
+async def test_exec_raises_when_a_handed_off_exec_fails(archil, router):
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/api/exec":
+            return httpx.Response(202, json={"success": True, "data": {"execId": "exec-2", "status": "running"}})
+        if req.url.path == "/api/exec/exec-2":
+            return ok_envelope({"execId": "exec-2", "status": "failed", "error": "command timed out"})
+        return error_envelope(500, f"unexpected request: {req.method} {req.url}")
+
+    router.set(handler)
+    with pytest.raises(ArchilApiError) as excinfo:
+        await archil.exec.aio(command="sleep 9999")
+    assert str(excinfo.value) == "command timed out"
+    assert excinfo.value.code == "EXEC_FAILED"
+
+
+async def test_exec_raises_when_a_handed_off_exec_has_no_exit_code(archil, router):
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/api/exec":
+            return httpx.Response(202, json={"success": True, "data": {"execId": "exec-3", "status": "running"}})
+        if req.url.path == "/api/exec/exec-3":
+            return ok_envelope({"execId": "exec-3", "status": "completed", "stdout": None, "executeMs": None})
+        return error_envelope(500, f"unexpected request: {req.method} {req.url}")
+
+    router.set(handler)
+    with pytest.raises(ArchilApiError) as excinfo:
+        await archil.exec.aio(command="true")
+    assert excinfo.value.code == "EXEC_FAILED"
+    assert excinfo.value.status == 409
+
+
+async def test_exec_reads_a_handed_off_execs_null_output_and_run_time_as_empty(archil, router):
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/api/exec":
+            return httpx.Response(202, json={"success": True, "data": {"execId": "exec-4", "status": "running"}})
+        if req.url.path == "/api/exec/exec-4":
+            return ok_envelope(
+                {
+                    "execId": "exec-4",
+                    "status": "completed",
+                    "exitCode": 0,
+                    "stdout": None,
+                    "stderr": None,
+                    "executeMs": None,
+                }
+            )
+        return error_envelope(500, f"unexpected request: {req.method} {req.url}")
+
+    router.set(handler)
+    res = await archil.exec.aio(command="true")
+    assert (res.exit_code, res.stdout, res.stderr, res.timing.execute_ms) == (0, "", "", 0)
+
+
+async def test_exec_stops_waiting_on_a_handed_off_exec_at_the_deadline(archil, router, monkeypatch):
+    clock = {"now": 1000.0}
+    monkeypatch.setattr(exec_module, "time", SimpleNamespace(monotonic=lambda: clock["now"]))
+    waits = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/api/exec":
+            return httpx.Response(202, json={"success": True, "data": {"execId": "exec-5", "status": "running"}})
+        if req.url.path == "/api/exec/exec-5":
+            waits.append(req.url.params["wait"])
+            # The first poll leaves 30 s of the 360 s deadline, the second runs past it.
+            clock["now"] += 330 if len(waits) == 1 else 40
+            return ok_envelope({"execId": "exec-5", "status": "running"})
+        return error_envelope(500, f"unexpected request: {req.method} {req.url}")
+
+    router.set(handler)
+    with pytest.raises(ArchilApiError) as excinfo:
+        await archil.exec.aio(command="sleep 9999")
+    assert excinfo.value.code == "EXEC_FAILED"
+    assert "still running 360 s after" in str(excinfo.value)
+    assert waits == ["60", "30"]

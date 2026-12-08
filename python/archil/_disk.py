@@ -9,6 +9,7 @@ from typing import Any, AsyncIterator, Awaitable, Callable, List, Literal, Optio
 from xml.etree.ElementTree import ParseError
 
 from . import _operations as ops
+from ._exec import completed_exec
 from ._http import BodyType, _Transport
 from ._models import (
     AuthorizedUser,
@@ -40,7 +41,6 @@ from ._models import (
     SandboxTerminal,
     ShareUrl,
     UploadPart,
-    completed_exec,
     exec_vm_body,
 )
 from ._s3xml import (
@@ -500,6 +500,7 @@ class _Disk:
                 timeout_seconds=timeout_seconds,
                 collect_output=collect_output,
             )
+        started_at = time.monotonic()
         envelope = await ops.exec_disk(
             self._transport,
             id=self.id,
@@ -514,7 +515,7 @@ class _Disk:
                 "command": command,
             },
         )
-        return ExecResult.from_json(completed_exec(envelope))
+        return await completed_exec(self._transport, envelope, started_at)
 
     async def grep(
         self,

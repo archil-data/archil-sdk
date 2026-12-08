@@ -84,6 +84,10 @@ async def exec(transport: _Transport, *, body: schemas.ExecRequest, params: Opti
     return cast("schemas.ApiResponseExec | schemas.ApiResponseExecAccepted", await transport.call_operation("POST", "/api/exec", retry="connect", wait_for_capacity=False if wait_for_capacity is None else wait_for_capacity, waits_for_command=True, params=params, json=body, headers=headers))
 
 
+async def get_exec(transport: _Transport, *, exec_id: str | int, params: Optional[dict[str, Any]] = None, headers: Optional[dict[str, str]] = None, wait_for_capacity: Optional[bool] = None) -> schemas.ApiResponseExecStatus:
+    return cast("schemas.ApiResponseExecStatus", await transport.call_operation("GET", f"/api/exec/{_segment(exec_id)}", retry="transient", wait_for_capacity=False if wait_for_capacity is None else wait_for_capacity, waits_for_command=True, params=params, json=None, headers=headers))
+
+
 async def get_image(transport: _Transport, *, image_id: str | int, params: Optional[dict[str, Any]] = None, headers: Optional[dict[str, str]] = None, wait_for_capacity: Optional[bool] = None) -> schemas.ApiResponseImage:
     return cast("schemas.ApiResponseImage", await transport.call_operation("GET", f"/api/images/{_segment(image_id)}", retry="transient", wait_for_capacity=False if wait_for_capacity is None else wait_for_capacity, params=params, json=None, headers=headers))
 
