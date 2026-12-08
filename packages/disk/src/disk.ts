@@ -56,6 +56,12 @@ export interface CreateBranchOptions {
   idempotencyKey?: string;
 }
 
+/**
+ * An exec's timings. The API measures them, except for a command still running
+ * when the exec request's own wait runs out: the SDK then waits for it to end,
+ * measures `totalMs` itself from sending the request to seeing the exec end, and
+ * counts everything but `executeMs` as `queueMs`.
+ */
 export type ExecTiming = ExecTimingSchema;
 export type ExecResult = ExecDiskResult;
 

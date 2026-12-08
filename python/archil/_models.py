@@ -224,6 +224,11 @@ class DiskData:
 
 @dataclass(frozen=True)
 class ExecTiming:
+    """An exec's timings. The API measures them, except for a command still
+    running when the exec request's own wait runs out: the SDK then waits for
+    it to end, measures ``total_ms`` itself from sending the request to seeing
+    the exec end, and counts everything but ``execute_ms`` as ``queue_ms``."""
+
     total_ms: int
     queue_ms: int
     execute_ms: int

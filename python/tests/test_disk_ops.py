@@ -526,3 +526,40 @@ async def test_exec_raises_when_a_handed_off_exec_fails(archil, router):
         await archil.exec.aio(command="sleep 9999")
     assert str(excinfo.value) == "command timed out"
     assert excinfo.value.code == "EXEC_FAILED"
+
+
+async def test_exec_raises_when_a_handed_off_exec_has_no_exit_code(archil, router):
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/api/exec":
+            return httpx.Response(202, json={"success": True, "data": {"execId": "exec-3", "status": "running"}})
+        if req.url.path == "/api/exec/exec-3":
+            return ok_envelope({"execId": "exec-3", "status": "completed", "stdout": None, "executeMs": None})
+        return error_envelope(500, f"unexpected request: {req.method} {req.url}")
+
+    router.set(handler)
+    with pytest.raises(ArchilApiError) as excinfo:
+        await archil.exec.aio(command="true")
+    assert excinfo.value.code == "EXEC_FAILED"
+    assert excinfo.value.status == 409
+
+
+async def test_exec_reads_a_handed_off_execs_null_output_and_run_time_as_empty(archil, router):
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/api/exec":
+            return httpx.Response(202, json={"success": True, "data": {"execId": "exec-4", "status": "running"}})
+        if req.url.path == "/api/exec/exec-4":
+            return ok_envelope(
+                {
+                    "execId": "exec-4",
+                    "status": "completed",
+                    "exitCode": 0,
+                    "stdout": None,
+                    "stderr": None,
+                    "executeMs": None,
+                }
+            )
+        return error_envelope(500, f"unexpected request: {req.method} {req.url}")
+
+    router.set(handler)
+    res = await archil.exec.aio(command="true")
+    assert (res.exit_code, res.stdout, res.stderr, res.timing.execute_ms) == (0, "", "", 0)

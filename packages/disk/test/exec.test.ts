@@ -195,3 +195,65 @@ test("exec throws when a handed-off exec fails", async () => {
     await control.close();
   }
 });
+
+test("exec throws when a handed-off exec completes without an exit code", async () => {
+  const control = await startOrigin((request) => {
+    if (request.url.pathname === "/api/exec") {
+      return json({ success: true, data: { execId: "exec-3", status: "running" } }, 202);
+    }
+    if (request.url.pathname === "/api/exec/exec-3") {
+      return json({ success: true, data: { execId: "exec-3", status: "completed", stdout: null, executeMs: null } });
+    }
+    return json({ success: false, error: `unexpected request: ${request.method} ${request.url}` }, 500);
+  });
+
+  try {
+    const archil = new Archil({
+      apiKey: "key-test",
+      region: "aws-us-east-1",
+      baseUrl: control.url,
+      s3BaseUrl: "http://s3.test",
+    });
+
+    await assert.rejects(archil.exec({ command: "true" }), (error: unknown) => {
+      assert.ok(error instanceof ArchilApiError);
+      assert.equal(error.code, "EXEC_FAILED");
+      assert.equal(error.status, 409);
+      return true;
+    });
+  } finally {
+    await control.close();
+  }
+});
+
+test("exec reads a handed-off exec's missing output and run time as empty", async () => {
+  const control = await startOrigin((request) => {
+    if (request.url.pathname === "/api/exec") {
+      return json({ success: true, data: { execId: "exec-4", status: "running" } }, 202);
+    }
+    if (request.url.pathname === "/api/exec/exec-4") {
+      return json({
+        success: true,
+        data: { execId: "exec-4", status: "completed", exitCode: 0, stdout: null, stderr: null, executeMs: null },
+      });
+    }
+    return json({ success: false, error: `unexpected request: ${request.method} ${request.url}` }, 500);
+  });
+
+  try {
+    const archil = new Archil({
+      apiKey: "key-test",
+      region: "aws-us-east-1",
+      baseUrl: control.url,
+      s3BaseUrl: "http://s3.test",
+    });
+
+    const result = await archil.exec({ command: "true" });
+    assert.equal(result.exitCode, 0);
+    assert.equal(result.stdout, "");
+    assert.equal(result.stderr, "");
+    assert.equal(result.timing.executeMs, 0);
+  } finally {
+    await control.close();
+  }
+});
