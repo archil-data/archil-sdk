@@ -248,7 +248,7 @@ export class Archil {
    * has started; iterate the handle's `output`, send it input, and `wait()` for
    * its exit. Concurrent and sequential streamed execs share connections.
    * `kill()` and `disconnect()` both stop the command and its VM.
-   * Requires Node.js or Bun.
+   * Requires Node.js, Bun, or Cloudflare Workers.
    */
   exec(opts: ExecStreamOptions): Promise<SandboxProcess>;
   async exec(opts: ExecOptions | ExecStreamOptions): Promise<ExecDiskResult | SandboxProcess> {
