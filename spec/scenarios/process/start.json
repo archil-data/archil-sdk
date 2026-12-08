@@ -4,9 +4,9 @@
     "steps": [
       {
         "start": "p",
-        "request": { "command": "cat", "cwd": "/workspace", "env": { "A": "1" }, "timeout_seconds": 10 },
+        "request": { "command": "cat", "cwd": "/workspace", "env": { "A": "1" }, "timeout_seconds": 10, "user": "app:staff" },
         "expect": {
-          "sent": [{ "channelId": 1, "start": { "command": "cat", "cwd": "/workspace", "env": { "A": "1" }, "timeoutSeconds": "10" } }, { "channelId": 1, "windowUpdate": { "bytes": 8126464 } }],
+          "sent": [{ "channelId": 1, "start": { "command": "cat", "cwd": "/workspace", "env": { "A": "1" }, "timeoutSeconds": "10", "user": "app:staff" } }, { "channelId": 1, "windowUpdate": { "bytes": 8126464 } }],
           "process": { "p": { "ready": "pending", "connected": true } }
         }
       },

@@ -129,12 +129,14 @@ def sync_usage() -> None:
     _module_sandboxes: list[Sandbox] = archil.list_sandboxes()
     module_sandbox = archil.get_sandbox(module_sandbox.id)
     sandbox_result: SandboxProcessResult = sandbox.exec("echo ready", cwd="/workspace")
+    _as_root: SandboxProcessResult = sandbox.exec("apt-get update", user="root")
     _sandbox_exit: Optional[int] = sandbox_result.exit_code
     sandbox.files.upload_file("local.txt", "/workspace/remote.txt", mode=0o640)
     sandbox.files.download_file("/workspace/remote.txt", "downloaded.txt")
     process: SandboxProcess = sandbox.run(
         "codex",
         cwd="/workspace",
+        user="app:staff",
         terminal=SandboxTerminal(cols=120, rows=40),
         on_output=consume_process_output,
         collect_output=False,

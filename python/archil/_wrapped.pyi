@@ -1583,11 +1583,11 @@ class SandboxProcesses:
     disconnect: __disconnect_spec
 
     class __start_spec(typing_extensions.Protocol):
-        def __call__(self, /, command: str, *, cwd: str | None = None, terminal: bool | archil._models.SandboxTerminal = False, env: dict[str, str] | None = None, timeout_seconds: int | None = None, on_output: collections.abc.Callable[[archil._models.SandboxProcessOutput], None] | None = None, collect_output: bool = True) -> SandboxProcess:
+        def __call__(self, /, command: str, *, cwd: str | None = None, terminal: bool | archil._models.SandboxTerminal = False, env: dict[str, str] | None = None, timeout_seconds: int | None = None, user: str | None = None, on_output: collections.abc.Callable[[archil._models.SandboxProcessOutput], None] | None = None, collect_output: bool = True) -> SandboxProcess:
             """Deprecated: use sandbox.run(); removed in the next version."""
             ...
 
-        async def aio(self, /, command: str, *, cwd: str | None = None, terminal: bool | archil._models.SandboxTerminal = False, env: dict[str, str] | None = None, timeout_seconds: int | None = None, on_output: collections.abc.Callable[[archil._models.SandboxProcessOutput], typing.Awaitable[None] | None] | None = None, collect_output: bool = True) -> SandboxProcess:
+        async def aio(self, /, command: str, *, cwd: str | None = None, terminal: bool | archil._models.SandboxTerminal = False, env: dict[str, str] | None = None, timeout_seconds: int | None = None, user: str | None = None, on_output: collections.abc.Callable[[archil._models.SandboxProcessOutput], typing.Awaitable[None] | None] | None = None, collect_output: bool = True) -> SandboxProcess:
             """Deprecated: use sandbox.run(); removed in the next version."""
             ...
 
@@ -1714,8 +1714,12 @@ class Sandbox:
         ...
 
     class __run_spec(typing_extensions.Protocol):
-        def __call__(self, /, command: str, *, cwd: str | None = None, terminal: bool | archil._models.SandboxTerminal = False, env: dict[str, str] | None = None, timeout_seconds: int | None = None, on_output: collections.abc.Callable[[archil._models.SandboxProcessOutput], None] | None = None, collect_output: bool = True) -> SandboxProcess:
+        def __call__(self, /, command: str, *, cwd: str | None = None, terminal: bool | archil._models.SandboxTerminal = False, env: dict[str, str] | None = None, timeout_seconds: int | None = None, user: str | None = None, on_output: collections.abc.Callable[[archil._models.SandboxProcessOutput], None] | None = None, collect_output: bool = True) -> SandboxProcess:
             """Start a process and return its handle without waiting for exit.
+
+            ``user`` runs it as that account: ``name``, ``uid``, ``name:group`` or
+            ``uid:gid``, looked up in the image. Without it, the process runs as
+            the image's ``USER``, or root when the image sets none.
 
             ``on_output`` is deprecated: iterate ``process.output()`` instead. It
             receives each chunk in order; one that returns an awaitable holds back
@@ -1723,8 +1727,12 @@ class Sandbox:
             """
             ...
 
-        async def aio(self, /, command: str, *, cwd: str | None = None, terminal: bool | archil._models.SandboxTerminal = False, env: dict[str, str] | None = None, timeout_seconds: int | None = None, on_output: collections.abc.Callable[[archil._models.SandboxProcessOutput], typing.Awaitable[None] | None] | None = None, collect_output: bool = True) -> SandboxProcess:
+        async def aio(self, /, command: str, *, cwd: str | None = None, terminal: bool | archil._models.SandboxTerminal = False, env: dict[str, str] | None = None, timeout_seconds: int | None = None, user: str | None = None, on_output: collections.abc.Callable[[archil._models.SandboxProcessOutput], typing.Awaitable[None] | None] | None = None, collect_output: bool = True) -> SandboxProcess:
             """Start a process and return its handle without waiting for exit.
+
+            ``user`` runs it as that account: ``name``, ``uid``, ``name:group`` or
+            ``uid:gid``, looked up in the image. Without it, the process runs as
+            the image's ``USER``, or root when the image sets none.
 
             ``on_output`` is deprecated: iterate ``process.output()`` instead. It
             receives each chunk in order; one that returns an awaitable holds back
@@ -1789,10 +1797,10 @@ class Sandbox:
     _control: ___control_spec
 
     class __exec_spec(typing_extensions.Protocol):
-        def __call__(self, /, command: str, *, cwd: str | None = None, terminal: bool | archil._models.SandboxTerminal = False, env: dict[str, str] | None = None, timeout_seconds: int | None = None, on_output: collections.abc.Callable[[archil._models.SandboxProcessOutput], None] | None = None, collect_output: bool = True) -> archil._models.SandboxProcessResult:
+        def __call__(self, /, command: str, *, cwd: str | None = None, terminal: bool | archil._models.SandboxTerminal = False, env: dict[str, str] | None = None, timeout_seconds: int | None = None, user: str | None = None, on_output: collections.abc.Callable[[archil._models.SandboxProcessOutput], None] | None = None, collect_output: bool = True) -> archil._models.SandboxProcessResult:
             ...
 
-        async def aio(self, /, command: str, *, cwd: str | None = None, terminal: bool | archil._models.SandboxTerminal = False, env: dict[str, str] | None = None, timeout_seconds: int | None = None, on_output: collections.abc.Callable[[archil._models.SandboxProcessOutput], typing.Awaitable[None] | None] | None = None, collect_output: bool = True) -> archil._models.SandboxProcessResult:
+        async def aio(self, /, command: str, *, cwd: str | None = None, terminal: bool | archil._models.SandboxTerminal = False, env: dict[str, str] | None = None, timeout_seconds: int | None = None, user: str | None = None, on_output: collections.abc.Callable[[archil._models.SandboxProcessOutput], typing.Awaitable[None] | None] | None = None, collect_output: bool = True) -> archil._models.SandboxProcessResult:
             ...
 
     exec: __exec_spec

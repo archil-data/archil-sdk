@@ -320,6 +320,7 @@ export class Sandbox {
       terminal,
       env: options.env ?? {},
       timeout_seconds: options.timeoutSeconds,
+      user: options.user,
     });
     if (options.onOutput) process._deliverTo(options.onOutput);
     return process;

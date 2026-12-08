@@ -162,10 +162,15 @@ class _Sandbox:
         terminal: Union[bool, SandboxTerminal] = False,
         env: Optional[dict[str, str]] = None,
         timeout_seconds: Optional[int] = None,
+        user: Optional[str] = None,
         on_output: Optional[SandboxProcessOutputHandler] = None,
         collect_output: bool = True,
     ) -> "_SandboxProcess":
         """Start a process and return its handle without waiting for exit.
+
+        ``user`` runs it as that account: ``name``, ``uid``, ``name:group`` or
+        ``uid:gid``, looked up in the image. Without it, the process runs as
+        the image's ``USER``, or root when the image sets none.
 
         ``on_output`` is deprecated: iterate ``process.output()`` instead. It
         receives each chunk in order; one that returns an awaitable holds back
@@ -180,6 +185,8 @@ class _Sandbox:
             request["cwd"] = cwd
         if timeout_seconds is not None:
             request["timeout_seconds"] = timeout_seconds
+        if user is not None:
+            request["user"] = user
         process = await self._connect_process("", 0, collect_output, request)
         if on_output is not None:
             process._deliver_to(on_output)
@@ -259,6 +266,7 @@ class _Sandbox:
         terminal: Union[bool, SandboxTerminal] = False,
         env: Optional[dict[str, str]] = None,
         timeout_seconds: Optional[int] = None,
+        user: Optional[str] = None,
         on_output: Optional[SandboxProcessOutputHandler] = None,
         collect_output: bool = True,
     ) -> SandboxProcessResult:
@@ -268,6 +276,7 @@ class _Sandbox:
             terminal=terminal,
             env=env,
             timeout_seconds=timeout_seconds,
+            user=user,
             on_output=on_output,
             collect_output=collect_output,
         )
@@ -495,6 +504,7 @@ class _SandboxProcesses:
         terminal: Union[bool, SandboxTerminal] = False,
         env: Optional[dict[str, str]] = None,
         timeout_seconds: Optional[int] = None,
+        user: Optional[str] = None,
         on_output: Optional[SandboxProcessOutputHandler] = None,
         collect_output: bool = True,
     ) -> _SandboxProcess:
@@ -505,6 +515,7 @@ class _SandboxProcesses:
             terminal=terminal,
             env=env,
             timeout_seconds=timeout_seconds,
+            user=user,
             on_output=on_output,
             collect_output=collect_output,
         )

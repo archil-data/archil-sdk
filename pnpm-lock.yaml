@@ -119,8 +119,8 @@ importers:
   packages/disk:
     dependencies:
       '@archildata/api-types':
-        specifier: ^0.0.111
-        version: 0.0.111(@bufbuild/protobuf@2.17.0)
+        specifier: ^0.0.116
+        version: 0.0.116(@bufbuild/protobuf@2.17.0)
       '@archildata/core':
         specifier: workspace:*
         version: link:../core
@@ -453,8 +453,8 @@ packages:
     peerDependencies:
       zod: ^3.23.8
 
-  '@archildata/api-types@0.0.111':
-    resolution: {integrity: sha512-IC+fp/hkUw7laWtnDmddp75ZShkBH1Lv+zfq1AFFDxIFJpAwEketDNxjGr4OVB2+mBa0ecJXC6e0O4ZOYnF7cA==}
+  '@archildata/api-types@0.0.116':
+    resolution: {integrity: sha512-FNdL3SDkWpU44Oanpcru2t4h4cWogsz+QeBzTNUqozZnnUc5YtOhcAf08/t/Jxm7l0dqNEVyCsCndID7Nwc0Wg==}
     peerDependencies:
       '@bufbuild/protobuf': ^2.16.0
     peerDependenciesMeta:
@@ -2893,7 +2893,7 @@ snapshots:
       zod: 4.4.3
       zod-to-json-schema: 3.25.2(zod@4.4.3)
 
-  '@archildata/api-types@0.0.111(@bufbuild/protobuf@2.17.0)':
+  '@archildata/api-types@0.0.116(@bufbuild/protobuf@2.17.0)':
     optionalDependencies:
       '@bufbuild/protobuf': 2.17.0
 
