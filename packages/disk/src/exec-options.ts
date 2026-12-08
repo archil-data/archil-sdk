@@ -71,8 +71,11 @@ export async function completedExec(
   const deadline = Date.now() + COMMAND_REQUEST_TIMEOUT_MS;
   for (;;) {
     const polledAt = Date.now();
+    // The API holds a status request for up to `wait`, so a last poll asks only
+    // for the time left, and the deadline isn't overrun by a whole wait.
+    const wait = Math.max(1, Math.min(EXEC_STATUS_WAIT_SECONDS, Math.ceil((deadline - polledAt) / 1000)));
     const { data: status } = await ops.getExec(client, {
-      params: { path: { execId: data.execId }, query: { wait: EXEC_STATUS_WAIT_SECONDS } },
+      params: { path: { execId: data.execId }, query: { wait } },
     });
     if (status.status === "failed") {
       throw new ArchilApiError(status.error || `Exec ${data.execId} failed`, 409, "EXEC_FAILED");
@@ -97,7 +100,8 @@ export async function completedExec(
         "EXEC_FAILED",
       );
     }
-    const pause = EXEC_STATUS_MIN_INTERVAL_MS - (Date.now() - polledAt);
+    const now = Date.now();
+    const pause = Math.min(EXEC_STATUS_MIN_INTERVAL_MS - (now - polledAt), deadline - now);
     if (pause > 0) await new Promise((resolve) => setTimeout(resolve, pause));
   }
 }

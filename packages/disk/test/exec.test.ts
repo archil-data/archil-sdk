@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "vitest";
+import { test, vi } from "vitest";
 import { Archil, ArchilApiError } from "../src/index.js";
 import { json, startOrigin } from "./helpers/origin.js";
 
@@ -254,6 +254,43 @@ test("exec reads a handed-off exec's missing output and run time as empty", asyn
     assert.equal(result.stderr, "");
     assert.equal(result.timing.executeMs, 0);
   } finally {
+    await control.close();
+  }
+});
+
+test("exec stops waiting on a handed-off exec at the deadline, asking only for the time left", async () => {
+  const waits: (string | null)[] = [];
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const control = await startOrigin((request) => {
+    if (request.url.pathname === "/api/exec") {
+      return json({ success: true, data: { execId: "exec-5", status: "running" } }, 202);
+    }
+    if (request.url.pathname === "/api/exec/exec-5") {
+      waits.push(request.url.searchParams.get("wait"));
+      // The first poll leaves 30 s of the 360 s deadline, the second runs past it.
+      vi.setSystemTime(Date.now() + (waits.length === 1 ? 330_000 : 40_000));
+      return json({ success: true, data: { execId: "exec-5", status: "running" } });
+    }
+    return json({ success: false, error: `unexpected request: ${request.method} ${request.url}` }, 500);
+  });
+
+  try {
+    const archil = new Archil({
+      apiKey: "key-test",
+      region: "aws-us-east-1",
+      baseUrl: control.url,
+      s3BaseUrl: "http://s3.test",
+    });
+
+    await assert.rejects(archil.exec({ command: "sleep 9999" }), (error: unknown) => {
+      assert.ok(error instanceof ArchilApiError);
+      assert.equal(error.code, "EXEC_FAILED");
+      assert.match(error.message, /still running 360 s after/);
+      return true;
+    });
+    assert.deepEqual(waits, ["60", "30"]);
+  } finally {
+    vi.useRealTimers();
     await control.close();
   }
 });

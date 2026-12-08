@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import math
 import time
 from typing import Any
 
@@ -38,11 +39,14 @@ async def completed_exec(transport: _Transport, envelope: Any, started_at: float
     deadline = time.monotonic() + COMMAND_REQUEST_TIMEOUT_MS / 1000
     while True:
         polled_at = time.monotonic()
+        # The API holds a status request for up to ``wait``, so a last poll asks
+        # only for the time left, and the deadline isn't overrun by a whole wait.
+        wait = max(1, min(EXEC_STATUS_WAIT_SECONDS, math.ceil(deadline - polled_at)))
         status = (
             await ops.get_exec(
                 transport,
                 exec_id=exec_id,
-                params={"wait": EXEC_STATUS_WAIT_SECONDS},
+                params={"wait": wait},
             )
         )["data"]
         if status["status"] == "failed":
@@ -70,6 +74,7 @@ async def completed_exec(transport: _Transport, envelope: Any, started_at: float
                 409,
                 "EXEC_FAILED",
             )
-        pause = EXEC_STATUS_MIN_INTERVAL_MS / 1000 - (time.monotonic() - polled_at)
+        now = time.monotonic()
+        pause = min(EXEC_STATUS_MIN_INTERVAL_MS / 1000 - (now - polled_at), deadline - now)
         if pause > 0:
             await asyncio.sleep(pause)

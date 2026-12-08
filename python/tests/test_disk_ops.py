@@ -1,8 +1,10 @@
 import uuid
+from types import SimpleNamespace
 
 import httpx
 import pytest
 
+import archil._exec as exec_module
 from archil import ArchilApiError, AwsStsUser, Branch, Delegation, ExecMountSpec, S3User, TokenUser
 from conftest import error_envelope, ok_envelope
 
@@ -563,3 +565,26 @@ async def test_exec_reads_a_handed_off_execs_null_output_and_run_time_as_empty(a
     router.set(handler)
     res = await archil.exec.aio(command="true")
     assert (res.exit_code, res.stdout, res.stderr, res.timing.execute_ms) == (0, "", "", 0)
+
+
+async def test_exec_stops_waiting_on_a_handed_off_exec_at_the_deadline(archil, router, monkeypatch):
+    clock = {"now": 1000.0}
+    monkeypatch.setattr(exec_module, "time", SimpleNamespace(monotonic=lambda: clock["now"]))
+    waits = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/api/exec":
+            return httpx.Response(202, json={"success": True, "data": {"execId": "exec-5", "status": "running"}})
+        if req.url.path == "/api/exec/exec-5":
+            waits.append(req.url.params["wait"])
+            # The first poll leaves 30 s of the 360 s deadline, the second runs past it.
+            clock["now"] += 330 if len(waits) == 1 else 40
+            return ok_envelope({"execId": "exec-5", "status": "running"})
+        return error_envelope(500, f"unexpected request: {req.method} {req.url}")
+
+    router.set(handler)
+    with pytest.raises(ArchilApiError) as excinfo:
+        await archil.exec.aio(command="sleep 9999")
+    assert excinfo.value.code == "EXEC_FAILED"
+    assert "still running 360 s after" in str(excinfo.value)
+    assert waits == ["60", "30"]
