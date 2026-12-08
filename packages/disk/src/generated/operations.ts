@@ -90,6 +90,10 @@ export function createImage(client: ApiClient, init: CallInit<operations["create
   return callOperation(client, {retry: "transient"}, init, options, (i) => client.POST("/api/images", i)) as Promise<Schemas["ApiResponse_Image"]>;
 }
 
+export function createImageContext(client: ApiClient, init: CallInit<operations["createImageContext"]>, options?: CallOptions): Promise<Schemas["ApiResponse_ImageContextUpload"]> {
+  return callOperation(client, {retry: "transient"}, init, options, (i) => client.POST("/api/images/contexts", i)) as Promise<Schemas["ApiResponse_ImageContextUpload"]>;
+}
+
 export function listSandboxes(client: ApiClient, init: CallInit<operations["listSandboxes"]>, options?: CallOptions): Promise<Schemas["ApiResponse_SandboxList"]> {
   return callOperation(client, {retry: "transient"}, init, options, (i) => client.GET("/api/sandboxes", i)) as Promise<Schemas["ApiResponse_SandboxList"]>;
 }
@@ -232,6 +236,9 @@ export type OperationChecks = [
   Expect<Equal<Operation<"/api/images", "post">, operations["createImage"]>>,
   Expect<Equal<JsonBody<operations["createImage"]>, Schemas["CreateImageRequest"]>>,
   Expect<Equal<ResponseData<operations["createImage"]>, Schemas["ApiResponse_Image"]>>,
+  Expect<Equal<Operation<"/api/images/contexts", "post">, operations["createImageContext"]>>,
+  Expect<Equal<JsonBody<operations["createImageContext"]>, Schemas["ImageContextRequest"]>>,
+  Expect<Equal<ResponseData<operations["createImageContext"]>, Schemas["ApiResponse_ImageContextUpload"]>>,
   Expect<Equal<Operation<"/api/sandboxes", "get">, operations["listSandboxes"]>>,
   Expect<Equal<ResponseData<operations["listSandboxes"]>, Schemas["ApiResponse_SandboxList"]>>,
   Expect<Equal<Operation<"/api/sandboxes/{sid}", "get">, operations["getSandbox"]>>,
