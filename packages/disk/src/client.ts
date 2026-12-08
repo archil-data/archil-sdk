@@ -4,6 +4,7 @@ import { createClient, type ApiClient } from "./api-fetch.js";
 import { resolveBaseUrl } from "./regions.js";
 import { USER_AGENT } from "./version.js";
 import { COMMAND_REQUEST_TIMEOUT_MS } from "./generated/http-spec.js";
+import { RECEIVE_WINDOW } from "./generated/process-spec.js";
 
 export type { ApiClient };
 
@@ -296,6 +297,31 @@ export async function controlPlaneSocket(opts: {
     headers: { Authorization: opts.authorization, "User-Agent": USER_AGENT },
     ...(dispatcher === undefined ? {} : { dispatcher }),
   }) as unknown as WebSocket;
+}
+
+let sessionAgent: InstanceType<Undici["Agent"]> | undefined;
+
+/**
+ * @internal Returns how to open a sandbox process socket. In Node, sockets to
+ * the same host share an HTTP/2 connection when the server offers WebSockets
+ * over HTTP/2 (RFC 8441), so starting many sandboxes at once costs one DNS
+ * lookup and TLS handshake instead of one each; otherwise each socket gets its
+ * own HTTP/1.1 connection, as the platform WebSocket does.
+ */
+export async function sandboxSocket(url: string, protocols: string[]): Promise<() => WebSocket> {
+  if (!undiciModule) return () => new WebSocket(url, protocols);
+  const { Agent, WebSocket: NodeWebSocket } = await undiciModule;
+  // HTTP/2 flow control would otherwise hold each process to a 256 KiB
+  // window, and every sandbox on the connection to one shared 512 KiB window,
+  // below the output the process protocol lets a process have in flight.
+  const dispatcher = sessionAgent ??= new Agent({
+    allowH2: true,
+    h2Options: {
+      connectionWindowSize: 8 * RECEIVE_WINDOW,
+      settings: { initialWindowSize: RECEIVE_WINDOW },
+    },
+  });
+  return () => new NodeWebSocket(url, { protocols, dispatcher }) as unknown as WebSocket;
 }
 
 export function createApiClient(opts: ApiClientOptions): ApiClient {
