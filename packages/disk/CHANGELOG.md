@@ -1,5 +1,12 @@
 # disk
 
+## 1.19.2
+
+### Patch Changes
+
+- 19b45aa: Streaming exec works in Cloudflare Workers: `exec({ stream: true })` opens its connection with an upgrade `fetch`, which can send the API key where the Workers WebSocket constructor cannot. In a Worker outside a Durable Object, create the client inside the request that uses it, since Workers do not let one request use a connection another opened.
+- c945640: `disk.exec()`, `disks.exec()` and `archil.exec()` now wait for a command that is still running when the exec request's own wait runs out. Before, they returned a result with no exit code or output. They now follow the exec through `GET /api/exec/{execId}` until it ends. A command that times out, is cancelled or can't run raises `ArchilApiError` with code `EXEC_FAILED`, and so does one still running six minutes after the hand-off.
+
 ## 1.19.1
 
 ### Patch Changes
