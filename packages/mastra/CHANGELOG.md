@@ -1,5 +1,13 @@
 # @archildata/mastra
 
+## 0.0.35
+
+### Patch Changes
+
+- Updated dependencies [19b45aa]
+- Updated dependencies [c945640]
+  - disk@1.19.2
+
 ## 0.0.34
 
 ### Patch Changes

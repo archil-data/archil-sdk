@@ -1,6 +1,6 @@
 {
   "name": "@archildata/mastra",
-  "version": "0.0.34",
+  "version": "0.0.35",
   "description": "Archil filesystem adapter for Mastra",
   "keywords": [
     "archil",
