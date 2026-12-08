@@ -5,6 +5,7 @@
  */
 import { toBinary } from "@bufbuild/protobuf";
 import { ClientFrameSchema } from "@archildata/api-types/process";
+import { sandboxSocket } from "./client.js";
 import { MAX_RETRIES, retrySleep } from "./retry.js";
 import { ChannelCore, ConnectionCore, connectionError, type ConnectionHost } from "./process-core.js";
 import {
@@ -54,7 +55,7 @@ export function openSandboxSocket(
 ): Promise<WebSocket> {
   return openProcessSocket(async () => {
     const endpoint = await connectionEndpoint();
-    return () => new WebSocket(endpoint.url, [PROTOCOL, `${TOKEN_SUBPROTOCOL_PREFIX}${endpoint.token}`]);
+    return sandboxSocket(endpoint.url, [PROTOCOL, `${TOKEN_SUBPROTOCOL_PREFIX}${endpoint.token}`]);
   });
 }
 
