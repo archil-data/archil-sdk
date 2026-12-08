@@ -229,13 +229,14 @@ async function workersControlPlaneSocket(opts: {
         "Sec-WebSocket-Protocol": opts.protocols.join(", "),
       },
     });
-    socket = response.webSocket ?? undefined;
-    if (socket) {
+    const upgraded = response.webSocket;
+    if (upgraded) {
       // Workers leave `protocol` empty on a socket from an upgrade fetch; the
       // handshake response names the subprotocol the server chose.
-      Object.defineProperty(socket, "protocol", {
+      Object.defineProperty(upgraded, "protocol", {
         value: response.headers.get("Sec-WebSocket-Protocol") ?? "",
       });
+      socket = upgraded;
     } else {
       void response.body?.cancel().catch(() => {});
       failure = new Error(`WebSocket upgrade was answered with status ${response.status}`);
@@ -266,10 +267,8 @@ export async function controlPlaneSocket(opts: {
   authorization: string;
   tls?: ArchilTlsOptions;
 }): Promise<() => WebSocket> {
-  if (isCloudflareWorkers()) {
-    if (opts.tls?.ca !== undefined) throw new Error("Custom TLS CAs require Node.js");
-    return workersControlPlaneSocket(opts);
-  }
+  // A client with a custom CA is refused outside Node when it is created.
+  if (isCloudflareWorkers()) return workersControlPlaneSocket(opts);
   if (!undiciModule) {
     throw new Error(
       "Streaming exec requires Node.js, Bun, or Cloudflare Workers: a browser WebSocket cannot send the API key",
