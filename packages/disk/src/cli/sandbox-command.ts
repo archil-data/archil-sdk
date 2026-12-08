@@ -67,14 +67,14 @@ export interface SandboxCliDependencies {
 type LifecycleAction = "start" | "pause" | "resume" | "stop" | "fork" | "delete";
 
 export const SANDBOX_ACTIONS: Readonly<Record<SandboxStatus, readonly LifecycleAction[]>> = {
-  running: ["pause", "stop", "fork"],
-  paused: ["resume", "start", "stop", "fork"],
+  running: ["pause", "stop", "fork", "delete"],
+  paused: ["resume", "start", "stop", "fork", "delete"],
   stopped: ["start", "fork", "delete"],
   exited: ["start", "delete"],
   failed: ["start", "delete"],
-  pending: [],
+  pending: ["delete"],
   pausing: [],
-  stopping: [],
+  stopping: ["delete"],
   deleting: [],
   deleted: [],
 };
