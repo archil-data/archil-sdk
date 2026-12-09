@@ -1,6 +1,6 @@
 {
   "name": "disk",
-  "version": "1.19.2",
+  "version": "1.20.0",
   "description": "Pure-JS client and CLIs for Archil disks and sandboxes, plus archil.git: git hosting in your own account",
   "keywords": [
     "archil",
