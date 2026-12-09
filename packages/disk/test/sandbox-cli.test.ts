@@ -197,6 +197,13 @@ test("delete matches disk CLI behavior while paused cold-start requires confirma
   assert.equal(JSON.parse(text(deletion.stdout.values)).deleted, true);
   assert.deepEqual(deletion.confirmations, []);
 
+  for (const status of ["running", "paused", "pending", "stopping"] as const) {
+    const live = fakeSandbox({ status });
+    await harness([live]).run("delete", "one");
+    assert.equal((live.delete as ReturnType<typeof vi.fn>).mock.calls.length, 1);
+  }
+  await assert.rejects(harness([fakeSandbox({ status: "pausing" })]).run("delete", "one"), /while it is pausing/);
+
   const paused = fakeSandbox({ status: "paused" });
   const declinedStart = harness([paused], { tty: true, confirm: false });
   await declinedStart.run("start", "one");
