@@ -1,5 +1,11 @@
 # disk
 
+## 1.21.0
+
+### Minor Changes
+
+- 172ceea: Run sandbox processes as a user other than root. `sandbox.run()` and `sandbox.exec()` take `user` (`name`, `uid`, `name:group` or `uid:gid`, looked up in the sandbox image), and `sandbox run` takes `--user`. Without `user`, a process runs as the image's `USER`, or root when the image sets none; pass `user: "root"` to run as root.
+
 ## 1.20.0
 
 ### Minor Changes
