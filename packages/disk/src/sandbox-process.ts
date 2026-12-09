@@ -66,6 +66,8 @@ export interface SandboxProcessStartOptions {
   terminal?: boolean | SandboxTerminalOptions;
   env?: Record<string, string>;
   timeoutSeconds?: number;
+  /** Account to run as, `name`, `uid`, `name:group` or `uid:gid`, looked up in the image. Defaults to the image's `USER`, or root when the image sets none. */
+  user?: string;
   /**
    * Delivers output to a handler; the handle's `output` iterator is then unavailable.
    *

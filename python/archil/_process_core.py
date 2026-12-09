@@ -147,6 +147,7 @@ def _start_value(request: dict[str, Any]) -> dict[str, Any]:
         "terminal": {"rows": terminal["rows"], "cols": terminal["cols"]} if terminal else None,
         "env": request.get("env") or {},
         "timeout_seconds": request.get("timeout_seconds"),
+        "user": request.get("user"),
     }
 
 

@@ -73,9 +73,10 @@ export function parseCreateSandboxOptions(name: string | undefined, options: Cre
   };
 }
 
-export function parseRunOptions(options: { env: string[]; timeout?: string }): Pick<SandboxProcessStartOptions, "env" | "timeoutSeconds"> {
+export function parseRunOptions(options: { env: string[]; timeout?: string; user?: string }): Pick<SandboxProcessStartOptions, "env" | "timeoutSeconds" | "user"> {
   return {
     env: parseEnvironment(options.env),
     timeoutSeconds: optionalInteger(options.timeout, "Timeout", 1, 2_147_483_647),
+    user: options.user,
   };
 }

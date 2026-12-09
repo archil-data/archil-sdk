@@ -140,7 +140,7 @@ export interface ExecOptions extends ExecVmOptions {
  */
 export interface ExecStreamOptions
   extends Omit<ExecOptions, "stream">,
-    Omit<SandboxProcessStartOptions, "onOutput"> {
+    Omit<SandboxProcessStartOptions, "onOutput" | "user"> {
   stream: true;
 }
 

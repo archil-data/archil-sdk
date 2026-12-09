@@ -347,7 +347,8 @@ Use -- before the command so its flags are not parsed as sandbox options.
 `), { jsonWhenPiped: false })
     .option("--env <name=value>", "Set an environment variable (repeatable)", (value, previous: string[]) => [...previous, value], [])
     .option("--timeout <seconds>", "Command timeout in seconds")
-    .action(async (target: string, command: string[], options: { env: string[]; timeout?: string; output: OutputFormat }) => {
+    .option("--user <user>", "Run as this account: name, uid, name:group or uid:gid (default: the image's USER)")
+    .action(async (target: string, command: string[], options: { env: string[]; timeout?: string; user?: string; output: OutputFormat }) => {
       const sandbox = await resolveSandbox(requireService(), target);
       if (sandbox.status !== "running") throw new Error(`Cannot run a command in sandbox '${sandbox.name}' while it is ${sandbox.status}`);
       const runOptions = parseRunOptions(options);

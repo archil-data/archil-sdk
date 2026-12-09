@@ -874,6 +874,7 @@ async def test_exec_starts_a_process_and_waits(archil, router, monkeypatch, cwd)
                 "terminal": False,
                 "env": {"HELLO": "world"},
                 "timeout_seconds": 10,
+                "user": None,
                 "on_output": None,
                 "collect_output": True,
             },

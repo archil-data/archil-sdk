@@ -79,6 +79,7 @@ export interface StartRequest {
   env: Record<string, string>;
   terminal?: boolean | { rows: number; cols: number };
   timeout_seconds?: number;
+  user?: string;
 }
 
 /** The VM an exec runs in, as the exec endpoint takes it. */
@@ -168,6 +169,7 @@ function startValue(request: Omit<StartRequest, "type">) {
     terminal,
     env: request.env,
     timeoutSeconds: request.timeout_seconds === undefined ? undefined : BigInt(request.timeout_seconds),
+    user: request.user,
   };
 }
 
