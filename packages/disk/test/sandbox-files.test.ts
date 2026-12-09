@@ -26,16 +26,17 @@ class FakeProcess {
   killed = false;
   disconnected = false;
 
-  private readonly _command: string;
-  private readonly _content: Uint8Array;
   private _output!: ReadableStreamDefaultController<SandboxProcessOutput>;
   readonly output = new ReadableStream<SandboxProcessOutput>({ start: controller => { this._output = controller; } });
-  private readonly _gap: boolean;
-  private _cursor = 0;
-  private _position = 0;
+  private _settled = false;
   private _resolve!: (result: SandboxProcessResult) => void;
   private readonly _result = new Promise<SandboxProcessResult>((resolve) => {
-    this._resolve = result => { this._output.close(); resolve(result); };
+    this._resolve = result => {
+      if (this._settled) return;
+      this._settled = true;
+      this._output.close();
+      resolve(result);
+    };
   });
 
   constructor(
@@ -43,35 +44,29 @@ class FakeProcess {
     options: SandboxProcessStartOptions,
     content: Uint8Array,
     gap: boolean,
+    stderr: string | undefined,
   ) {
-    this._command = command;
     this.env = options.env ?? {};
     this.collectOutput = options.collectOutput ?? true;
-    this._content = content;
-    this._gap = gap;
+    if (command === sandboxFileCommands.download) this._stream(content, gap, stderr);
+  }
+
+  private _stream(content: Uint8Array, gap: boolean, stderr: string | undefined): void {
+    let offset = gap ? 1 : 0;
+    const midpoint = Math.floor(content.byteLength / 2);
+    for (const part of [content.slice(0, midpoint), content.slice(midpoint)]) {
+      if (part.byteLength === 0) continue;
+      this._output.enqueue({ stream: "stdout", offset, data: part });
+      offset += part.byteLength;
+    }
+    if (stderr !== undefined) {
+      this._output.enqueue({ stream: "stderr", offset, data: new TextEncoder().encode(stderr) });
+    }
+    this._resolve(stderr === undefined ? completed : { ...completed, exitCode: 1 });
   }
 
   async sendInput(data: string | Uint8Array): Promise<void> {
     this.input.push(data);
-    if (this._command !== sandboxFileCommands.download) return;
-
-    const count = Number(data);
-    const chunk = this._content.slice(this._position, this._position + count);
-    const size = new TextEncoder().encode(`${chunk.byteLength}\n`);
-    this._output.enqueue({
-      stream: "stdout",
-      offset: this._gap ? this._cursor + 1 : this._cursor,
-      data: size,
-    });
-    this._cursor += size.byteLength;
-    const midpoint = Math.max(1, Math.floor(chunk.byteLength / 2));
-    for (const part of [chunk.slice(0, midpoint), chunk.slice(midpoint)]) {
-      if (part.byteLength === 0) continue;
-      this._output.enqueue({ stream: "stdout", offset: this._cursor, data: part });
-      this._cursor += part.byteLength;
-    }
-    this._position += chunk.byteLength;
-    if (chunk.byteLength < count) this._resolve(completed);
   }
 
   async closeStdin(): Promise<void> {
@@ -105,13 +100,14 @@ class FakeSandbox {
   constructor(
     private readonly _content = new Uint8Array(),
     private readonly _gap = false,
+    private readonly _stderr?: string,
   ) {}
 
   async run(
     command: string,
     options: SandboxProcessStartOptions = {},
   ): Promise<SandboxProcess> {
-    const process = new FakeProcess(command, options, this._content, this._gap);
+    const process = new FakeProcess(command, options, this._content, this._gap, this._stderr);
     this.started.push(process);
     return process as unknown as SandboxProcess;
   }
@@ -143,9 +139,8 @@ test("uploadFile streams source chunks through the process API", async () => {
   assert.equal(process.disconnected, true);
 });
 
-test("downloadFile requests bounded ranges and writes binary chunks", async () => {
-  const content = new Uint8Array(512 * 1024 + 3);
-  content.set([0, 255, 1], content.byteLength - 3);
+test("downloadFile streams the file and writes binary chunks", async () => {
+  const content = new Uint8Array([0, 255, 1, 2, 3]);
   const processes = new FakeSandbox(content);
   const chunks: Uint8Array[] = [];
 
@@ -154,34 +149,29 @@ test("downloadFile requests bounded ranges and writes binary chunks", async () =
   });
 
   const process = processes.started[0];
-  assert.deepEqual(process.input, [
-    `${512 * 1024}\n`,
-    `${512 * 1024}\n`,
-  ]);
+  assert.deepEqual(process.input, []);
   assert.deepEqual(
     chunks.flatMap((chunk) => Array.from(chunk)),
     Array.from(content),
   );
-  assert.equal(process.env.ARCHIL_FILE_PATH, "/workspace/result.bin");
-  assert.match(process.env.ARCHIL_FILE_TEMP, /^\/tmp\/\.archil-download-/);
+  assert.deepEqual(process.env, { ARCHIL_FILE_PATH: "/workspace/result.bin" });
   assert.equal(process.collectOutput, false);
   assert.equal(process.disconnected, true);
 });
 
-test("downloadFile reads a zero-length chunk after an exact multiple", async () => {
-  const content = new Uint8Array(512 * 1024);
-  const processes = new FakeSandbox(content);
-  let written = 0;
+test("downloadFile reports a failed read", async () => {
+  const processes = new FakeSandbox(
+    new Uint8Array(),
+    false,
+    "cat: /workspace/missing: No such file or directory",
+  );
 
-  await files(processes).downloadFile("/workspace/result.bin", (chunk) => {
-    written += chunk.byteLength;
-  });
-
-  assert.equal(written, content.byteLength);
-  assert.deepEqual(processes.started[0].input, [
-    `${512 * 1024}\n`,
-    `${512 * 1024}\n`,
-  ]);
+  await assert.rejects(
+    files(processes).downloadFile("/workspace/missing", () => {}),
+    (error: unknown) =>
+      error instanceof SandboxFileTransferError &&
+      error.message.includes("No such file or directory"),
+  );
 });
 
 test("downloadFile rejects replay gaps", async () => {

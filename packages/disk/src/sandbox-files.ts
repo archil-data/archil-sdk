@@ -2,7 +2,6 @@ import type { Sandbox } from "./sandbox.js";
 import { SandboxFileTransferError } from "./errors.js";
 import type {
   SandboxProcess,
-  SandboxProcessOutput,
   SandboxProcessResult,
 } from "./sandbox-process.js";
 
@@ -21,8 +20,6 @@ export interface SandboxFileUploadOptions {
   mode?: number;
 }
 
-const DOWNLOAD_CHUNK_BYTES = 512 * 1024;
-
 const UPLOAD_COMMAND = `set -eu
 mkdir -p "$ARCHIL_FILE_PARENT"
 trap 'rm -f "$ARCHIL_FILE_TEMP"' EXIT HUP INT TERM
@@ -32,65 +29,24 @@ chmod "$ARCHIL_FILE_MODE" "$ARCHIL_FILE_TEMP"
 mv -f "$ARCHIL_FILE_TEMP" "$ARCHIL_FILE_TARGET"
 trap - EXIT HUP INT TERM`;
 
-const DOWNLOAD_COMMAND = `set -eu
-trap 'rm -f "$ARCHIL_FILE_TEMP"' EXIT HUP INT TERM
-exec 3< "$ARCHIL_FILE_PATH"
-while IFS= read -r count; do
-    dd bs="$count" count=1 <&3 > "$ARCHIL_FILE_TEMP" 2>/dev/null
-    size=$(wc -c < "$ARCHIL_FILE_TEMP")
-    printf '%s\n' "$size"
-    cat "$ARCHIL_FILE_TEMP"
-    [ "$size" -eq "$count" ] || break
-done`;
+const DOWNLOAD_COMMAND = `exec cat -- "$ARCHIL_FILE_PATH"`;
 
-class ProcessOutputReader {
-  private _buffer: Uint8Array<ArrayBufferLike> = new Uint8Array();
-  private _cursor = 0;
-  private readonly _stderrDecoder = new TextDecoder();
-  private _stderr = "";
-  private _process!: SandboxProcess;
-  private _output!: AsyncIterator<SandboxProcessOutput>;
-
-  attach(process: SandboxProcess): void {
-    this._process = process;
-    this._output = process.output[Symbol.asyncIterator]();
+/**
+ * The process's stdout; throws on an output gap or once the process exits unsuccessfully.
+ * python/archil/_sandbox_files.py's _stdout is the Python counterpart.
+ */
+async function* processStdout(process: SandboxProcess): AsyncGenerator<Uint8Array> {
+  let cursor = 0;
+  const stderrDecoder = new TextDecoder();
+  let stderr = "";
+  for await (const output of process.output) {
+    if (output.offset !== cursor) throw new Error(
+      `Sandbox process output gap: expected offset ${cursor}, received ${output.offset}`);
+    cursor += output.data.length;
+    if (output.stream === "stdout") yield output.data;
+    else stderr += stderrDecoder.decode(output.data, { stream: true });
   }
-  async readLine(): Promise<Uint8Array> {
-    while (true) {
-      const newline = this._buffer.indexOf(10);
-      if (newline >= 0) {
-        const line = this._buffer.slice(0, newline);
-        this._buffer = this._buffer.slice(newline + 1);
-        return line;
-      }
-      this._buffer = concat(this._buffer, await this._nextChunk());
-    }
-  }
-  async read(size: number): Promise<Uint8Array> {
-    while (this._buffer.length < size) this._buffer = concat(this._buffer, await this._nextChunk());
-    const data = this._buffer.slice(0, size);
-    this._buffer = this._buffer.slice(size);
-    return data;
-  }
-  async wait(): Promise<void> {
-    while (!(await this._output.next()).done) { /* Drain trailing diagnostics. */ }
-    assertSuccessful(await this._process.wait(), this._stderr + this._stderrDecoder.decode());
-  }
-  private async _nextChunk(): Promise<Uint8Array> {
-    while (true) {
-      const next = await this._output.next();
-      if (next.done) {
-        assertSuccessful(await this._process.wait(), this._stderr + this._stderrDecoder.decode());
-        throw new Error("Sandbox process exited before file transfer completed");
-      }
-      const output = next.value;
-      if (output.offset !== this._cursor) throw new Error(
-        `Sandbox process output gap: expected offset ${this._cursor}, received ${output.offset}`);
-      this._cursor += output.data.length;
-      if (output.stream === "stdout") return output.data;
-      this._stderr += this._stderrDecoder.decode(output.data, { stream: true });
-    }
-  }
+  assertSuccessful(await process.wait(), stderr + stderrDecoder.decode());
 }
 
 export class SandboxFiles {
@@ -141,36 +97,13 @@ export class SandboxFiles {
     write: SandboxFileWriter,
   ): Promise<void> {
     const { path } = remoteFilePath(remotePath);
-    const reader = new ProcessOutputReader();
     let process: SandboxProcess | undefined;
     try {
       process = await this._sandbox.run(DOWNLOAD_COMMAND, {
-        env: {
-          ARCHIL_FILE_PATH: path,
-          ARCHIL_FILE_TEMP: `/tmp/.archil-download-${transferId()}`,
-        },
+        env: { ARCHIL_FILE_PATH: path },
         collectOutput: false,
       });
-      reader.attach(process);
-      while (true) {
-        await process.sendInput(`${DOWNLOAD_CHUNK_BYTES}\n`);
-        const sizeText = new TextDecoder().decode(await reader.readLine()).trim();
-        const size = Number(sizeText);
-        if (
-          !Number.isSafeInteger(size) ||
-          size < 0 ||
-          size > DOWNLOAD_CHUNK_BYTES
-        ) {
-          throw new Error(
-            `Sandbox returned an invalid chunk size: ${JSON.stringify(sizeText)}`,
-          );
-        }
-        if (size === 0) break;
-        const data = await reader.read(size);
-        await write(data);
-        if (size < DOWNLOAD_CHUNK_BYTES) break;
-      }
-      await reader.wait();
+      for await (const chunk of processStdout(process)) await write(chunk);
     } catch (error) {
       if (process) await abort(process);
       if (error instanceof RangeError || error instanceof TypeError) throw error;
@@ -242,13 +175,6 @@ async function abort(process: SandboxProcess): Promise<void> {
 
 function transferId(): string {
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
-}
-
-function concat(left: Uint8Array, right: Uint8Array): Uint8Array {
-  const result = new Uint8Array(left.byteLength + right.byteLength);
-  result.set(left);
-  result.set(right, left.byteLength);
-  return result;
 }
 
 function toError(error: unknown): Error {
