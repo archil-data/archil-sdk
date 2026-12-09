@@ -28,44 +28,38 @@ def sandbox_json() -> dict:
 
 
 class FakeProcess:
-    def __init__(self, command, env, collect_output, content, gap) -> None:
+    def __init__(self, command, env, collect_output, content, gap, stderr) -> None:
         self.command = command
         self.env = env
         self.outputs: asyncio.Queue[SandboxProcessOutput] = asyncio.Queue()
         self.collect_output = collect_output
-        self.content = content
-        self.gap = gap
         self.input: list[str | bytes] = []
-        self.position = 0
-        self.cursor = 0
         self.killed = False
         self.disconnected = False
         self.result = asyncio.get_running_loop().create_future()
+        if command == _DOWNLOAD_COMMAND:
+            self.stream(content, gap, stderr)
+
+    def stream(self, content: bytes, gap: bool, stderr: str | None) -> None:
+        offset = 1 if gap else 0
+        midpoint = len(content) // 2
+        for part in (content[:midpoint], content[midpoint:]):
+            if part:
+                self.outputs.put_nowait(SandboxProcessOutput("stdout", offset, part))
+                offset += len(part)
+        if stderr is not None:
+            self.outputs.put_nowait(SandboxProcessOutput("stderr", offset, stderr.encode()))
+        self.result.set_result(
+            SandboxProcessResult(
+                status="completed",
+                exit_code=0 if stderr is None else 1,
+                stdout="",
+                stderr="",
+            )
+        )
 
     async def send_input(self, data) -> None:
         self.input.append(data)
-        if self.command != _DOWNLOAD_COMMAND:
-            return
-        count = int(data)
-        chunk = self.content[self.position : self.position + count]
-        size = f"{len(chunk)}\n".encode()
-        self.outputs.put_nowait(SandboxProcessOutput("stdout", self.cursor + (1 if self.gap else 0), size))
-        self.cursor += len(size)
-        midpoint = max(1, len(chunk) // 2)
-        for part in (chunk[:midpoint], chunk[midpoint:]):
-            if part:
-                self.outputs.put_nowait(SandboxProcessOutput("stdout", self.cursor, part))
-                self.cursor += len(part)
-        self.position += len(chunk)
-        if len(chunk) < count and not self.result.done():
-            self.result.set_result(
-                SandboxProcessResult(
-                    status="completed",
-                    exit_code=0,
-                    stdout="",
-                    stderr="",
-                )
-            )
 
     async def output(self):
         while not (self.result.done() and self.outputs.empty()):
@@ -108,9 +102,10 @@ class FakeProcess:
 
 
 class FakeSandbox:
-    def __init__(self, content: bytes = b"", gap: bool = False) -> None:
+    def __init__(self, content: bytes = b"", gap: bool = False, stderr: str | None = None) -> None:
         self.content = content
         self.gap = gap
+        self.stderr = stderr
         self.started: list[FakeProcess] = []
 
     async def run(self, command, *, env, collect_output=True):
@@ -120,6 +115,7 @@ class FakeSandbox:
             collect_output,
             self.content,
             self.gap,
+            self.stderr,
         )
         self.started.append(process)
         return process
@@ -151,10 +147,9 @@ async def test_upload_streams_through_process_api(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_download_streams_bounded_ranges_and_replaces_target(tmp_path, monkeypatch):
+async def test_download_streams_the_file_and_replaces_target(tmp_path):
     content = b"\x00one\xfftwo\n"
     sandbox = FakeSandbox(content)
-    monkeypatch.setattr("archil._sandbox_files._DOWNLOAD_CHUNK_BYTES", 4)
     target = tmp_path / "nested" / "result.bin"
     target.parent.mkdir()
     target.write_bytes(b"old")
@@ -163,24 +158,24 @@ async def test_download_streams_bounded_ranges_and_replaces_target(tmp_path, mon
 
     process = sandbox.started[0]
     assert target.read_bytes() == content
-    assert process.input == ["4\n", "4\n", "4\n"]
-    assert process.env["ARCHIL_FILE_PATH"] == "/workspace/result.bin"
-    assert process.env["ARCHIL_FILE_TEMP"].startswith("/tmp/.archil-download-")
+    assert process.input == []
+    assert process.env == {"ARCHIL_FILE_PATH": "/workspace/result.bin"}
     assert not process.collect_output
     assert process.disconnected
     assert list(target.parent.glob("*.archil-download-*")) == []
 
 
 @pytest.mark.asyncio
-async def test_download_reads_zero_length_chunk_after_exact_multiple(tmp_path, monkeypatch):
-    sandbox = FakeSandbox(b"12345678")
-    monkeypatch.setattr("archil._sandbox_files._DOWNLOAD_CHUNK_BYTES", 4)
+async def test_download_reports_a_failed_read_without_replacing_target(tmp_path):
+    sandbox = FakeSandbox(stderr="cat: /workspace/missing: No such file or directory")
     target = tmp_path / "result.bin"
+    target.write_bytes(b"old")
 
-    await _SandboxFiles(sandbox).download_file("/workspace/result.bin", target)
+    with pytest.raises(SandboxFileTransferError, match="No such file or directory"):
+        await _SandboxFiles(sandbox).download_file("/workspace/missing", target)
 
-    assert target.read_bytes() == b"12345678"
-    assert sandbox.started[0].input == ["4\n", "4\n", "4\n"]
+    assert target.read_bytes() == b"old"
+    assert list(tmp_path.glob("*.archil-download-*")) == []
 
 
 @pytest.mark.asyncio

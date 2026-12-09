@@ -2,18 +2,19 @@ from __future__ import annotations
 
 import asyncio
 import os
+from contextlib import aclosing
 from os import PathLike
 from pathlib import Path, PurePosixPath
-from typing import Any, AsyncIterator, Optional, Union
+from typing import Any, AsyncGenerator, Optional, Union
 from uuid import uuid4
 
-from ._models import SandboxProcessOutput, SandboxProcessResult
+from ._models import SandboxProcessResult
 from ._sandbox_process import _SandboxProcess
 from .errors import SandboxFileTransferError
 
 
 _UPLOAD_CHUNK_BYTES = 1024 * 1024
-_DOWNLOAD_CHUNK_BYTES = 512 * 1024
+_DOWNLOAD_WRITE_BYTES = 1024 * 1024
 
 _UPLOAD_COMMAND = """set -eu
 mkdir -p "$ARCHIL_FILE_PARENT"
@@ -24,75 +25,24 @@ chmod "$ARCHIL_FILE_MODE" "$ARCHIL_FILE_TEMP"
 mv -f "$ARCHIL_FILE_TEMP" "$ARCHIL_FILE_TARGET"
 trap - EXIT HUP INT TERM"""
 
-_DOWNLOAD_COMMAND = """set -eu
-trap 'rm -f "$ARCHIL_FILE_TEMP"' EXIT HUP INT TERM
-exec 3< "$ARCHIL_FILE_PATH"
-while IFS= read -r count; do
-    dd bs="$count" count=1 <&3 > "$ARCHIL_FILE_TEMP" 2>/dev/null
-    size=$(wc -c < "$ARCHIL_FILE_TEMP")
-    printf '%s\n' "$size"
-    cat "$ARCHIL_FILE_TEMP"
-    [ "$size" -eq "$count" ] || break
-done"""
+_DOWNLOAD_COMMAND = 'exec cat -- "$ARCHIL_FILE_PATH"'
 
 
-class _ProcessOutputReader:
-    """Reads a transfer process's stdout through its output iterator.
-    packages/disk/src/sandbox-files.ts's ProcessOutputReader is the JS counterpart."""
-
-    def __init__(self) -> None:
-        self._buffer = bytearray()
-        self._stderr = bytearray()
-        self._cursor = 0
-        self._process: Optional[_SandboxProcess] = None
-        self._output: Optional[AsyncIterator[SandboxProcessOutput]] = None
-
-    def attach(self, process: _SandboxProcess) -> None:
-        self._process = process
-        self._output = process.output()
-
-    async def read_line(self) -> bytes:
-        while True:
-            newline = self._buffer.find(b"\n")
-            if newline >= 0:
-                line = bytes(self._buffer[:newline])
-                del self._buffer[: newline + 1]
-                return line
-            self._buffer.extend(await self._next_chunk())
-
-    async def read(self, size: int) -> bytes:
-        while len(self._buffer) < size:
-            self._buffer.extend(await self._next_chunk())
-        data = bytes(self._buffer[:size])
-        del self._buffer[:size]
-        return data
-
-    async def wait(self) -> None:
-        assert self._process is not None and self._output is not None
-        async for _output in self._output:
-            pass  # Drain trailing diagnostics.
-        _raise_for_result(await self._process.wait(), self._stderr.decode(errors="replace"))
-
-    async def close(self) -> None:
-        if self._output is not None:
-            await self._output.aclose()  # type: ignore[attr-defined]
-
-    async def _next_chunk(self) -> bytes:
-        assert self._process is not None and self._output is not None
-        while True:
-            try:
-                output = await self._output.__anext__()
-            except StopAsyncIteration:
-                _raise_for_result(await self._process.wait(), self._stderr.decode(errors="replace"))
-                raise RuntimeError("Sandbox process exited before file transfer completed") from None
-            if output.offset != self._cursor:
-                raise RuntimeError(
-                    f"Sandbox process output gap: expected offset {self._cursor}, received {output.offset}"
-                )
-            self._cursor += len(output.data)
+async def _stdout(process: _SandboxProcess) -> AsyncGenerator[bytes, None]:
+    """The process's stdout; raises on an output gap or once the process exits unsuccessfully.
+    packages/disk/src/sandbox-files.ts's processStdout is the JS counterpart."""
+    cursor = 0
+    stderr = bytearray()
+    async with aclosing(process.output()) as outputs:  # type: ignore[type-var]
+        async for output in outputs:
+            if output.offset != cursor:
+                raise RuntimeError(f"Sandbox process output gap: expected offset {cursor}, received {output.offset}")
+            cursor += len(output.data)
             if output.stream == "stdout":
-                return output.data
-            self._stderr.extend(output.data)
+                yield output.data
+            else:
+                stderr.extend(output.data)
+    _raise_for_result(await process.wait(), stderr.decode(errors="replace"))
 
 
 class _SandboxFiles:
@@ -151,37 +101,24 @@ class _SandboxFiles:
             raise ValueError("local_path must identify a file")
         await asyncio.to_thread(target.parent.mkdir, parents=True, exist_ok=True)
         temporary = target.parent / f".{target.name}.archil-download-{uuid4().hex}"
-        reader = _ProcessOutputReader()
         process: Optional[_SandboxProcess] = None
         try:
             transfer: _SandboxProcess = await self._sandbox.run(
                 _DOWNLOAD_COMMAND,
-                env={
-                    "ARCHIL_FILE_PATH": str(remote),
-                    "ARCHIL_FILE_TEMP": f"/tmp/.archil-download-{uuid4().hex}",
-                },
+                env={"ARCHIL_FILE_PATH": str(remote)},
                 collect_output=False,
             )
             process = transfer
-            reader.attach(transfer)
             with temporary.open("xb") as file:
-                while True:
-                    await transfer.send_input(f"{_DOWNLOAD_CHUNK_BYTES}\n")
-                    size_line = await reader.read_line()
-                    try:
-                        size = int(size_line.strip())
-                    except ValueError as exc:
-                        raise RuntimeError(f"Sandbox returned an invalid chunk size: {size_line!r}") from exc
-                    if not 0 <= size <= _DOWNLOAD_CHUNK_BYTES:
-                        raise RuntimeError(f"Sandbox returned an invalid chunk size: {size}")
-                    if size == 0:
-                        break
-                    data = await reader.read(size)
-                    await asyncio.to_thread(file.write, data)
-                    if size < _DOWNLOAD_CHUNK_BYTES:
-                        break
+                pending = bytearray()
+                async with aclosing(_stdout(transfer)) as chunks:
+                    async for data in chunks:
+                        pending += data
+                        if len(pending) >= _DOWNLOAD_WRITE_BYTES:
+                            batch, pending = pending, bytearray()
+                            await asyncio.to_thread(file.write, batch)
+                await asyncio.to_thread(file.write, pending)
                 await asyncio.to_thread(_flush_and_sync, file)
-            await reader.wait()
             await asyncio.to_thread(os.replace, temporary, target)
         except Exception as exc:
             if process is not None:
@@ -192,7 +129,6 @@ class _SandboxFiles:
         finally:
             if process is not None:
                 await process.disconnect()
-            await reader.close()
             await asyncio.to_thread(temporary.unlink, missing_ok=True)
 
 
@@ -200,9 +136,7 @@ def _raise_for_result(result: SandboxProcessResult, stderr: Optional[str] = None
     if result.status == "completed" and result.exit_code == 0:
         return
     detail = (
-        (result.stderr if stderr is None else stderr).strip()
-        or result.exit_reason
-        or f"exit code {result.exit_code}"
+        (result.stderr if stderr is None else stderr).strip() or result.exit_reason or f"exit code {result.exit_code}"
     )
     raise RuntimeError(detail)
 
