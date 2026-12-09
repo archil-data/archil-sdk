@@ -1,5 +1,15 @@
 # disk
 
+## 1.20.0
+
+### Minor Changes
+
+- 76a8fde: `images.build` builds from a Dockerfile: pass `dockerfile` (its text) instead of `source`, and optionally `context`, a local directory that `COPY` and `ADD` read from. The context is packed without the paths its `.dockerignore` excludes and uploaded only when the same files weren't uploaded before. A failed build's `ImageBuildError` ends with the build's output, which `Image.buildLog` (`build_log`) holds.
+
+### Patch Changes
+
+- a21d17f: `downloadFile` (`download_file`) streams the file instead of fetching it 512 KiB per round trip, so a download runs at the connection's speed: about 3× faster from outside the sandbox's region and 2× faster inside it.
+
 ## 1.19.2
 
 ### Patch Changes

@@ -1,5 +1,13 @@
 # @archildata/sqlite
 
+## 0.0.36
+
+### Patch Changes
+
+- Updated dependencies [76a8fde]
+- Updated dependencies [a21d17f]
+  - disk@1.20.0
+
 ## 0.0.35
 
 ### Patch Changes
