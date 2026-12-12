@@ -13,9 +13,19 @@ export type ExecNetwork = Omit<components["schemas"]["ExecNetwork"], "egress"> &
 /** The image, size, and network of the VM an exec runs in. */
 export type ExecVmOptions = Omit<
   components["schemas"]["ExecDiskRequest"],
-  "command" | "network" | "timeoutSeconds" | "async"
+  "command" | "network" | "timeoutSeconds" | "async" | "authTags"
 > & {
   network?: ExecNetwork;
+};
+
+/** Options for an exec of one disk: its VM, and the ACL tags to mount the disk with. */
+export type DiskExecOptions = ExecVmOptions & {
+  /**
+   * The ACL tags to mount the disk with, on a disk with ACLs enabled. Without
+   * them the mount gets the API key's own tags. Only a key with the `root` tag
+   * may name tags it does not hold.
+   */
+  authTags?: string[];
 };
 
 /**

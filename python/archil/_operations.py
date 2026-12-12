@@ -40,6 +40,30 @@ async def remove_disk_user(transport: _Transport, *, id: str | int, user_type: s
     return cast("schemas.ApiResponseMessage", await transport.call_operation("DELETE", f"/api/disks/{_segment(id)}/users/{_segment(user_type)}", retry="connect", wait_for_capacity=False if wait_for_capacity is None else wait_for_capacity, params=params, json=None, headers=headers))
 
 
+async def update_disk_user(transport: _Transport, *, id: str | int, user_type: str | int, body: dict[str, Any], params: Optional[dict[str, Any]] = None, headers: Optional[dict[str, str]] = None, wait_for_capacity: Optional[bool] = None) -> schemas.ApiResponseAuthorizedUser:
+    return cast("schemas.ApiResponseAuthorizedUser", await transport.call_operation("PATCH", f"/api/disks/{_segment(id)}/users/{_segment(user_type)}", retry="transient", wait_for_capacity=False if wait_for_capacity is None else wait_for_capacity, params=params, json=body, headers=headers))
+
+
+async def list_disk_acl(transport: _Transport, *, id: str | int, params: Optional[dict[str, Any]] = None, headers: Optional[dict[str, str]] = None, wait_for_capacity: Optional[bool] = None) -> schemas.ApiResponseAclEntries:
+    return cast("schemas.ApiResponseAclEntries", await transport.call_operation("GET", f"/api/disks/{_segment(id)}/acl", retry="transient", wait_for_capacity=False if wait_for_capacity is None else wait_for_capacity, params=params, json=None, headers=headers))
+
+
+async def create_disk_acl_entry(transport: _Transport, *, id: str | int, body: schemas.AclEntryInput, params: Optional[dict[str, Any]] = None, headers: Optional[dict[str, str]] = None, wait_for_capacity: Optional[bool] = None) -> schemas.ApiResponseAclEntry:
+    return cast("schemas.ApiResponseAclEntry", await transport.call_operation("POST", f"/api/disks/{_segment(id)}/acl", retry="connect", wait_for_capacity=False if wait_for_capacity is None else wait_for_capacity, params=params, json=body, headers=headers))
+
+
+async def get_disk_acl_entry(transport: _Transport, *, id: str | int, acl_id: str | int, params: Optional[dict[str, Any]] = None, headers: Optional[dict[str, str]] = None, wait_for_capacity: Optional[bool] = None) -> schemas.ApiResponseAclEntry:
+    return cast("schemas.ApiResponseAclEntry", await transport.call_operation("GET", f"/api/disks/{_segment(id)}/acl/{_segment(acl_id)}", retry="transient", wait_for_capacity=False if wait_for_capacity is None else wait_for_capacity, params=params, json=None, headers=headers))
+
+
+async def replace_disk_acl_entry(transport: _Transport, *, id: str | int, acl_id: str | int, body: schemas.AclEntryInput, params: Optional[dict[str, Any]] = None, headers: Optional[dict[str, str]] = None, wait_for_capacity: Optional[bool] = None) -> schemas.ApiResponseAclEntry:
+    return cast("schemas.ApiResponseAclEntry", await transport.call_operation("PUT", f"/api/disks/{_segment(id)}/acl/{_segment(acl_id)}", retry="transient", wait_for_capacity=False if wait_for_capacity is None else wait_for_capacity, params=params, json=body, headers=headers))
+
+
+async def delete_disk_acl_entry(transport: _Transport, *, id: str | int, acl_id: str | int, params: Optional[dict[str, Any]] = None, headers: Optional[dict[str, str]] = None, wait_for_capacity: Optional[bool] = None) -> schemas.ApiResponseAclEntryDeleted:
+    return cast("schemas.ApiResponseAclEntryDeleted", await transport.call_operation("DELETE", f"/api/disks/{_segment(id)}/acl/{_segment(acl_id)}", retry="connect", wait_for_capacity=False if wait_for_capacity is None else wait_for_capacity, params=params, json=None, headers=headers))
+
+
 async def list_delegations(transport: _Transport, *, id: str | int, params: Optional[dict[str, Any]] = None, headers: Optional[dict[str, str]] = None, wait_for_capacity: Optional[bool] = None) -> schemas.ApiResponseDelegations:
     return cast("schemas.ApiResponseDelegations", await transport.call_operation("GET", f"/api/disks/{_segment(id)}/delegations", retry="transient", wait_for_capacity=False if wait_for_capacity is None else wait_for_capacity, params=params, json=None, headers=headers))
 
@@ -190,3 +214,7 @@ async def create_api_token(transport: _Transport, *, body: schemas.CreateApiToke
 
 async def delete_api_token(transport: _Transport, *, token_id: str | int, params: Optional[dict[str, Any]] = None, headers: Optional[dict[str, str]] = None, wait_for_capacity: Optional[bool] = None) -> schemas.ApiResponseMessage:
     return cast("schemas.ApiResponseMessage", await transport.call_operation("DELETE", f"/api/tokens/{_segment(token_id)}", retry="connect", wait_for_capacity=False if wait_for_capacity is None else wait_for_capacity, params=params, json=None, headers=headers))
+
+
+async def update_api_token(transport: _Transport, *, token_id: str | int, body: dict[str, Any], params: Optional[dict[str, Any]] = None, headers: Optional[dict[str, str]] = None, wait_for_capacity: Optional[bool] = None) -> schemas.ApiResponseTokenUpdated:
+    return cast("schemas.ApiResponseTokenUpdated", await transport.call_operation("PATCH", f"/api/tokens/{_segment(token_id)}", retry="transient", wait_for_capacity=False if wait_for_capacity is None else wait_for_capacity, params=params, json=body, headers=headers))

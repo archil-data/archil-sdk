@@ -75,7 +75,10 @@ class ExecMountSpec:
     write without a delegation checkout. This enables concurrent writes from
     multiple clients to the same disk. ``queue_ms`` bounds the wait for the
     disk's root delegation, and ``checkout_paths`` checks out those paths
-    instead of the root."""
+    instead of the root. ``auth_tags`` are the ACL tags to mount the disk with,
+    on a disk with ACLs enabled: without them the mount gets the API key's own
+    tags, and only a key with the ``root`` tag may name tags it does not hold. A
+    disk mounted at more than one path must be given the same tags at each."""
 
     disk: object  # a Disk (wrapped or impl) or a disk-id string
     subdirectory: Optional[str] = None
@@ -83,6 +86,7 @@ class ExecMountSpec:
     conditional: bool = False
     queue_ms: Optional[int] = None
     checkout_paths: Optional[list[str]] = None
+    auth_tags: Optional[list[str]] = None
 
 
 # A Disk instance, a disk-id string, or an ExecMountSpec.
@@ -292,6 +296,8 @@ class _Archil:
                     entry["queueMs"] = mount.queue_ms
                 if mount.checkout_paths is not None:
                     entry["checkoutPaths"] = mount.checkout_paths
+                if mount.auth_tags is not None:
+                    entry["authTags"] = mount.auth_tags
                 payload[rel_path] = entry
             else:
                 payload[rel_path] = _disk_id(mount)
@@ -344,6 +350,7 @@ class _Archil:
                     "conditional": mount.conditional,
                     "queue_ms": mount.queue_ms,
                     "checkout_paths": mount.checkout_paths,
+                    "auth_tags": mount.auth_tags,
                 }
                 if isinstance(mount, ExecMountSpec)
                 else {"key": key, "disk_id": _disk_id(mount)}

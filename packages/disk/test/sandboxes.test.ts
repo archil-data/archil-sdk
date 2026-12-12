@@ -643,7 +643,7 @@ test("Sandboxes sends valid mount options through the HTTP client", async () => 
   const mounts = [
     { disk_id: "dsk-0123456789abcdef", path: "/mnt/archil", read_only: false, conditional: false, queue_ms: 5000 },
     { disk_id: "dsk-fedcba9876543210", path: "/workspace", subdirectory: "repo", read_only: false, conditional: true },
-    { disk_id: "dsk-0000000000000001", path: "/mnt/models", read_only: true, conditional: false },
+    { disk_id: "dsk-0000000000000001", path: "/mnt/models", read_only: true, conditional: false, auth_tags: ["reader"] },
   ];
   const control = await origin((request) => json({
     success: true,
@@ -660,7 +660,7 @@ test("Sandboxes sends valid mount options through the HTTP client", async () => 
     mounts: [
       { disk: "dsk-0123456789abcdef", path: "/mnt/archil", queueMs: 5000 },
       { disk, path: "/workspace", subdirectory: "repo", conditional: true },
-      { disk: "dsk-0000000000000001", path: "/mnt/models", readOnly: true },
+      { disk: "dsk-0000000000000001", path: "/mnt/models", readOnly: true, authTags: ["reader"] },
     ],
   });
 
@@ -670,7 +670,7 @@ test("Sandboxes sends valid mount options through the HTTP client", async () => 
   assert.deepEqual(created.mounts, [
     { diskId: "dsk-0123456789abcdef", path: "/mnt/archil", readOnly: false, conditional: false, queueMs: 5000 },
     { diskId: disk.id, path: "/workspace", subdirectory: "repo", readOnly: false, conditional: true },
-    { diskId: "dsk-0000000000000001", path: "/mnt/models", readOnly: true, conditional: false },
+    { diskId: "dsk-0000000000000001", path: "/mnt/models", readOnly: true, conditional: false, authTags: ["reader"] },
   ]);
   assert.deepEqual(created.toJSON().mounts, created.mounts);
 });

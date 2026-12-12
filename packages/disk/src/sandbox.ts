@@ -69,6 +69,7 @@ export function sandboxMountWire(mount: SandboxMountSpec): SandboxMountWire {
   if (mount.path !== undefined) entry.path = mount.path;
   if (mount.subdirectory !== undefined) entry.subdirectory = mount.subdirectory;
   if (mount.queueMs !== undefined) entry.queue_ms = mount.queueMs;
+  if (mount.authTags !== undefined) entry.auth_tags = mount.authTags;
   return entry;
 }
 
@@ -81,6 +82,8 @@ export interface SandboxMount {
   readOnly: boolean;
   conditional: boolean;
   queueMs?: number;
+  /** The ACL tags the disk is mounted with. Absent for a mount with none. */
+  authTags?: string[];
 }
 
 function sandboxMountFromWire(mount: SandboxMountWire): SandboxMount {
@@ -93,6 +96,7 @@ function sandboxMountFromWire(mount: SandboxMountWire): SandboxMount {
   };
   if (mount.subdirectory !== undefined) out.subdirectory = mount.subdirectory;
   if (mount.queue_ms !== undefined) out.queueMs = mount.queue_ms;
+  if (mount.auth_tags !== undefined) out.authTags = mount.auth_tags;
   return out;
 }
 

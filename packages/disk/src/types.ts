@@ -6,6 +6,10 @@ export type MountConfigResponse = components["schemas"]["MountConfigResponse"];
 export type DiskMetrics = components["schemas"]["DiskMetrics"];
 export type ConnectedClient = components["schemas"]["ConnectedClient"];
 export type AuthorizedUser = components["schemas"]["AuthorizedUser"];
+/** An entry of a disk's ACL. */
+export type AclEntry = components["schemas"]["AclEntry"];
+/** The path, tags and mode of an ACL entry to create or replace. */
+export type AclEntryInput = components["schemas"]["AclEntryInput"];
 
 export type CreateDiskRequest = components["schemas"]["CreateDiskRequest"];
 export type RootAttrs = components["schemas"]["RootAttrs"];

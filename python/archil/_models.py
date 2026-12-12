@@ -22,6 +22,8 @@ class AuthorizedUser:
     created_at: Optional[str] = None
     s3_access_key_id: Optional[str] = None
     s3_secret_key: Optional[str] = None
+    # The ACL tags the credential mounts with; None on a disk with ACLs disabled.
+    auth_tags: Optional[list[str]] = None
 
     @classmethod
     def from_json(cls, d: dict) -> "AuthorizedUser":
@@ -35,6 +37,7 @@ class AuthorizedUser:
             created_at=d.get("createdAt"),
             s3_access_key_id=d.get("s3AccessKeyId"),
             s3_secret_key=d.get("s3SecretKey"),
+            auth_tags=d.get("authTags"),
         )
 
 
@@ -130,6 +133,37 @@ class Delegation:
             is_pending=d["isPending"],
             is_orphaned=d["isOrphaned"],
         )
+
+
+@dataclass(frozen=True)
+class AclEntry:
+    """An entry of a disk's ACL: the ``mode`` (letters from ``l`` list, ``r`` read,
+    ``d`` delete or rename, ``w`` write) which credentials holding every one of
+    ``tags`` get at ``path`` and below, until a more specific path says otherwise.
+    ``acl_id`` is a stable, opaque identifier of the entry."""
+
+    acl_id: str
+    path: str
+    tags: list[str]
+    mode: str
+
+    @classmethod
+    def from_json(cls, d: dict) -> "AclEntry":
+        return cls(acl_id=d["aclId"], path=d["path"], tags=list(d["tags"]), mode=d["mode"])
+
+
+@dataclass
+class AclEntryInput:
+    """The path, mode and tags of an ACL entry a disk is created with. ``mode``
+    is letters from ``l``, ``r``, ``d`` and ``w``; without ``tags`` the entry
+    applies to everyone."""
+
+    path: str
+    mode: str
+    tags: list[str] = field(default_factory=list)
+
+    def to_json(self) -> dict:
+        return {"path": self.path, "tags": self.tags, "mode": self.mode}
 
 
 @dataclass(frozen=True)
@@ -438,6 +472,9 @@ class SandboxMountSpec:
     read_only: bool = False
     conditional: bool = False
     queue_ms: Optional[int] = None
+    # The ACL tags to mount the disk with, on a disk with ACLs enabled. Without
+    # them the mount gets the API key's own tags.
+    auth_tags: Optional[list[str]] = None
 
     def to_json(self) -> dict:
         disk_id = self.disk if isinstance(self.disk, str) else self.disk.id  # type: ignore[attr-defined]
@@ -450,6 +487,7 @@ class SandboxMountSpec:
                 "read_only": self.read_only,
                 "conditional": self.conditional,
                 "queue_ms": self.queue_ms,
+                "auth_tags": self.auth_tags,
             }.items()
             if value is not None
         }
@@ -465,6 +503,8 @@ class SandboxMount:
     conditional: bool = False
     subdirectory: Optional[str] = None
     queue_ms: Optional[int] = None
+    # The ACL tags the disk is mounted with; None for a mount with none.
+    auth_tags: Optional[list[str]] = None
 
     @classmethod
     def from_json(cls, d: dict) -> "SandboxMount":
@@ -475,6 +515,7 @@ class SandboxMount:
             conditional=d.get("conditional", False),
             subdirectory=d.get("subdirectory"),
             queue_ms=d.get("queue_ms"),
+            auth_tags=d.get("auth_tags"),
         )
 
 
@@ -671,6 +712,8 @@ class ApiTokenResponse:
     last_used_at: Optional[str] = None
     # Only present in the create response — the full token, shown exactly once.
     token: Optional[str] = None
+    # The ACL tags the key acts with on disks with ACLs enabled.
+    auth_tags: Optional[list[str]] = None
 
     @classmethod
     def from_json(cls, d: dict) -> "ApiTokenResponse":
@@ -682,6 +725,7 @@ class ApiTokenResponse:
             created_at=d.get("createdAt"),
             last_used_at=d.get("lastUsedAt"),
             token=d.get("token"),
+            auth_tags=d.get("authTags"),
         )
 
 
@@ -964,9 +1008,14 @@ MountConfig = Union[S3Mount, GCSMount, R2Mount, S3CompatibleMount, AzureBlobMoun
 
 @dataclass
 class TokenUser:
+    """``auth_tags`` are the ACL tags the credential mounts with, on a disk with
+    ACLs enabled. Without them the credential gets the API key's own tags. Only a
+    key with the ``root`` tag may set tags it does not hold."""
+
     nickname: str
     principal: Optional[str] = None
     token_suffix: Optional[str] = None
+    auth_tags: Optional[list[str]] = None
 
     def to_json(self) -> dict:
         return _drop_none(
@@ -975,16 +1024,20 @@ class TokenUser:
                 "nickname": self.nickname,
                 "principal": self.principal,
                 "tokenSuffix": self.token_suffix,
+                "authTags": self.auth_tags,
             }
         )
 
 
 @dataclass
 class AwsStsUser:
+    """``auth_tags`` are the ACL tags the credential mounts with, as for ``TokenUser``."""
+
     principal: str
+    auth_tags: Optional[list[str]] = None
 
     def to_json(self) -> dict:
-        return {"type": "awssts", "principal": self.principal}
+        return _drop_none({"type": "awssts", "principal": self.principal, "authTags": self.auth_tags})
 
 
 @dataclass
@@ -993,12 +1046,14 @@ class S3User:
     disk, read-write unless ``read_only`` is set, so keep them server-side and
     give browsers presigned URLs.
     ``ttl`` is a Go duration (``"1h"``) and ``expires_at`` an RFC3339 timestamp;
-    pass at most one."""
+    pass at most one. ``auth_tags`` are the ACL tags the keys' requests are
+    checked against, as for ``TokenUser``."""
 
     nickname: Optional[str] = None
     ttl: Optional[str] = None
     expires_at: Optional[str] = None
     read_only: Optional[bool] = None
+    auth_tags: Optional[list[str]] = None
 
     def to_json(self) -> dict:
         return _drop_none(
@@ -1008,6 +1063,7 @@ class S3User:
                 "ttl": self.ttl,
                 "expiresAt": self.expires_at,
                 "readOnly": self.read_only,
+                "authTags": self.auth_tags,
             }
         )
 

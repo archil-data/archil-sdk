@@ -99,6 +99,7 @@ export interface ExecMountInput {
   conditional?: boolean;
   queueMs?: number;
   checkoutPaths?: string[];
+  authTags?: string[];
 }
 
 /** An egress policy as the SDKs' network options spell it. */
@@ -133,6 +134,8 @@ export function execSandbox(opts: ExecSandboxInput): ExecSandbox {
       conditional: mount.conditional ?? false,
       queueMs: mount.queueMs === undefined ? undefined : BigInt(mount.queueMs),
       checkoutPaths: mount.checkoutPaths ?? [],
+      // Absent takes the API key's own tags; an empty list asks for none.
+      authTags: mount.authTags === undefined ? undefined : { tags: mount.authTags },
     })),
   };
   if (opts.egress) {

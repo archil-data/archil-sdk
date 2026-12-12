@@ -26,12 +26,25 @@ class _Tokens:
         # slice as JSON `null` is treated as empty, not iterated into a TypeError.
         return [ApiTokenResponse.from_json(t) for t in (data or {}).get("tokens") or []]
 
-    async def create(self, *, name: str, description: Optional[str] = None) -> ApiTokenResponse:
+    async def create(
+        self, *, name: str, description: Optional[str] = None, auth_tags: Optional[list[str]] = None
+    ) -> ApiTokenResponse:
+        """``auth_tags`` are the ACL tags the key acts with on disks with ACLs
+        enabled; the ``root`` tag bypasses ACL checks."""
         body: Any = {"name": name}
         if description is not None:
             body["description"] = description
+        if auth_tags is not None:
+            body["authTags"] = auth_tags
         data = (await ops.create_api_token(self._transport, body=body))["data"]
         return ApiTokenResponse.from_json(data)
+
+    async def set_auth_tags(self, id: str, auth_tags: list[str]) -> list[str]:
+        """Replace the ACL tags an API key acts with on disks with ACLs enabled.
+        Later requests made with the key use the new tags. An empty list clears
+        them."""
+        data = (await ops.update_api_token(self._transport, token_id=id, body={"authTags": auth_tags}))["data"]
+        return list(data["authTags"])
 
     async def delete(self, id: str) -> None:
         await ops.delete_api_token(self._transport, token_id=id)

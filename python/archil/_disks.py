@@ -14,6 +14,7 @@ from ._models import (
     DiskPage,
     ExecResult,
     MountConfig,
+    AclEntryInput,
     RootAttrs,
     SandboxNetwork,
     SandboxTerminal,
@@ -122,6 +123,7 @@ class _Disks:
         mounts: Optional[Sequence[MountConfig]] = None,
         allowed_ips: Optional[list[str]] = None,
         root_attrs: Optional[RootAttrs] = None,
+        acl: Optional[Sequence[AclEntryInput]] = None,
     ) -> CreateDiskResult:
         """Create a new disk with an auto-generated mount token.
 
@@ -131,7 +133,10 @@ class _Disks:
         ``root_attrs`` sets the POSIX owner and mode of the disk's root
         directory (e.g. ``RootAttrs(uid=1000, gid=1000, mode=0o755)`` so an
         unprivileged process can create entries under the mount root without
-        a post-mount ``chown``). Creation-time only."""
+        a post-mount ``chown``). Creation-time only.
+
+        ``acl`` enables ACLs on the disk, with these entries to start from; an
+        empty list enables them with none. ACLs cannot be enabled later."""
         body: Any = {"name": name}
         if mounts is not None:
             body["mounts"] = [m.to_json() for m in mounts]
@@ -139,6 +144,8 @@ class _Disks:
             body["allowedIps"] = allowed_ips
         if root_attrs is not None:
             body["rootAttrs"] = root_attrs.to_json()
+        if acl is not None:
+            body["acl"] = [entry.to_json() for entry in acl]
 
         created = (await ops.create_disk(self._transport, body=body))["data"]
         disk_id = created.get("diskId")
@@ -169,6 +176,7 @@ class _Disks:
         vcpu_count: Optional[int] = None,
         mem_size_mib: Optional[int] = None,
         network: Optional[SandboxNetwork] = None,
+        auth_tags: Optional[list[str]] = None,
         stream: Literal[False] = False,
     ) -> ExecResult: ...
 
@@ -184,6 +192,7 @@ class _Disks:
         vcpu_count: Optional[int] = None,
         mem_size_mib: Optional[int] = None,
         network: Optional[SandboxNetwork] = None,
+        auth_tags: Optional[list[str]] = None,
         cwd: Optional[str] = None,
         env: Optional[dict[str, str]] = None,
         terminal: Union[bool, SandboxTerminal] = False,
@@ -201,6 +210,7 @@ class _Disks:
         vcpu_count: Optional[int] = None,
         mem_size_mib: Optional[int] = None,
         network: Optional[SandboxNetwork] = None,
+        auth_tags: Optional[list[str]] = None,
         stream: bool = False,
         cwd: Optional[str] = None,
         env: Optional[dict[str, str]] = None,
@@ -221,6 +231,7 @@ class _Disks:
                 vcpu_count=vcpu_count,
                 mem_size_mib=mem_size_mib,
                 network=network,
+                auth_tags=auth_tags,
                 cwd=cwd,
                 env=env,
                 terminal=terminal,
@@ -239,6 +250,7 @@ class _Disks:
                     mem_size_mib=mem_size_mib,
                     network=network,
                 ),
+                **({} if auth_tags is None else {"authTags": auth_tags}),
                 "command": command,
             },
         )

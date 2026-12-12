@@ -17,6 +17,8 @@ from ._archil import ExecMount, ExecMountSpec
 from ._filesystem import FileSystem
 from ._version import __version__
 from ._models import (
+    AclEntry,
+    AclEntryInput,
     ApiTokenResponse,
     AuthorizedUser,
     AwsStsUser,
@@ -196,6 +198,8 @@ __all__ = [
     "ConnectedClient",
     "Delegation",
     "Branch",
+    "AclEntry",
+    "AclEntryInput",
     "AuthorizedUser",
     "ApiTokenResponse",
     "ExecResult",
@@ -246,6 +250,7 @@ __all__ = [
     "get_sandbox",
     "list_api_keys",
     "create_api_key",
+    "set_api_key_auth_tags",
     "delete_api_key",
     "exec",
     "workspace",
@@ -311,8 +316,11 @@ def create_disk(
     mounts: Optional[Sequence[MountConfig]] = None,
     allowed_ips: Optional[list[str]] = None,
     root_attrs: Optional[RootAttrs] = None,
+    acl: Optional[Sequence[AclEntryInput]] = None,
 ) -> CreateDiskResult:
-    return _client().disks.create(name=name, mounts=mounts, allowed_ips=allowed_ips, root_attrs=root_attrs)
+    return _client().disks.create(
+        name=name, mounts=mounts, allowed_ips=allowed_ips, root_attrs=root_attrs, acl=acl
+    )
 
 
 def list_disks(*, limit: Optional[int] = None, cursor: Optional[str] = None, name: Optional[str] = None) -> list[Disk]:
@@ -380,8 +388,15 @@ def list_api_keys(*, limit: Optional[int] = None, cursor: Optional[str] = None) 
     return _client().tokens.list(limit=limit, cursor=cursor)
 
 
-def create_api_key(*, name: str, description: Optional[str] = None) -> ApiTokenResponse:
-    return _client().tokens.create(name=name, description=description)
+def create_api_key(
+    *, name: str, description: Optional[str] = None, auth_tags: Optional[list[str]] = None
+) -> ApiTokenResponse:
+    return _client().tokens.create(name=name, description=description, auth_tags=auth_tags)
+
+
+def set_api_key_auth_tags(id: str, auth_tags: list[str]) -> list[str]:
+    """Replace the ACL tags an API key acts with. See ``Tokens.set_auth_tags``."""
+    return _client().tokens.set_auth_tags(id, auth_tags)
 
 
 def delete_api_key(id: str) -> None:

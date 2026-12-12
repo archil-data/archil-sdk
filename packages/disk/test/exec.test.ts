@@ -36,6 +36,8 @@ test("exec forwards multi-disk mount options", async () => {
           queueMs: 250,
           conditional: true,
         },
+        shared: { disk: "dsk-2", authTags: ["reader"] },
+        scratch: { disk: "dsk-3", authTags: [] },
       },
     });
 
@@ -51,6 +53,9 @@ test("exec forwards multi-disk mount options", async () => {
           queueMs: 250,
           checkoutPaths: ["src", "tmp/cache"],
         },
+        // Naming no tags is not the same as leaving them out, which takes the key's own.
+        shared: { disk: "dsk-2", readOnly: false, conditional: false, authTags: ["reader"] },
+        scratch: { disk: "dsk-3", readOnly: false, conditional: false, authTags: [] },
       },
     });
   } finally {

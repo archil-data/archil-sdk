@@ -63,6 +63,7 @@ interface MountEntry {
   conditional: boolean;
   queueMs?: number;
   checkoutPaths?: string[];
+  authTags?: string[];
 }
 
 /**
@@ -110,6 +111,7 @@ export class Workspace implements FileSystem {
     let conditional = false;
     let queueMs: number | undefined;
     let checkoutPaths: string[] | undefined;
+    let authTags: string[] | undefined;
     if (isExecMountSpec(disk)) {
       d = disk.disk;
       readOnly = disk.readOnly ?? false;
@@ -117,6 +119,7 @@ export class Workspace implements FileSystem {
       conditional = disk.conditional ?? false;
       queueMs = disk.queueMs;
       checkoutPaths = disk.checkoutPaths;
+      authTags = disk.authTags;
     } else {
       d = disk;
     }
@@ -132,6 +135,7 @@ export class Workspace implements FileSystem {
       conditional,
       queueMs,
       checkoutPaths,
+      authTags,
     });
     return this;
   }
@@ -430,7 +434,8 @@ export class Workspace implements FileSystem {
         entry.subdirectory ||
         entry.conditional ||
         entry.queueMs !== undefined ||
-        entry.checkoutPaths !== undefined;
+        entry.checkoutPaths !== undefined ||
+        entry.authTags !== undefined;
       disks[name] = hasMountOptions
         ? {
             disk: entry.disk,
@@ -439,6 +444,7 @@ export class Workspace implements FileSystem {
             conditional: entry.conditional,
             queueMs: entry.queueMs,
             checkoutPaths: entry.checkoutPaths,
+            authTags: entry.authTags,
           }
         : entry.disk;
     }

@@ -1,5 +1,5 @@
 import type { ApiClient } from "./client.js";
-import { completedExec, type ExecVmOptions, execVmBody } from "./exec-options.js";
+import { completedExec, type DiskExecOptions, execVmBody } from "./exec-options.js";
 import * as ops from "./generated/operations.js";
 import { Disk, type DiskExecStreamOptions, type ExecResult, type ExecStream, streamDiskExec } from "./disk.js";
 import type { SandboxProcess } from "./sandbox-process.js";
@@ -155,13 +155,13 @@ export class Disks {
    * disk ID directly so callers that do not need its metadata can execute
    * without fetching the disk first.
    */
-  exec(id: string, command: string, options?: ExecVmOptions & { stream?: false }): Promise<ExecResult>;
+  exec(id: string, command: string, options?: DiskExecOptions & { stream?: false }): Promise<ExecResult>;
   /** Stream an exec of the disk with this ID, as a streamed `disk.exec` does. */
   exec(id: string, command: string, options: DiskExecStreamOptions): Promise<SandboxProcess>;
   async exec(
     id: string,
     command: string,
-    options?: (ExecVmOptions & { stream?: false }) | DiskExecStreamOptions,
+    options?: (DiskExecOptions & { stream?: false }) | DiskExecStreamOptions,
   ): Promise<ExecResult | SandboxProcess> {
     if (options?.stream) return streamDiskExec(this._execStream, id, command, options);
     const startedAt = Date.now();
@@ -169,7 +169,7 @@ export class Disks {
       this._client,
       await ops.execDisk(this._client, {
         params: { path: { id } },
-        body: { ...execVmBody(options), command },
+        body: { ...execVmBody(options), authTags: options?.authTags, command },
       }),
       startedAt,
     );

@@ -109,6 +109,13 @@ export interface ExecMountSpec {
    * with `readOnly: true`.
    */
   checkoutPaths?: string[];
+  /**
+   * The ACL tags to mount the disk with, on a disk with ACLs enabled. Without
+   * them the mount gets the API key's own tags. Only a key with the `root` tag
+   * may name tags it does not hold. A disk mounted at more than one path must
+   * be given the same tags at each.
+   */
+  authTags?: string[];
 }
 
 /**
@@ -260,6 +267,7 @@ export class Archil {
       conditional: boolean;
       queueMs?: number;
       checkoutPaths?: string[];
+      authTags?: string[];
     };
     const disks: Record<string, string | ExecDiskWire> = {};
     for (const [relPath, mount] of Object.entries(opts.disks ?? {})) {
@@ -276,6 +284,7 @@ export class Archil {
         if (mount.checkoutPaths !== undefined) {
           entry.checkoutPaths = mount.checkoutPaths;
         }
+        if (mount.authTags !== undefined) entry.authTags = mount.authTags;
         disks[relPath] = entry;
       } else {
         disks[relPath] = diskIdFromMount(mount);
@@ -313,6 +322,7 @@ export class Archil {
               conditional: mount.conditional,
               queueMs: mount.queueMs,
               checkoutPaths: mount.checkoutPaths,
+              authTags: mount.authTags,
             }
           : { key, diskId: diskIdFromMount(mount) }),
     });

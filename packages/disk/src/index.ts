@@ -10,7 +10,7 @@ import { Workspace } from "./workspace.js";
 
 export { Archil } from "./archil.js";
 export type { ArchilOptions, ExecMount, ExecMountSpec, ExecOptions, ExecStreamOptions } from "./archil.js";
-export type { ExecNetwork, ExecVmOptions } from "./exec-options.js";
+export type { DiskExecOptions, ExecNetwork, ExecVmOptions } from "./exec-options.js";
 export type { ArchilTlsOptions } from "./client.js";
 
 export { Disks } from "./disks.js";
@@ -183,6 +183,8 @@ export type {
   ConnectedClient,
   Delegation,
   Branch,
+  AclEntry,
+  AclEntryInput,
   AuthorizedUser,
   CreateDiskRequest,
   RootAttrs,
@@ -255,6 +257,11 @@ export function createApiKey(
   req: CreateApiTokenRequest,
 ): Promise<ApiTokenResponse & { token?: string }> {
   return archil().tokens.create(req);
+}
+
+/** Replace the ACL tags an API key acts with. See {@link Tokens.setAuthTags}. */
+export function setApiKeyAuthTags(id: string, authTags: string[]): Promise<string[]> {
+  return archil().tokens.setAuthTags(id, authTags);
 }
 
 export function deleteApiKey(id: string): Promise<void> {

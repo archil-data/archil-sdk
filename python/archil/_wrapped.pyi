@@ -228,7 +228,7 @@ class Disks:
     get: __get_spec
 
     class __create_spec(typing_extensions.Protocol):
-        def __call__(self, /, *, name: str, mounts: typing.Sequence[archil._models.S3Mount | archil._models.GCSMount | archil._models.R2Mount | archil._models.S3CompatibleMount | archil._models.AzureBlobMount] | None = None, allowed_ips: list[str] | None = None, root_attrs: archil._models.RootAttrs | None = None) -> archil._models.CreateDiskResult:
+        def __call__(self, /, *, name: str, mounts: typing.Sequence[archil._models.S3Mount | archil._models.GCSMount | archil._models.R2Mount | archil._models.S3CompatibleMount | archil._models.AzureBlobMount] | None = None, allowed_ips: list[str] | None = None, root_attrs: archil._models.RootAttrs | None = None, acl: typing.Sequence[archil._models.AclEntryInput] | None = None) -> archil._models.CreateDiskResult:
             """Create a new disk with an auto-generated mount token.
 
             Returns the Disk, the one-time token (save it — it cannot be retrieved
@@ -238,10 +238,13 @@ class Disks:
             directory (e.g. ``RootAttrs(uid=1000, gid=1000, mode=0o755)`` so an
             unprivileged process can create entries under the mount root without
             a post-mount ``chown``). Creation-time only.
+
+            ``acl`` enables ACLs on the disk, with these entries to start from; an
+            empty list enables them with none. ACLs cannot be enabled later.
             """
             ...
 
-        async def aio(self, /, *, name: str, mounts: typing.Sequence[archil._models.S3Mount | archil._models.GCSMount | archil._models.R2Mount | archil._models.S3CompatibleMount | archil._models.AzureBlobMount] | None = None, allowed_ips: list[str] | None = None, root_attrs: archil._models.RootAttrs | None = None) -> archil._models.CreateDiskResult:
+        async def aio(self, /, *, name: str, mounts: typing.Sequence[archil._models.S3Mount | archil._models.GCSMount | archil._models.R2Mount | archil._models.S3CompatibleMount | archil._models.AzureBlobMount] | None = None, allowed_ips: list[str] | None = None, root_attrs: archil._models.RootAttrs | None = None, acl: typing.Sequence[archil._models.AclEntryInput] | None = None) -> archil._models.CreateDiskResult:
             """Create a new disk with an auto-generated mount token.
 
             Returns the Disk, the one-time token (save it — it cannot be retrieved
@@ -251,6 +254,9 @@ class Disks:
             directory (e.g. ``RootAttrs(uid=1000, gid=1000, mode=0o755)`` so an
             unprivileged process can create entries under the mount root without
             a post-mount ``chown``). Creation-time only.
+
+            ``acl`` enables ACLs on the disk, with these entries to start from; an
+            empty list enables them with none. ACLs cannot be enabled later.
             """
             ...
 
@@ -258,19 +264,19 @@ class Disks:
 
     class __exec_spec(typing_extensions.Protocol):
         @typing.overload
-        def __call__(self, /, disk_id: str, command: str, *, base_image: str | None = None, image_id: str | None = None, vcpu_count: int | None = None, mem_size_mib: int | None = None, network: archil._models.SandboxNetwork | None = None, stream: typing.Literal[False] = False) -> archil._models.ExecResult:
+        def __call__(self, /, disk_id: str, command: str, *, base_image: str | None = None, image_id: str | None = None, vcpu_count: int | None = None, mem_size_mib: int | None = None, network: archil._models.SandboxNetwork | None = None, auth_tags: list[str] | None = None, stream: typing.Literal[False] = False) -> archil._models.ExecResult:
             ...
 
         @typing.overload
-        def __call__(self, /, disk_id: str, command: str, *, stream: typing.Literal[True], base_image: str | None = None, image_id: str | None = None, vcpu_count: int | None = None, mem_size_mib: int | None = None, network: archil._models.SandboxNetwork | None = None, cwd: str | None = None, env: dict[str, str] | None = None, terminal: bool | archil._models.SandboxTerminal = False, timeout_seconds: int | None = None, collect_output: bool = True) -> SandboxProcess:
+        def __call__(self, /, disk_id: str, command: str, *, stream: typing.Literal[True], base_image: str | None = None, image_id: str | None = None, vcpu_count: int | None = None, mem_size_mib: int | None = None, network: archil._models.SandboxNetwork | None = None, auth_tags: list[str] | None = None, cwd: str | None = None, env: dict[str, str] | None = None, terminal: bool | archil._models.SandboxTerminal = False, timeout_seconds: int | None = None, collect_output: bool = True) -> SandboxProcess:
             ...
 
         @typing.overload
-        async def aio(self, /, disk_id: str, command: str, *, base_image: str | None = None, image_id: str | None = None, vcpu_count: int | None = None, mem_size_mib: int | None = None, network: archil._models.SandboxNetwork | None = None, stream: typing.Literal[False] = False) -> archil._models.ExecResult:
+        async def aio(self, /, disk_id: str, command: str, *, base_image: str | None = None, image_id: str | None = None, vcpu_count: int | None = None, mem_size_mib: int | None = None, network: archil._models.SandboxNetwork | None = None, auth_tags: list[str] | None = None, stream: typing.Literal[False] = False) -> archil._models.ExecResult:
             ...
 
         @typing.overload
-        async def aio(self, /, disk_id: str, command: str, *, stream: typing.Literal[True], base_image: str | None = None, image_id: str | None = None, vcpu_count: int | None = None, mem_size_mib: int | None = None, network: archil._models.SandboxNetwork | None = None, cwd: str | None = None, env: dict[str, str] | None = None, terminal: bool | archil._models.SandboxTerminal = False, timeout_seconds: int | None = None, collect_output: bool = True) -> SandboxProcess:
+        async def aio(self, /, disk_id: str, command: str, *, stream: typing.Literal[True], base_image: str | None = None, image_id: str | None = None, vcpu_count: int | None = None, mem_size_mib: int | None = None, network: archil._models.SandboxNetwork | None = None, auth_tags: list[str] | None = None, cwd: str | None = None, env: dict[str, str] | None = None, terminal: bool | archil._models.SandboxTerminal = False, timeout_seconds: int | None = None, collect_output: bool = True) -> SandboxProcess:
             ...
 
     exec: __exec_spec
@@ -602,6 +608,92 @@ class Disk:
 
     remove_user: __remove_user_spec
 
+    class __set_user_auth_tags_spec(typing_extensions.Protocol):
+        def __call__(self, /, user_type: typing.Literal['token', 'awssts', 's3'], identifier: str, auth_tags: list[str]) -> archil._models.AuthorizedUser:
+            """Replace the ACL tags a credential mounts with, on a disk with ACLs
+            enabled. Nothing else about the credential changes, and its mounts adopt
+            the new tags without remounting. Only an API key with the ``root`` tag
+            may set tags it does not hold. An empty list clears them.
+            """
+            ...
+
+        async def aio(self, /, user_type: typing.Literal['token', 'awssts', 's3'], identifier: str, auth_tags: list[str]) -> archil._models.AuthorizedUser:
+            """Replace the ACL tags a credential mounts with, on a disk with ACLs
+            enabled. Nothing else about the credential changes, and its mounts adopt
+            the new tags without remounting. Only an API key with the ``root`` tag
+            may set tags it does not hold. An empty list clears them.
+            """
+            ...
+
+    set_user_auth_tags: __set_user_auth_tags_spec
+
+    class __list_acl_entries_spec(typing_extensions.Protocol):
+        def __call__(self, /) -> list[archil._models.AclEntry]:
+            """List the entries of this disk's ACL, in no particular order. Fails with
+            a 400 on a disk created without an ACL, and on a branch, which shares its
+            root disk's ACL.
+            """
+            ...
+
+        async def aio(self, /) -> list[archil._models.AclEntry]:
+            """List the entries of this disk's ACL, in no particular order. Fails with
+            a 400 on a disk created without an ACL, and on a branch, which shares its
+            root disk's ACL.
+            """
+            ...
+
+    list_acl_entries: __list_acl_entries_spec
+
+    class __get_acl_entry_spec(typing_extensions.Protocol):
+        def __call__(self, /, acl_id: str) -> archil._models.AclEntry:
+            ...
+
+        async def aio(self, /, acl_id: str) -> archil._models.AclEntry:
+            ...
+
+    get_acl_entry: __get_acl_entry_spec
+
+    class __create_acl_entry_spec(typing_extensions.Protocol):
+        def __call__(self, /, path: str, mode: str, *, tags: list[str] | None = None) -> archil._models.AclEntry:
+            """Add an entry to this disk's ACL: the ``mode`` (letters from ``l`` list,
+            ``r`` read, ``d`` delete or rename, ``w`` write) which credentials holding
+            every one of ``tags`` get at ``path`` and below, until a more specific
+            path says otherwise. Without ``tags`` it applies to everyone. Fails with
+            a 409 if an entry already has the path and tags.
+            """
+            ...
+
+        async def aio(self, /, path: str, mode: str, *, tags: list[str] | None = None) -> archil._models.AclEntry:
+            """Add an entry to this disk's ACL: the ``mode`` (letters from ``l`` list,
+            ``r`` read, ``d`` delete or rename, ``w`` write) which credentials holding
+            every one of ``tags`` get at ``path`` and below, until a more specific
+            path says otherwise. Without ``tags`` it applies to everyone. Fails with
+            a 409 if an entry already has the path and tags.
+            """
+            ...
+
+    create_acl_entry: __create_acl_entry_spec
+
+    class __replace_acl_entry_spec(typing_extensions.Protocol):
+        def __call__(self, /, acl_id: str, path: str, mode: str, *, tags: list[str] | None = None) -> archil._models.AclEntry:
+            """Replace every field of an ACL entry but its ``acl_id``."""
+            ...
+
+        async def aio(self, /, acl_id: str, path: str, mode: str, *, tags: list[str] | None = None) -> archil._models.AclEntry:
+            """Replace every field of an ACL entry but its ``acl_id``."""
+            ...
+
+    replace_acl_entry: __replace_acl_entry_spec
+
+    class __delete_acl_entry_spec(typing_extensions.Protocol):
+        def __call__(self, /, acl_id: str) -> None:
+            ...
+
+        async def aio(self, /, acl_id: str) -> None:
+            ...
+
+    delete_acl_entry: __delete_acl_entry_spec
+
     class __create_token_spec(typing_extensions.Protocol):
         def __call__(self, /, nickname: str) -> archil._models.AuthorizedUser:
             """Create a token user and return it, including the one-time ``token`` and
@@ -627,7 +719,7 @@ class Disk:
     remove_token_user: __remove_token_user_spec
 
     class __create_s3_credentials_spec(typing_extensions.Protocol):
-        def __call__(self, /, nickname: str | None = None, ttl: str | None = None, expires_at: str | None = None, read_only: bool | None = None) -> archil._models.AuthorizedUser:
+        def __call__(self, /, nickname: str | None = None, ttl: str | None = None, expires_at: str | None = None, read_only: bool | None = None, auth_tags: list[str] | None = None) -> archil._models.AuthorizedUser:
             """Create an S3 access key pair for this disk's S3 API and return it,
             including the one-time ``s3_secret_key``. The keys reach the whole disk,
             read-write unless ``read_only`` is set, so keep them server-side and give
@@ -635,7 +727,7 @@ class Disk:
             """
             ...
 
-        async def aio(self, /, nickname: str | None = None, ttl: str | None = None, expires_at: str | None = None, read_only: bool | None = None) -> archil._models.AuthorizedUser:
+        async def aio(self, /, nickname: str | None = None, ttl: str | None = None, expires_at: str | None = None, read_only: bool | None = None, auth_tags: list[str] | None = None) -> archil._models.AuthorizedUser:
             """Create an S3 access key pair for this disk's S3 API and return it,
             including the one-time ``s3_secret_key``. The keys reach the whole disk,
             read-write unless ``read_only`` is set, so keep them server-side and give
@@ -812,19 +904,19 @@ class Disk:
 
     class __exec_spec(typing_extensions.Protocol):
         @typing.overload
-        def __call__(self, /, command: str, *, base_image: str | None = None, image_id: str | None = None, vcpu_count: int | None = None, mem_size_mib: int | None = None, network: archil._models.SandboxNetwork | None = None, stream: typing.Literal[False] = False) -> archil._models.ExecResult:
+        def __call__(self, /, command: str, *, base_image: str | None = None, image_id: str | None = None, vcpu_count: int | None = None, mem_size_mib: int | None = None, network: archil._models.SandboxNetwork | None = None, auth_tags: list[str] | None = None, stream: typing.Literal[False] = False) -> archil._models.ExecResult:
             ...
 
         @typing.overload
-        def __call__(self, /, command: str, *, stream: typing.Literal[True], base_image: str | None = None, image_id: str | None = None, vcpu_count: int | None = None, mem_size_mib: int | None = None, network: archil._models.SandboxNetwork | None = None, cwd: str | None = None, env: dict[str, str] | None = None, terminal: bool | archil._models.SandboxTerminal = False, timeout_seconds: int | None = None, collect_output: bool = True) -> SandboxProcess:
+        def __call__(self, /, command: str, *, stream: typing.Literal[True], base_image: str | None = None, image_id: str | None = None, vcpu_count: int | None = None, mem_size_mib: int | None = None, network: archil._models.SandboxNetwork | None = None, auth_tags: list[str] | None = None, cwd: str | None = None, env: dict[str, str] | None = None, terminal: bool | archil._models.SandboxTerminal = False, timeout_seconds: int | None = None, collect_output: bool = True) -> SandboxProcess:
             ...
 
         @typing.overload
-        async def aio(self, /, command: str, *, base_image: str | None = None, image_id: str | None = None, vcpu_count: int | None = None, mem_size_mib: int | None = None, network: archil._models.SandboxNetwork | None = None, stream: typing.Literal[False] = False) -> archil._models.ExecResult:
+        async def aio(self, /, command: str, *, base_image: str | None = None, image_id: str | None = None, vcpu_count: int | None = None, mem_size_mib: int | None = None, network: archil._models.SandboxNetwork | None = None, auth_tags: list[str] | None = None, stream: typing.Literal[False] = False) -> archil._models.ExecResult:
             ...
 
         @typing.overload
-        async def aio(self, /, command: str, *, stream: typing.Literal[True], base_image: str | None = None, image_id: str | None = None, vcpu_count: int | None = None, mem_size_mib: int | None = None, network: archil._models.SandboxNetwork | None = None, cwd: str | None = None, env: dict[str, str] | None = None, terminal: bool | archil._models.SandboxTerminal = False, timeout_seconds: int | None = None, collect_output: bool = True) -> SandboxProcess:
+        async def aio(self, /, command: str, *, stream: typing.Literal[True], base_image: str | None = None, image_id: str | None = None, vcpu_count: int | None = None, mem_size_mib: int | None = None, network: archil._models.SandboxNetwork | None = None, auth_tags: list[str] | None = None, cwd: str | None = None, env: dict[str, str] | None = None, terminal: bool | archil._models.SandboxTerminal = False, timeout_seconds: int | None = None, collect_output: bool = True) -> SandboxProcess:
             ...
 
     exec: __exec_spec
@@ -2119,13 +2211,36 @@ class Tokens:
     list: __list_spec
 
     class __create_spec(typing_extensions.Protocol):
-        def __call__(self, /, *, name: str, description: str | None = None) -> archil._models.ApiTokenResponse:
+        def __call__(self, /, *, name: str, description: str | None = None, auth_tags: list[str] | None = None) -> archil._models.ApiTokenResponse:
+            """``auth_tags`` are the ACL tags the key acts with on disks with ACLs
+            enabled; the ``root`` tag bypasses ACL checks.
+            """
             ...
 
-        async def aio(self, /, *, name: str, description: str | None = None) -> archil._models.ApiTokenResponse:
+        async def aio(self, /, *, name: str, description: str | None = None, auth_tags: list[str] | None = None) -> archil._models.ApiTokenResponse:
+            """``auth_tags`` are the ACL tags the key acts with on disks with ACLs
+            enabled; the ``root`` tag bypasses ACL checks.
+            """
             ...
 
     create: __create_spec
+
+    class __set_auth_tags_spec(typing_extensions.Protocol):
+        def __call__(self, /, id: str, auth_tags: list[str]) -> list[str]:
+            """Replace the ACL tags an API key acts with on disks with ACLs enabled.
+            Later requests made with the key use the new tags. An empty list clears
+            them.
+            """
+            ...
+
+        async def aio(self, /, id: str, auth_tags: list[str]) -> list[str]:
+            """Replace the ACL tags an API key acts with on disks with ACLs enabled.
+            Later requests made with the key use the new tags. An empty list clears
+            them.
+            """
+            ...
+
+    set_auth_tags: __set_auth_tags_spec
 
     class __delete_spec(typing_extensions.Protocol):
         def __call__(self, /, id: str) -> None:

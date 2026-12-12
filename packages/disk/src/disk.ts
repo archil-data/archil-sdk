@@ -1,6 +1,6 @@
 import type { ApiClient } from "./client.js";
 import { buildQuery } from "./api-fetch.js";
-import { completedExec, type ExecVmOptions, execVmBody } from "./exec-options.js";
+import { completedExec, type DiskExecOptions, execVmBody } from "./exec-options.js";
 import * as ops from "./generated/operations.js";
 import { ArchilS3Error, parseS3Error } from "./errors.js";
 import { parseXml } from "./s3xml.js";
@@ -16,6 +16,8 @@ import type {
   DiskResponse,
   DiskUser,
   S3User,
+  AclEntry,
+  AclEntryInput,
   AuthorizedUser,
   MountResponse,
   RootAttrs,
@@ -527,6 +529,63 @@ export class Disk implements FileSystem {
     await ops.removeDiskUser(this._client, { params: { path: { id: this.id, userType }, query: { identifier } } });
   }
 
+  /**
+   * Replace the ACL tags a credential mounts with, on a disk with ACLs
+   * enabled. Nothing else about the credential changes, and its mounts adopt
+   * the new tags without remounting. Only an API key with the `root` tag may
+   * set tags it does not hold. An empty list clears them.
+   */
+  async setUserAuthTags(
+    userType: "token" | "awssts" | "s3",
+    identifier: string,
+    authTags: string[],
+  ): Promise<AuthorizedUser> {
+    const { data } = await ops.updateDiskUser(this._client, {
+      params: { path: { id: this.id, userType }, query: { identifier } },
+      body: { authTags },
+    });
+    return data;
+  }
+
+  /**
+   * List the entries of this disk's ACL, in no particular order. Fails with a
+   * 400 on a disk created without an ACL, and on a branch, which shares its
+   * root disk's ACL.
+   */
+  async listAclEntries(): Promise<AclEntry[]> {
+    const { data } = await ops.listDiskAcl(this._client, { params: { path: { id: this.id } } });
+    return data.entries;
+  }
+
+  async getAclEntry(aclId: string): Promise<AclEntry> {
+    const { data } = await ops.getDiskAclEntry(this._client, { params: { path: { id: this.id, aclId } } });
+    return data;
+  }
+
+  /**
+   * Add an entry to this disk's ACL: the `mode` (letters from `l` list, `r`
+   * read, `d` delete or rename, `w` write) which credentials holding every one
+   * of `tags` get at `path` and below, until a more specific path says
+   * otherwise. Fails with a 409 if an entry already has the path and tags.
+   */
+  async createAclEntry(entry: AclEntryInput): Promise<AclEntry> {
+    const { data } = await ops.createDiskAclEntry(this._client, { params: { path: { id: this.id } }, body: entry });
+    return data;
+  }
+
+  /** Replace every field of an ACL entry but its `aclId`. */
+  async replaceAclEntry(aclId: string, entry: AclEntryInput): Promise<AclEntry> {
+    const { data } = await ops.replaceDiskAclEntry(this._client, {
+      params: { path: { id: this.id, aclId } },
+      body: entry,
+    });
+    return data;
+  }
+
+  async deleteAclEntry(aclId: string): Promise<void> {
+    await ops.deleteDiskAclEntry(this._client, { params: { path: { id: this.id, aclId } } });
+  }
+
   async createToken(nickname: string): Promise<AuthorizedUser & { token: string; identifier: string }> {
     const user = await this.addUser({ type: "token", nickname });
     if (!user.token || !user.identifier) {
@@ -657,7 +716,7 @@ export class Disk implements FileSystem {
    * Execute a command in a container with this disk mounted.
    * Blocks until the command completes and returns stdout, stderr, and exit code.
    */
-  exec(command: string, options?: ExecVmOptions & { stream?: false }): Promise<ExecResult>;
+  exec(command: string, options?: DiskExecOptions & { stream?: false }): Promise<ExecResult>;
   /**
    * Run a command in a fresh VM with this disk mounted at `/mnt/archil`, where
    * the command starts, and stream its input and output. Resolves once the
@@ -668,7 +727,7 @@ export class Disk implements FileSystem {
   exec(command: string, options: DiskExecStreamOptions): Promise<SandboxProcess>;
   async exec(
     command: string,
-    options?: (ExecVmOptions & { stream?: false }) | DiskExecStreamOptions,
+    options?: (DiskExecOptions & { stream?: false }) | DiskExecStreamOptions,
   ): Promise<ExecResult | SandboxProcess> {
     if (options?.stream) return streamDiskExec(this._execStream, this.id, command, options);
     const startedAt = Date.now();
@@ -676,7 +735,7 @@ export class Disk implements FileSystem {
       this._client,
       await ops.execDisk(this._client, {
         params: { path: { id: this.id } },
-        body: { ...execVmBody(options), command },
+        body: { ...execVmBody(options), authTags: options?.authTags, command },
       }),
       startedAt,
     );
@@ -1587,7 +1646,7 @@ function parseListMultipartUploadsResult(xml: string): MultipartUploadListing {
 }
 
 /** Options for a streamed `disk.exec`: exec's VM options plus the process options `sandbox.run()` takes. */
-export type DiskExecStreamOptions = Omit<ExecStreamOptions, "disks" | "command">;
+export type DiskExecStreamOptions = Omit<ExecStreamOptions, "disks" | "command"> & Pick<DiskExecOptions, "authTags">;
 
 /** @internal A client's streamed exec, which disks reach through their client. */
 export type ExecStream = (opts: ExecStreamOptions) => Promise<SandboxProcess>;
@@ -1606,5 +1665,6 @@ export function streamDiskExec(
   if (execStream === undefined) {
     return Promise.reject(new Error("A streamed exec needs a disk from an Archil client"));
   }
-  return execStream({ ...options, disks: { "": disk }, command });
+  const { authTags, ...streamOptions } = options;
+  return execStream({ ...streamOptions, disks: { "": authTags === undefined ? disk : { disk, authTags } }, command });
 }

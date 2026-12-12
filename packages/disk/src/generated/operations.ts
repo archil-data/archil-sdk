@@ -34,6 +34,30 @@ export function removeDiskUser(client: ApiClient, init: CallInit<operations["rem
   return callOperation(client, {retry: "connect"}, init, options, (i) => client.DELETE("/api/disks/{id}/users/{userType}", i)) as Promise<Schemas["ApiResponse_Message"]>;
 }
 
+export function updateDiskUser(client: ApiClient, init: CallInit<operations["updateDiskUser"]>, options?: CallOptions): Promise<Schemas["ApiResponse_AuthorizedUser"]> {
+  return callOperation(client, {retry: "transient"}, init, options, (i) => client.PATCH("/api/disks/{id}/users/{userType}", i)) as Promise<Schemas["ApiResponse_AuthorizedUser"]>;
+}
+
+export function listDiskAcl(client: ApiClient, init: CallInit<operations["listDiskAcl"]>, options?: CallOptions): Promise<Schemas["ApiResponse_AclEntries"]> {
+  return callOperation(client, {retry: "transient"}, init, options, (i) => client.GET("/api/disks/{id}/acl", i)) as Promise<Schemas["ApiResponse_AclEntries"]>;
+}
+
+export function createDiskAclEntry(client: ApiClient, init: CallInit<operations["createDiskAclEntry"]>, options?: CallOptions): Promise<Schemas["ApiResponse_AclEntry"]> {
+  return callOperation(client, {retry: "connect"}, init, options, (i) => client.POST("/api/disks/{id}/acl", i)) as Promise<Schemas["ApiResponse_AclEntry"]>;
+}
+
+export function getDiskAclEntry(client: ApiClient, init: CallInit<operations["getDiskAclEntry"]>, options?: CallOptions): Promise<Schemas["ApiResponse_AclEntry"]> {
+  return callOperation(client, {retry: "transient"}, init, options, (i) => client.GET("/api/disks/{id}/acl/{aclId}", i)) as Promise<Schemas["ApiResponse_AclEntry"]>;
+}
+
+export function replaceDiskAclEntry(client: ApiClient, init: CallInit<operations["replaceDiskAclEntry"]>, options?: CallOptions): Promise<Schemas["ApiResponse_AclEntry"]> {
+  return callOperation(client, {retry: "transient"}, init, options, (i) => client.PUT("/api/disks/{id}/acl/{aclId}", i)) as Promise<Schemas["ApiResponse_AclEntry"]>;
+}
+
+export function deleteDiskAclEntry(client: ApiClient, init: CallInit<operations["deleteDiskAclEntry"]>, options?: CallOptions): Promise<Schemas["ApiResponse_AclEntryDeleted"]> {
+  return callOperation(client, {retry: "connect"}, init, options, (i) => client.DELETE("/api/disks/{id}/acl/{aclId}", i)) as Promise<Schemas["ApiResponse_AclEntryDeleted"]>;
+}
+
 export function listDelegations(client: ApiClient, init: CallInit<operations["listDelegations"]>, options?: CallOptions): Promise<Schemas["ApiResponse_Delegations"]> {
   return callOperation(client, {retry: "transient"}, init, options, (i) => client.GET("/api/disks/{id}/delegations", i)) as Promise<Schemas["ApiResponse_Delegations"]>;
 }
@@ -186,6 +210,10 @@ export function deleteApiToken(client: ApiClient, init: CallInit<operations["del
   return callOperation(client, {retry: "connect"}, init, options, (i) => client.DELETE("/api/tokens/{tokenId}", i)) as Promise<Schemas["ApiResponse_Message"]>;
 }
 
+export function updateApiToken(client: ApiClient, init: CallInit<operations["updateApiToken"]>, options?: CallOptions): Promise<Schemas["ApiResponse_TokenUpdated"]> {
+  return callOperation(client, {retry: "transient"}, init, options, (i) => client.PATCH("/api/tokens/{tokenId}", i)) as Promise<Schemas["ApiResponse_TokenUpdated"]>;
+}
+
 export type OperationChecks = [
   Expect<Equal<Operation<"/api/disks", "get">, operations["listDisks"]>>,
   Expect<Equal<ResponseData<operations["listDisks"]>, Schemas["ApiResponse_DiskList"]>>,
@@ -201,6 +229,20 @@ export type OperationChecks = [
   Expect<Equal<ResponseData<operations["addDiskUser"]>, Schemas["ApiResponse_AuthorizedUser"]>>,
   Expect<Equal<Operation<"/api/disks/{id}/users/{userType}", "delete">, operations["removeDiskUser"]>>,
   Expect<Equal<ResponseData<operations["removeDiskUser"]>, Schemas["ApiResponse_Message"]>>,
+  Expect<Equal<Operation<"/api/disks/{id}/users/{userType}", "patch">, operations["updateDiskUser"]>>,
+  Expect<Equal<ResponseData<operations["updateDiskUser"]>, Schemas["ApiResponse_AuthorizedUser"]>>,
+  Expect<Equal<Operation<"/api/disks/{id}/acl", "get">, operations["listDiskAcl"]>>,
+  Expect<Equal<ResponseData<operations["listDiskAcl"]>, Schemas["ApiResponse_AclEntries"]>>,
+  Expect<Equal<Operation<"/api/disks/{id}/acl", "post">, operations["createDiskAclEntry"]>>,
+  Expect<Equal<JsonBody<operations["createDiskAclEntry"]>, Schemas["AclEntryInput"]>>,
+  Expect<Equal<ResponseData<operations["createDiskAclEntry"]>, Schemas["ApiResponse_AclEntry"]>>,
+  Expect<Equal<Operation<"/api/disks/{id}/acl/{aclId}", "get">, operations["getDiskAclEntry"]>>,
+  Expect<Equal<ResponseData<operations["getDiskAclEntry"]>, Schemas["ApiResponse_AclEntry"]>>,
+  Expect<Equal<Operation<"/api/disks/{id}/acl/{aclId}", "put">, operations["replaceDiskAclEntry"]>>,
+  Expect<Equal<JsonBody<operations["replaceDiskAclEntry"]>, Schemas["AclEntryInput"]>>,
+  Expect<Equal<ResponseData<operations["replaceDiskAclEntry"]>, Schemas["ApiResponse_AclEntry"]>>,
+  Expect<Equal<Operation<"/api/disks/{id}/acl/{aclId}", "delete">, operations["deleteDiskAclEntry"]>>,
+  Expect<Equal<ResponseData<operations["deleteDiskAclEntry"]>, Schemas["ApiResponse_AclEntryDeleted"]>>,
   Expect<Equal<Operation<"/api/disks/{id}/delegations", "get">, operations["listDelegations"]>>,
   Expect<Equal<ResponseData<operations["listDelegations"]>, Schemas["ApiResponse_Delegations"]>>,
   Expect<Equal<Operation<"/api/disks/{id}/revoke-delegation", "post">, operations["revokeDelegation"]>>,
@@ -289,4 +331,6 @@ export type OperationChecks = [
   Expect<Equal<ResponseData<operations["createApiToken"]>, Schemas["ApiResponse_TokenCreated"]>>,
   Expect<Equal<Operation<"/api/tokens/{tokenId}", "delete">, operations["deleteApiToken"]>>,
   Expect<Equal<ResponseData<operations["deleteApiToken"]>, Schemas["ApiResponse_Message"]>>,
+  Expect<Equal<Operation<"/api/tokens/{tokenId}", "patch">, operations["updateApiToken"]>>,
+  Expect<Equal<ResponseData<operations["updateApiToken"]>, Schemas["ApiResponse_TokenUpdated"]>>,
 ];

@@ -7,6 +7,12 @@
     "deleteDisk": { "method": "DELETE", "path": "/api/disks/{id}", "retry": "connect", "response": "ApiResponse_Empty" },
     "addDiskUser": { "method": "POST", "path": "/api/disks/{id}/users", "retry": "connect", "request": "DiskUser", "response": "ApiResponse_AuthorizedUser" },
     "removeDiskUser": { "method": "DELETE", "path": "/api/disks/{id}/users/{userType}", "retry": "connect", "response": "ApiResponse_Message" },
+    "updateDiskUser": { "method": "PATCH", "path": "/api/disks/{id}/users/{userType}", "retry": "transient", "request": "inline", "response": "ApiResponse_AuthorizedUser" },
+    "listDiskAcl": { "method": "GET", "path": "/api/disks/{id}/acl", "retry": "transient", "response": "ApiResponse_AclEntries" },
+    "createDiskAclEntry": { "method": "POST", "path": "/api/disks/{id}/acl", "retry": "connect", "request": "AclEntryInput", "response": "ApiResponse_AclEntry" },
+    "getDiskAclEntry": { "method": "GET", "path": "/api/disks/{id}/acl/{aclId}", "retry": "transient", "response": "ApiResponse_AclEntry" },
+    "replaceDiskAclEntry": { "method": "PUT", "path": "/api/disks/{id}/acl/{aclId}", "retry": "transient", "request": "AclEntryInput", "response": "ApiResponse_AclEntry" },
+    "deleteDiskAclEntry": { "method": "DELETE", "path": "/api/disks/{id}/acl/{aclId}", "retry": "connect", "response": "ApiResponse_AclEntryDeleted" },
     "listDelegations": { "method": "GET", "path": "/api/disks/{id}/delegations", "retry": "transient", "response": "ApiResponse_Delegations" },
     "revokeDelegation": { "method": "POST", "path": "/api/disks/{id}/revoke-delegation", "retry": "connect", "request": "RevokeDelegationRequest", "response": "ApiResponse_Message" },
     "createBranch": { "method": "POST", "path": "/api/disks/{id}/branches", "retry": "transient", "request": "CreateBranchRequest", "response": "BranchApiResponse" },
@@ -44,6 +50,7 @@
     "setSandboxTimeout": { "method": "POST", "path": "/api/sandboxes/{sid}/timeout", "retry": "transient", "request": "SandboxTimeoutRequest", "response": "ApiResponse_Sandbox" },
     "listApiTokens": { "method": "GET", "path": "/api/tokens", "retry": "transient", "response": "ApiResponse_TokenList" },
     "createApiToken": { "method": "POST", "path": "/api/tokens", "retry": "connect", "request": "CreateApiTokenRequest", "response": "ApiResponse_TokenCreated" },
-    "deleteApiToken": { "method": "DELETE", "path": "/api/tokens/{tokenId}", "retry": "connect", "response": "ApiResponse_Message" }
+    "deleteApiToken": { "method": "DELETE", "path": "/api/tokens/{tokenId}", "retry": "connect", "response": "ApiResponse_Message" },
+    "updateApiToken": { "method": "PATCH", "path": "/api/tokens/{tokenId}", "retry": "transient", "request": "inline", "response": "ApiResponse_TokenUpdated" }
   }
 }

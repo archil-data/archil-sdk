@@ -12,6 +12,7 @@ from . import _operations as ops
 from ._exec import completed_exec
 from ._http import BodyType, _Transport
 from ._models import (
+    AclEntry,
     AuthorizedUser,
     Branch,
     CompletedMultipartUpload,
@@ -71,7 +72,11 @@ async def stream_disk_exec(exec_stream: Optional[ExecStream], disk_id: str, **op
     where a non-streamed exec mounts it and where the command starts."""
     if exec_stream is None:
         raise RuntimeError("A streamed exec needs a disk from an Archil client")
-    return await exec_stream(disks={"": disk_id}, **options)
+    from ._archil import ExecMountSpec
+
+    auth_tags = options.pop("auth_tags", None)
+    disk = disk_id if auth_tags is None else ExecMountSpec(disk=disk_id, auth_tags=auth_tags)
+    return await exec_stream(disks={"": disk}, **options)
 
 
 # Headers the S3 gateway accepts to set POSIX mode/owner on newly created
@@ -273,6 +278,62 @@ class _Disk:
             self._transport, id=self.id, user_type=user_type, params={"identifier": identifier}
         )
 
+    async def set_user_auth_tags(
+        self, user_type: Literal["token", "awssts", "s3"], identifier: str, auth_tags: list[str]
+    ) -> AuthorizedUser:
+        """Replace the ACL tags a credential mounts with, on a disk with ACLs
+        enabled. Nothing else about the credential changes, and its mounts adopt
+        the new tags without remounting. Only an API key with the ``root`` tag
+        may set tags it does not hold. An empty list clears them."""
+        data = (
+            await ops.update_disk_user(
+                self._transport,
+                id=self.id,
+                user_type=user_type,
+                params={"identifier": identifier},
+                body={"authTags": auth_tags},
+            )
+        )["data"]
+        return AuthorizedUser.from_json(data)
+
+    async def list_acl_entries(self) -> list[AclEntry]:
+        """List the entries of this disk's ACL, in no particular order. Fails with
+        a 400 on a disk created without an ACL, and on a branch, which shares its
+        root disk's ACL."""
+        data = (await ops.list_disk_acl(self._transport, id=self.id))["data"]
+        return [AclEntry.from_json(e) for e in data.get("entries") or []]
+
+    async def get_acl_entry(self, acl_id: str) -> AclEntry:
+        data = (await ops.get_disk_acl_entry(self._transport, id=self.id, acl_id=acl_id))["data"]
+        return AclEntry.from_json(data)
+
+    async def create_acl_entry(self, path: str, mode: str, *, tags: Optional[list[str]] = None) -> AclEntry:
+        """Add an entry to this disk's ACL: the ``mode`` (letters from ``l`` list,
+        ``r`` read, ``d`` delete or rename, ``w`` write) which credentials holding
+        every one of ``tags`` get at ``path`` and below, until a more specific
+        path says otherwise. Without ``tags`` it applies to everyone. Fails with
+        a 409 if an entry already has the path and tags."""
+        data = (
+            await ops.create_disk_acl_entry(
+                self._transport, id=self.id, body={"path": path, "tags": tags or [], "mode": mode}
+            )
+        )["data"]
+        return AclEntry.from_json(data)
+
+    async def replace_acl_entry(
+        self, acl_id: str, path: str, mode: str, *, tags: Optional[list[str]] = None
+    ) -> AclEntry:
+        """Replace every field of an ACL entry but its ``acl_id``."""
+        data = (
+            await ops.replace_disk_acl_entry(
+                self._transport, id=self.id, acl_id=acl_id, body={"path": path, "tags": tags or [], "mode": mode}
+            )
+        )["data"]
+        return AclEntry.from_json(data)
+
+    async def delete_acl_entry(self, acl_id: str) -> None:
+        await ops.delete_disk_acl_entry(self._transport, id=self.id, acl_id=acl_id)
+
     async def create_token(self, nickname: str) -> AuthorizedUser:
         """Create a token user and return it, including the one-time ``token`` and
         its ``identifier``. The token is shown exactly once."""
@@ -290,13 +351,14 @@ class _Disk:
         ttl: Optional[str] = None,
         expires_at: Optional[str] = None,
         read_only: Optional[bool] = None,
+        auth_tags: Optional[list[str]] = None,
     ) -> AuthorizedUser:
         """Create an S3 access key pair for this disk's S3 API and return it,
         including the one-time ``s3_secret_key``. The keys reach the whole disk,
         read-write unless ``read_only`` is set, so keep them server-side and give
         browsers presigned URLs."""
         user = await self.add_user(
-            S3User(nickname=nickname, ttl=ttl, expires_at=expires_at, read_only=read_only)
+            S3User(nickname=nickname, ttl=ttl, expires_at=expires_at, read_only=read_only, auth_tags=auth_tags)
         )
         if not user.s3_access_key_id or not user.s3_secret_key or not user.identifier:
             raise RuntimeError("Server did not return generated S3 credentials")
@@ -430,6 +492,7 @@ class _Disk:
         vcpu_count: Optional[int] = None,
         mem_size_mib: Optional[int] = None,
         network: Optional[SandboxNetwork] = None,
+        auth_tags: Optional[list[str]] = None,
         stream: Literal[False] = False,
     ) -> ExecResult: ...
 
@@ -444,6 +507,7 @@ class _Disk:
         vcpu_count: Optional[int] = None,
         mem_size_mib: Optional[int] = None,
         network: Optional[SandboxNetwork] = None,
+        auth_tags: Optional[list[str]] = None,
         cwd: Optional[str] = None,
         env: Optional[dict[str, str]] = None,
         terminal: Union[bool, SandboxTerminal] = False,
@@ -460,6 +524,7 @@ class _Disk:
         vcpu_count: Optional[int] = None,
         mem_size_mib: Optional[int] = None,
         network: Optional[SandboxNetwork] = None,
+        auth_tags: Optional[list[str]] = None,
         stream: bool = False,
         cwd: Optional[str] = None,
         env: Optional[dict[str, str]] = None,
@@ -477,7 +542,10 @@ class _Disk:
         Without either, the command runs in Archil's exec image.
         ``vcpu_count`` (1-32, default 2) and ``mem_size_mib`` (256-65536,
         default 4096) size the VM. ``network`` sets an egress policy (not
-        available on free plans).
+        available on free plans). ``auth_tags`` are the ACL tags to mount the
+        disk with, on a disk with ACLs enabled; without them the mount gets the
+        API key's own tags, and only a key with the ``root`` tag may name tags
+        it does not hold.
 
         With ``stream=True``, returns once the command has started, with the
         handle ``sandbox.run()`` returns: iterate its ``output()``, send it
@@ -494,6 +562,7 @@ class _Disk:
                 vcpu_count=vcpu_count,
                 mem_size_mib=mem_size_mib,
                 network=network,
+                auth_tags=auth_tags,
                 cwd=cwd,
                 env=env,
                 terminal=terminal,
@@ -512,6 +581,7 @@ class _Disk:
                     mem_size_mib=mem_size_mib,
                     network=network,
                 ),
+                **({} if auth_tags is None else {"authTags": auth_tags}),
                 "command": command,
             },
         )

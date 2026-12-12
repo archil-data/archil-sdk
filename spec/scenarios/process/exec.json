@@ -16,8 +16,9 @@
             "drain_on_pause": ["db.example.com"]
           },
           "mounts": [
-            { "key": "data", "diskId": "dsk-0123456789abcdef", "subdirectory": "sub", "readOnly": true, "conditional": true, "queueMs": 500, "checkoutPaths": ["a/b"] },
-            { "key": "", "diskId": "dsk-fedcba9876543210" }
+            { "key": "data", "diskId": "dsk-0123456789abcdef", "subdirectory": "sub", "readOnly": true, "conditional": true, "queueMs": 500, "checkoutPaths": ["a/b"], "authTags": ["reader"] },
+            { "key": "", "diskId": "dsk-fedcba9876543210" },
+            { "key": "scratch", "diskId": "dsk-0000000000000001", "authTags": [] }
           ]
         },
         "expect": {
@@ -49,9 +50,11 @@
                       "readOnly": true,
                       "conditional": true,
                       "queueMs": "500",
-                      "checkoutPaths": ["a/b"]
+                      "checkoutPaths": ["a/b"],
+                      "authTags": { "tags": ["reader"] }
                     },
-                    { "diskId": "dsk-fedcba9876543210", "path": "/mnt/archil" }
+                    { "diskId": "dsk-fedcba9876543210", "path": "/mnt/archil" },
+                    { "diskId": "dsk-0000000000000001", "path": "/mnt/archil/scratch", "authTags": {} }
                   ]
                 }
               }

@@ -592,7 +592,13 @@ def test_create_sandbox_with_mounts(archil, router):
             "read_only": False,
             "conditional": True,
         },
-        {"disk_id": "dsk-0000000000000001", "path": "/mnt/models", "read_only": True, "conditional": False},
+        {
+            "disk_id": "dsk-0000000000000001",
+            "path": "/mnt/models",
+            "read_only": True,
+            "conditional": False,
+            "auth_tags": ["reader"],
+        },
     ]
     router.set(lambda request: ok_envelope(sandbox_json(mounts=mounts_json)))
 
@@ -603,7 +609,7 @@ def test_create_sandbox_with_mounts(archil, router):
         mounts=[
             SandboxMountSpec(disk="dsk-0123456789abcdef", path="/mnt/archil", queue_ms=5000),
             SandboxMountSpec(disk=disk, path="/workspace", subdirectory="repo", conditional=True),
-            SandboxMountSpec(disk="dsk-0000000000000001", path="/mnt/models", read_only=True),
+            SandboxMountSpec(disk="dsk-0000000000000001", path="/mnt/models", read_only=True, auth_tags=["reader"]),
         ],
     )
 
@@ -616,7 +622,7 @@ def test_create_sandbox_with_mounts(archil, router):
     assert sandbox.mounts == [
         SandboxMount(disk_id="dsk-0123456789abcdef", path="/mnt/archil", queue_ms=5000),
         SandboxMount(disk_id=disk.id, path="/workspace", conditional=True, subdirectory="repo"),
-        SandboxMount(disk_id="dsk-0000000000000001", path="/mnt/models", read_only=True),
+        SandboxMount(disk_id="dsk-0000000000000001", path="/mnt/models", read_only=True, auth_tags=["reader"]),
     ]
 
 

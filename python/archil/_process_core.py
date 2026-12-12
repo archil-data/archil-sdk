@@ -84,8 +84,8 @@ def exec_sandbox(
     """The exec endpoint's VM for an exec's options. Raises before anything is sent if they conflict.
 
     ``mounts`` are dicts of ``key`` (under /mnt/archil) and ``disk_id``, and
-    optionally ``subdirectory``, ``read_only``, ``conditional``, ``queue_ms`` and
-    ``checkout_paths``. ``egress`` is an egress policy as ``SandboxEgressPolicy.to_json()`` spells it.
+    optionally ``subdirectory``, ``read_only``, ``conditional``, ``queue_ms``,
+    ``checkout_paths`` and ``auth_tags``. ``egress`` is an egress policy as ``SandboxEgressPolicy.to_json()`` spells it.
     """
     if base_image is not None and image_id is not None:
         raise state_error(messages.exec_images_exclusive)
@@ -100,6 +100,8 @@ def exec_sandbox(
                 "conditional": mount.get("conditional") or False,
                 "queue_ms": mount.get("queue_ms"),
                 "checkout_paths": mount.get("checkout_paths") or [],
+                # Absent takes the API key's own tags; an empty list asks for none.
+                "auth_tags": None if mount.get("auth_tags") is None else {"tags": mount["auth_tags"]},
             }
             for mount in mounts
         ],

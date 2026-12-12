@@ -12,11 +12,24 @@ import {
   getDisk,
   listApiKeys,
   listDisks,
+  setApiKeyAuthTags,
 } from "../index.js";
-import type { CreateDiskRequest, MountResponse, AuthorizedUser, ConnectedClient } from "../types.js";
+import type { AclEntry, AclEntryInput, CreateDiskRequest, MountResponse, AuthorizedUser, ConnectedClient } from "../types.js";
 import type { Disk } from "../disk.js";
 
-const DISK_COMMANDS = ["list", "get", "create", "delete", "exec", "grep", "api-keys", "profile", "help"];
+const DISK_COMMANDS = ["list", "get", "create", "delete", "exec", "grep", "acl", "api-keys", "profile", "help"];
+
+/** A comma-separated tag list; the empty string is no tags. */
+function parseTags(value: string): string[] {
+  return value.split(",").map((tag) => tag.trim()).filter((tag) => tag !== "");
+}
+
+function aclTable(entries: AclEntry[]): string {
+  return renderTable(
+    entries.map((entry) => [entry.aclId, entry.path, entry.mode === "" ? "-" : entry.mode, entry.tags.join(",")]),
+    ["acl id", "path", "mode", "tags"],
+  );
+}
 
 /**
  * Adds the disk commands to `command`. Credentials come from the global
@@ -167,9 +180,14 @@ export function addDiskCommands(command: Command, credentialsFrom: Command, { le
   command
     .command("create <name>")
     .description("Create a new disk")
-    .action(async (name: string) => {
+    .option(
+      "--acl <json>",
+      'Enable ACLs with these entries, a JSON list such as \'[{"path":"/","tags":[],"mode":"lr"}]\'. ACLs cannot be enabled later',
+    )
+    .action(async (name: string, opts: { acl?: string }) => {
       try {
-        const result = await ui.step(`Creating disk ${name}`, () => createDisk({ name } as CreateDiskRequest), `Created disk ${ui.style.bold(name)}`);
+        const acl = opts.acl === undefined ? undefined : (JSON.parse(opts.acl) as AclEntryInput[]);
+        const result = await ui.step(`Creating disk ${name}`, () => createDisk({ name, acl } as CreateDiskRequest), `Created disk ${ui.style.bold(name)}`);
         console.log(`Created disk ${result.disk.organization}/${result.disk.name}`);
         console.log(`  id:     ${result.disk.id}`);
         console.log(`  status: ${result.disk.status}`);
@@ -202,10 +220,11 @@ export function addDiskCommands(command: Command, credentialsFrom: Command, { le
   command
     .command("exec <id|name> <command...>")
     .description("Run a command in a container with the disk mounted, return stdout/stderr/exit code (accepts a disk id or name)")
-    .action(async (idOrName: string, cmd: string[]) => {
+    .option("--auth-tags <tags>", "ACL tags to mount the disk with, comma-separated (default: the API key's own)", parseTags)
+    .action(async (idOrName: string, cmd: string[], opts: { authTags?: string[] }) => {
       try {
         const d = await resolveDisk(idOrName);
-        const result = await ui.step(`Running in ${d.name}`, () => d.exec(cmd.join(" ")), (ran) => `Ran in ${d.name} (exit ${ran.exitCode})`);
+        const result = await ui.step(`Running in ${d.name}`, () => d.exec(cmd.join(" "), { authTags: opts.authTags }), (ran) => `Ran in ${d.name} (exit ${ran.exitCode})`);
         if (result.stdout) process.stdout.write(result.stdout);
         if (result.stderr) process.stderr.write(result.stderr);
         process.exit(result.exitCode);
@@ -318,6 +337,66 @@ export function addDiskCommands(command: Command, credentialsFrom: Command, { le
       },
     );
 
+  const acl = command.command("acl").description("Manage a disk's ACL: what credentials with given tags may do under a path");
+  const modeHelp = "letters from l (list), r (read), d (delete or rename), w (write); '' grants nothing";
+
+  acl
+    .command("list <id|name>")
+    .description("List a disk's ACL entries")
+    .option("-o, --output <format>", "Output format: table | json", "table")
+    .action(async (idOrName: string, opts: { output: string }) => {
+      try {
+        const entries = await (await resolveDisk(idOrName)).listAclEntries();
+        if (opts.output === "json") {
+          console.log(JSON.stringify(entries, null, 2));
+        } else if (entries.length === 0) {
+          console.log("No ACL entries.");
+        } else {
+          console.log(aclTable(entries));
+        }
+      } catch (err) {
+        fail(err);
+      }
+    });
+
+  acl
+    .command("add <id|name> <path> <mode>")
+    .description(`Add an ACL entry. <mode>: ${modeHelp}`)
+    .option("--tags <tags>", "Tags a credential must all hold for the entry to apply, comma-separated (default: everyone)", parseTags)
+    .action(async (idOrName: string, path: string, mode: string, opts: { tags?: string[] }) => {
+      try {
+        const entry = await (await resolveDisk(idOrName)).createAclEntry({ path, mode, tags: opts.tags ?? [] });
+        console.log(aclTable([entry]));
+      } catch (err) {
+        fail(err);
+      }
+    });
+
+  acl
+    .command("replace <id|name> <aclId> <path> <mode>")
+    .description(`Replace an ACL entry's path, tags and mode. <mode>: ${modeHelp}`)
+    .option("--tags <tags>", "Tags a credential must all hold for the entry to apply, comma-separated (default: everyone)", parseTags)
+    .action(async (idOrName: string, aclId: string, path: string, mode: string, opts: { tags?: string[] }) => {
+      try {
+        const entry = await (await resolveDisk(idOrName)).replaceAclEntry(aclId, { path, mode, tags: opts.tags ?? [] });
+        console.log(aclTable([entry]));
+      } catch (err) {
+        fail(err);
+      }
+    });
+
+  acl
+    .command("delete <id|name> <aclId>")
+    .description("Delete an ACL entry")
+    .action(async (idOrName: string, aclId: string) => {
+      try {
+        await (await resolveDisk(idOrName)).deleteAclEntry(aclId);
+        console.log(`Deleted ACL entry ${aclId}`);
+      } catch (err) {
+        fail(err);
+      }
+    });
+
   const keys = command.command("api-keys").description("Manage Archil API keys (account-level credentials)");
 
   keys
@@ -343,15 +422,28 @@ export function addDiskCommands(command: Command, credentialsFrom: Command, { le
     .command("create <name>")
     .description("Create a new API key (the key value is shown once)")
     .option("--description <description>", "Optional description")
-    .action(async (name: string, opts: { description?: string }) => {
+    .option("--auth-tags <tags>", "ACL tags the key acts with on disks with ACLs enabled, comma-separated", parseTags)
+    .action(async (name: string, opts: { description?: string; authTags?: string[] }) => {
       try {
-        const k = await createApiKey({ name, description: opts.description });
+        const k = await createApiKey({ name, description: opts.description, authTags: opts.authTags });
         console.log(`Created API key ${name} (${k.id ?? "?"})`);
         if (k.token) {
           console.log("");
           console.log("API key value (save this — it cannot be retrieved again):");
           console.log(`  ${k.token}`);
         }
+      } catch (err) {
+        fail(err);
+      }
+    });
+
+  keys
+    .command("set-auth-tags <id> <tags>")
+    .description("Replace the ACL tags an API key acts with, comma-separated ('' clears them)")
+    .action(async (id: string, tags: string) => {
+      try {
+        const saved = await setApiKeyAuthTags(id, parseTags(tags));
+        console.log(`API key ${id} now has ${saved.length === 0 ? "no ACL tags" : `ACL tags ${saved.join(",")}`}`);
       } catch (err) {
         fail(err);
       }

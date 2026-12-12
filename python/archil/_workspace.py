@@ -74,6 +74,7 @@ class _Mount:
     conditional: bool = False
     queue_ms: Optional[int] = None
     checkout_paths: Optional[List[str]] = None
+    auth_tags: Optional[List[str]] = None
 
 
 class _Workspace:
@@ -109,11 +110,12 @@ class _Workspace:
             )
         queue_ms: Optional[int] = None
         checkout_paths: Optional[List[str]] = None
+        auth_tags: Optional[List[str]] = None
         if isinstance(disk, ExecMountSpec):
             d, read_only, subdirectory, conditional = (
                 disk.disk, disk.read_only, disk.subdirectory, disk.conditional
             )
-            queue_ms, checkout_paths = disk.queue_ms, disk.checkout_paths
+            queue_ms, checkout_paths, auth_tags = disk.queue_ms, disk.checkout_paths, disk.auth_tags
         else:
             d, read_only, subdirectory, conditional = disk, False, None, False
         if isinstance(d, str):
@@ -128,6 +130,7 @@ class _Workspace:
             conditional=conditional,
             queue_ms=queue_ms,
             checkout_paths=checkout_paths,
+            auth_tags=auth_tags,
         )
         return self
 
@@ -499,6 +502,7 @@ class _Workspace:
                 or entry.conditional
                 or entry.queue_ms is not None
                 or entry.checkout_paths is not None
+                or entry.auth_tags is not None
             ):
                 disks[name] = ExecMountSpec(
                     disk=entry.disk,
@@ -507,6 +511,7 @@ class _Workspace:
                     conditional=entry.conditional,
                     queue_ms=entry.queue_ms,
                     checkout_paths=entry.checkout_paths,
+                    auth_tags=entry.auth_tags,
                 )
             else:
                 disks[name] = entry.disk
