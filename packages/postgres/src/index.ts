@@ -198,10 +198,19 @@ export class PostgresClient {
 
   async #waitUntilRunning(id: string, deadline: number): Promise<InstanceWire> {
     for (;;) {
-      const wire = await this.#request<InstanceWire>(
-        "GET",
-        `/api/app-instances/${encodeURIComponent(id)}`,
-      );
+      const signal = AbortSignal.timeout(Math.max(1, deadline - Date.now()));
+      let wire: InstanceWire;
+      try {
+        wire = await this.#request<InstanceWire>(
+          "GET",
+          `/api/app-instances/${encodeURIComponent(id)}`,
+          undefined,
+          signal,
+        );
+      } catch (err) {
+        if (signal.aborted) throw readyTimeout(id, "did not report its status");
+        throw err;
+      }
       if (wire.status === "running") return wire;
       if (Date.now() >= deadline)
         throw readyTimeout(id, `was still ${wire.status}`);
@@ -209,9 +218,15 @@ export class PostgresClient {
     }
   }
 
-  async #request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  async #request<T>(
+    method: string,
+    path: string,
+    body?: unknown,
+    signal?: AbortSignal,
+  ): Promise<T> {
     const response = await this.#fetch(`${this.#baseUrl}${path}`, {
       method,
+      signal,
       headers: {
         authorization: `Bearer ${this.#apiKey}`,
         ...(body === undefined ? {} : { "content-type": "application/json" }),

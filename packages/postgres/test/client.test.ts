@@ -108,6 +108,24 @@ describe("PostgresClient", () => {
     expect(probes).toBe(3);
   });
 
+  it("times out when a status request never answers", async () => {
+    const fetchFn = async (input: string | URL | Request, init?: RequestInit) => {
+      if (init?.method === "POST")
+        return Response.json({ success: true, data: instance("pending", plain) });
+      return new Promise<Response>((_, reject) =>
+        init?.signal?.addEventListener("abort", () => reject(init.signal?.reason)),
+      );
+    };
+    const client = new PostgresClient({
+      apiKey: "key",
+      baseUrl: "https://api.test",
+      fetch: fetchFn as typeof fetch,
+    });
+    const err = await client.create({ name: "orders", timeoutMs: 50 }).catch((e) => e);
+    expect(err).toBeInstanceOf(ArchilPostgresError);
+    expect(err.code).toBe("timeout");
+  });
+
   it("asks for the password on get and leaves it out of list", async () => {
     const { client, calls } = api([
       (req) =>
