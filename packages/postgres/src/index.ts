@@ -6,8 +6,6 @@ const REGION_URLS: Readonly<Record<string, string>> = {
 };
 
 const PORT = 443;
-const DEFAULT_READY_TIMEOUT_MS = 120_000;
-const READY_POLL_MS = 500;
 
 export interface PostgresOptions {
   /** Defaults to the ARCHIL_API_KEY environment variable. */
@@ -26,10 +24,6 @@ export type DatabaseStatus =
 export interface CreateDatabaseOptions {
   /** Unique among the account's databases: 1-63 letters, digits, `-` or `_`. */
   name?: string;
-  /** Resolve once the database is running (default), or as soon as it exists. */
-  waitUntilReady?: boolean;
-  /** How long to wait for the database to run. Defaults to 2 minutes. */
-  timeoutMs?: number;
 }
 
 export class ArchilPostgresError extends Error {
@@ -141,17 +135,7 @@ export class PostgresClient {
         name: opts.name,
       },
     );
-    if (opts.waitUntilReady === false)
-      return new PostgresDatabase(created, this);
-
-    const deadline = Date.now() + (opts.timeoutMs ?? DEFAULT_READY_TIMEOUT_MS);
-    const running = await this.#waitUntilRunning(created.id, deadline);
-    // The create response is the only one besides getDatabase that carries the password.
-    const db = new PostgresDatabase(
-      { ...running, outputs: { ...running.outputs, ...created.outputs } },
-      this,
-    );
-    return db;
+    return new PostgresDatabase(created, this);
   }
 
   async get(id: string): Promise<PostgresDatabase> {
@@ -182,37 +166,9 @@ export class PostgresClient {
     }
   }
 
-  async #waitUntilRunning(id: string, deadline: number): Promise<InstanceWire> {
-    for (;;) {
-      const signal = deadlineSignal(deadline);
-      let wire: InstanceWire;
-      try {
-        wire = await this.#request<InstanceWire>(
-          "GET",
-          `/api/app-instances/${encodeURIComponent(id)}`,
-          undefined,
-          signal,
-        );
-      } catch (err) {
-        if (signal?.aborted) throw readyTimeout(id, "did not report its status");
-        throw err;
-      }
-      if (wire.status === "running") return wire;
-      if (Date.now() >= deadline)
-        throw readyTimeout(id, `was still ${wire.status}`);
-      await sleep(READY_POLL_MS);
-    }
-  }
-
-  async #request<T>(
-    method: string,
-    path: string,
-    body?: unknown,
-    signal?: AbortSignal,
-  ): Promise<T> {
+  async #request<T>(method: string, path: string, body?: unknown): Promise<T> {
     const response = await this.#fetch(`${this.#baseUrl}${path}`, {
       method,
-      signal,
       headers: {
         authorization: `Bearer ${this.#apiKey}`,
         ...(body === undefined ? {} : { "content-type": "application/json" }),
@@ -255,7 +211,10 @@ function client(): PostgresClient {
   return defaultClient;
 }
 
-/** Creates a database and, unless `waitUntilReady` is false, waits until it is running. */
+/**
+ * Creates a database and returns without waiting for it to start: the first
+ * connection waits until it accepts connections.
+ */
 export function createDatabase(
   opts?: CreateDatabaseOptions,
 ): Promise<PostgresDatabase> {
@@ -270,25 +229,6 @@ export function getDatabase(id: string): Promise<PostgresDatabase> {
 /** Lists the account's databases, oldest first, without their passwords. */
 export function listDatabases(): Promise<PostgresDatabase[]> {
   return client().list();
-}
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-// AbortSignal.timeout takes whole milliseconds up to 2^32 - 1; a later
-// deadline needs no signal.
-function deadlineSignal(deadline: number): AbortSignal | undefined {
-  const ms = Math.max(1, Math.ceil(deadline - Date.now()));
-  return ms <= 0xffff_ffff ? AbortSignal.timeout(ms) : undefined;
-}
-
-function readyTimeout(id: string, state: string): ArchilPostgresError {
-  return new ArchilPostgresError(
-    `Database ${id} ${state} when the wait for it ran out`,
-    408,
-    "timeout",
-  );
 }
 
 function envVar(name: string): string | undefined {

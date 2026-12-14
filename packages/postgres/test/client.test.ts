@@ -44,9 +44,8 @@ const plain = {
 };
 
 describe("PostgresClient", () => {
-  it("waits until the database runs and keeps the password from the create response", async () => {
-    let gets = 0;
-    const { client, calls } = api([
+  it("returns the created database with its password after one request", async () => {
+    const { calls, client } = api([
       (req) =>
         req.method === "POST"
           ? Response.json(
@@ -57,47 +56,15 @@ describe("PostgresClient", () => {
               { status: 201 },
             )
           : undefined,
-      (req) =>
-        req.method === "GET"
-          ? Response.json({
-              success: true,
-              data: instance(++gets < 2 ? "pending" : "running", plain),
-            })
-          : undefined,
     ]);
 
     const db = await client.create({ name: "orders" });
 
-    expect(db.status).toBe("running");
-    expect(db.password).toBe("p@ss/word");
+    expect(db.status).toBe("pending");
     expect(db.connectionString).toBe(
       "postgresql://postgres:p%40ss%2Fword@db.example.test:443/postgres?sslmode=verify-full",
     );
-    expect(calls).toEqual([
-      "POST /api/apps/postgres/instances",
-      "GET /api/app-instances/app-1",
-      "GET /api/app-instances/app-1",
-    ]);
-  });
-
-  it("times out when a status request never answers", async () => {
-    const fetchFn = async (input: string | URL | Request, init?: RequestInit) => {
-      if (init?.method === "POST")
-        return Response.json({ success: true, data: instance("pending", plain) });
-      return new Promise<Response>((_, reject) =>
-        init?.signal?.addEventListener("abort", () => reject(init.signal?.reason)),
-      );
-    };
-    const client = new PostgresClient({
-      apiKey: "key",
-      baseUrl: "https://api.test",
-      fetch: fetchFn as typeof fetch,
-    });
-    for (const timeoutMs of [50, 50.5]) {
-      const err = await client.create({ name: "orders", timeoutMs }).catch((e) => e);
-      expect(err).toBeInstanceOf(ArchilPostgresError);
-      expect(err.code).toBe("timeout");
-    }
+    expect(calls).toEqual(["POST /api/apps/postgres/instances"]);
   });
 
   it("asks for the password on get and leaves it out of list", async () => {
