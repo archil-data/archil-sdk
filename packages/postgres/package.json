@@ -1,8 +1,7 @@
 {
   "name": "@archildata/postgres",
   "version": "0.0.0",
-  "private": true,
-  "description": "Serverless Postgres databases on Archil disks",
+  "description": "Serverless Postgres databases on Archil, for the disk package",
   "keywords": [
     "archil",
     "postgres",
@@ -33,11 +32,16 @@
     "build": "tsdown",
     "dev": "tsdown --watch",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "release": "sh ../../scripts/release/npm.sh"
+  },
+  "peerDependencies": {
+    "disk": "workspace:*"
   },
   "devDependencies": {
     "@types/node": "^20.19.33",
     "@types/pg": "^8.15.6",
+    "disk": "workspace:*",
     "pg": "^8.16.3",
     "tsdown": "catalog:",
     "typescript": "catalog:",

@@ -30,6 +30,15 @@
       "import": "./dist/index.mjs",
       "require": "./dist/index.cjs"
     },
+    "./internal/apps": {
+      "types": "./dist/internal/apps.d.mts",
+      "node": {
+        "import": "./dist/node/internal/apps.mjs",
+        "require": "./dist/node/internal/apps.cjs"
+      },
+      "import": "./dist/internal/apps.mjs",
+      "require": "./dist/internal/apps.cjs"
+    },
     "./internal/tools": {
       "types": "./dist/internal/tools.d.mts",
       "node": {

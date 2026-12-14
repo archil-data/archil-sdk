@@ -214,24 +214,9 @@ export type {
   ExecRequest,
 } from "./types.js";
 
-// Module-level Archil instance backing the top-level convenience functions.
-// Defaults to env-based config (ARCHIL_API_KEY, ARCHIL_REGION); call configure()
-// to pass options explicitly or to swap credentials mid-process.
+import { defaultClient as archil } from "./default-client.js";
 
-let _options: ArchilOptions | undefined;
-let _instance: Archil | undefined;
-
-export function configure(options: ArchilOptions): void {
-  _options = options;
-  _instance = undefined;
-}
-
-function archil(): Archil {
-  if (!_instance) {
-    _instance = new Archil(_options);
-  }
-  return _instance;
-}
+export { configure } from "./default-client.js";
 
 export function createDisk(req: CreateDiskRequest): Promise<CreateDiskResult> {
   return archil().disks.create(req);
