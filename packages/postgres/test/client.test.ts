@@ -3,10 +3,7 @@ import { ArchilPostgresError, PostgresClient } from "../src/index.js";
 
 type Route = (req: Request) => Response | undefined;
 
-function api(
-  routes: Route[],
-  answersStartup: () => Promise<boolean> = async () => true,
-) {
+function api(routes: Route[]) {
   const calls: string[] = [];
   const fetchFn = async (input: string | URL | Request, init?: RequestInit) => {
     const req = new Request(input, init);
@@ -28,7 +25,6 @@ function api(
       apiKey: "key",
       baseUrl: "https://api.test",
       fetch: fetchFn as typeof fetch,
-      answersStartup,
     }),
   };
 }
@@ -82,30 +78,6 @@ describe("PostgresClient", () => {
       "GET /api/app-instances/app-1",
       "GET /api/app-instances/app-1",
     ]);
-  });
-
-  it("waits until Postgres answers a handshake after the server reports running", async () => {
-    let probes = 0;
-    const { client } = api(
-      [
-        (req) =>
-          req.method === "POST"
-            ? Response.json(
-                {
-                  success: true,
-                  data: instance("pending", { ...plain, password: "pw" }),
-                },
-                { status: 201 },
-              )
-            : undefined,
-        () =>
-          Response.json({ success: true, data: instance("running", plain) }),
-      ],
-      async () => ++probes >= 3,
-    );
-
-    await client.create();
-    expect(probes).toBe(3);
   });
 
   it("times out when a status request never answers", async () => {

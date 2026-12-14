@@ -1,6 +1,3 @@
-import { connect as netConnect } from "node:net";
-import { connect as tlsConnect } from "node:tls";
-
 const REGION_URLS: Readonly<Record<string, string>> = {
   "aws-us-east-1": "https://control.green.us-east-1.aws.prod.archil.com",
   "aws-us-west-2": "https://control.green.us-west-2.aws.prod.archil.com",
@@ -21,11 +18,6 @@ export interface PostgresOptions {
   baseUrl?: string;
   /** Replaces the global fetch. */
   fetch?: typeof fetch;
-  /** @internal Replaces the check that a database answers a Postgres handshake. */
-  answersStartup?: (
-    db: PostgresDatabase,
-    timeoutMs: number,
-  ) => Promise<boolean>;
 }
 
 export type DatabaseStatus =
@@ -34,9 +26,9 @@ export type DatabaseStatus =
 export interface CreateDatabaseOptions {
   /** Unique among the account's databases: 1-63 letters, digits, `-` or `_`. */
   name?: string;
-  /** Resolve once the database accepts connections (default), or as soon as it exists. */
+  /** Resolve once the database is running (default), or as soon as it exists. */
   waitUntilReady?: boolean;
-  /** How long to wait for the database to accept connections. Defaults to 2 minutes. */
+  /** How long to wait for the database to run. Defaults to 2 minutes. */
   timeoutMs?: number;
 }
 
@@ -113,10 +105,6 @@ export class PostgresClient {
   readonly #apiKey: string;
   readonly #baseUrl: string;
   readonly #fetch: typeof fetch;
-  readonly #answersStartup: (
-    db: PostgresDatabase,
-    timeoutMs: number,
-  ) => Promise<boolean>;
 
   constructor(opts: PostgresOptions = {}) {
     const apiKey = opts.apiKey ?? envVar("ARCHIL_API_KEY");
@@ -143,7 +131,6 @@ export class PostgresClient {
     this.#apiKey = apiKey;
     this.#baseUrl = baseUrl.replace(/\/$/, "");
     this.#fetch = opts.fetch ?? fetch;
-    this.#answersStartup = opts.answersStartup ?? answersStartup;
   }
 
   async create(opts: CreateDatabaseOptions = {}): Promise<PostgresDatabase> {
@@ -164,7 +151,6 @@ export class PostgresClient {
       { ...running, outputs: { ...running.outputs, ...created.outputs } },
       this,
     );
-    await waitUntilAcceptingConnections(db, deadline, this.#answersStartup);
     return db;
   }
 
@@ -269,7 +255,7 @@ function client(): PostgresClient {
   return defaultClient;
 }
 
-/** Creates a database and, unless `waitUntilReady` is false, waits until it accepts connections. */
+/** Creates a database and, unless `waitUntilReady` is false, waits until it is running. */
 export function createDatabase(
   opts?: CreateDatabaseOptions,
 ): Promise<PostgresDatabase> {
@@ -303,61 +289,6 @@ function readyTimeout(id: string, state: string): ArchilPostgresError {
     408,
     "timeout",
   );
-}
-
-// A new database's server reports running before Postgres finishes its first
-// start. Postgres is ready once it answers a startup message with an
-// authentication request ('R').
-async function waitUntilAcceptingConnections(
-  db: PostgresDatabase,
-  deadline: number,
-  answers: (db: PostgresDatabase, timeoutMs: number) => Promise<boolean>,
-): Promise<void> {
-  for (;;) {
-    if (await answers(db, Math.max(1, deadline - Date.now()))) return;
-    if (Date.now() >= deadline)
-      throw readyTimeout(db.id, "did not accept connections");
-    await sleep(READY_POLL_MS);
-  }
-}
-
-function answersStartup(
-  db: PostgresDatabase,
-  timeoutMs: number,
-): Promise<boolean> {
-  return new Promise((resolve) => {
-    const socket = netConnect({ host: db.host, port: db.port });
-    let secure: ReturnType<typeof tlsConnect> | undefined;
-    const finish = (ready: boolean) => {
-      clearTimeout(timer);
-      secure?.destroy();
-      socket.destroy();
-      resolve(ready);
-    };
-    const timer = setTimeout(() => finish(false), timeoutMs);
-    socket.on("error", () => finish(false));
-    socket.on("close", () => finish(false));
-    socket.once("connect", () => socket.write(SSL_REQUEST));
-    socket.once("data", (reply) => {
-      if (reply[0] !== 0x53 /* S */) return finish(false);
-      secure = tlsConnect({ socket, servername: db.host });
-      secure.on("error", () => finish(false));
-      secure.once("secureConnect", () =>
-        secure!.write(startupMessage(db.username, db.database)),
-      );
-      secure.once("data", (message) => finish(message[0] === 0x52 /* R */));
-    });
-  });
-}
-
-const SSL_REQUEST = Buffer.from([0, 0, 0, 8, 0x04, 0xd2, 0x16, 0x2f]);
-
-function startupMessage(user: string, database: string): Buffer {
-  const body = Buffer.from(`user\0${user}\0database\0${database}\0\0`);
-  const header = Buffer.alloc(8);
-  header.writeInt32BE(8 + body.length, 0);
-  header.writeInt32BE(196608, 4);
-  return Buffer.concat([header, body]);
 }
 
 function envVar(name: string): string | undefined {
