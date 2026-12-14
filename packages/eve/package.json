@@ -1,6 +1,6 @@
 {
   "name": "@archildata/eve",
-  "version": "0.0.37",
+  "version": "0.0.38",
   "description": "Archil filesystem adapter for eve",
   "keywords": [
     "archil",

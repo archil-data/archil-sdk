@@ -1,5 +1,13 @@
 # @archildata/ai-sdk
 
+## 0.0.38
+
+### Patch Changes
+
+- Updated dependencies [ebf7202]
+- Updated dependencies [172ceea]
+  - disk@1.21.0
+
 ## 0.0.37
 
 ### Patch Changes
