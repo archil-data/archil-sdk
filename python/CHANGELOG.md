@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.28.0
+
+### Minor Changes
+
+- ebf7202: Run [serverless networked applications](https://docs.archil.com/disks/services) on your disk with `disk.services`. Services pause automatically after a period of inactivity and wake on the next connection. You pay for compute only while a service is active. Disk storage is billed separately.
+  
+  Start with a preset template such as `disk.services.postgres("db")` or bring your own image. Template methods return a handle with typed settings, generated credentials, and methods to update or delete the service.
+- 172ceea: Run sandbox processes as a user other than root. `sandbox.run()` and `sandbox.exec()` take `user` (`name`, `uid`, `name:group` or `uid:gid`, looked up in the sandbox image), and `sandbox run` takes `--user`. Without `user`, a process runs as the image's `USER`, or root when the image sets none; pass `user: "root"` to run as root.
+
 ## 0.27.0
 
 ### Minor Changes
