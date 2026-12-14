@@ -16,6 +16,13 @@ import {
   type ClientFrame,
 } from "@archildata/api-types/process";
 
+vi.mock("undici", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("undici")>()),
+  WebSocket: function (url: string, init?: { protocols?: string | string[] }) {
+    return new globalThis.WebSocket(url, init?.protocols);
+  },
+}));
+
 const now = "2026-07-22T12:00:00Z";
 const nowDate = new Date(now);
 

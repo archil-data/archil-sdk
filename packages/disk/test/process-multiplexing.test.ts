@@ -12,6 +12,13 @@ import type { ApiClient } from "../src/client.js";
 import { INITIAL_WINDOW } from "../src/process-core.js";
 import { RECEIVE_WINDOW } from "../src/generated/process-spec.js";
 
+vi.mock("undici", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("undici")>()),
+  WebSocket: function (url: string, init?: { protocols?: string | string[] }) {
+    return new globalThis.WebSocket(url, init?.protocols);
+  },
+}));
+
 const OPENING_GRANT = RECEIVE_WINDOW - INITIAL_WINDOW;
 
 class RuntimeSocket extends EventTarget {
