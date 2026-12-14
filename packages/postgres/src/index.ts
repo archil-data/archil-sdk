@@ -198,7 +198,7 @@ export class PostgresClient {
 
   async #waitUntilRunning(id: string, deadline: number): Promise<InstanceWire> {
     for (;;) {
-      const signal = AbortSignal.timeout(Math.max(1, deadline - Date.now()));
+      const signal = deadlineSignal(deadline);
       let wire: InstanceWire;
       try {
         wire = await this.#request<InstanceWire>(
@@ -208,7 +208,7 @@ export class PostgresClient {
           signal,
         );
       } catch (err) {
-        if (signal.aborted) throw readyTimeout(id, "did not report its status");
+        if (signal?.aborted) throw readyTimeout(id, "did not report its status");
         throw err;
       }
       if (wire.status === "running") return wire;
@@ -288,6 +288,13 @@ export function listDatabases(): Promise<PostgresDatabase[]> {
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+// AbortSignal.timeout takes whole milliseconds up to 2^32 - 1; a later
+// deadline needs no signal.
+function deadlineSignal(deadline: number): AbortSignal | undefined {
+  const ms = Math.max(1, Math.ceil(deadline - Date.now()));
+  return ms <= 0xffff_ffff ? AbortSignal.timeout(ms) : undefined;
 }
 
 function readyTimeout(id: string, state: string): ArchilPostgresError {

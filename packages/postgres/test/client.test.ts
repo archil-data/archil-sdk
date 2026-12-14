@@ -121,9 +121,11 @@ describe("PostgresClient", () => {
       baseUrl: "https://api.test",
       fetch: fetchFn as typeof fetch,
     });
-    const err = await client.create({ name: "orders", timeoutMs: 50 }).catch((e) => e);
-    expect(err).toBeInstanceOf(ArchilPostgresError);
-    expect(err.code).toBe("timeout");
+    for (const timeoutMs of [50, 50.5]) {
+      const err = await client.create({ name: "orders", timeoutMs }).catch((e) => e);
+      expect(err).toBeInstanceOf(ArchilPostgresError);
+      expect(err.code).toBe("timeout");
+    }
   });
 
   it("asks for the password on get and leaves it out of list", async () => {
