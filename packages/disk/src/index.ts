@@ -84,6 +84,19 @@ export type {
   SandboxFileWriter,
 } from "./sandbox-files.js";
 
+export type { DiskServiceTemplateParams, TemplateOptions, TemplateSecrets } from "./generated/service-templates.js";
+export { DiskServices } from "./disk-services.js";
+export type {
+  DiskService,
+  DiskServiceMount,
+  DiskServiceTemplateId,
+  TemplateService,
+  DiskServiceToken,
+  CreatedDiskServiceToken,
+  InstallDiskServiceOptions,
+  UpdateDiskServiceOptions,
+} from "./disk-services.js";
+
 export { Disk, DiskMultipart, effectiveUploadPartSize } from "./disk.js";
 export type {
   MountOptions,

@@ -5,6 +5,7 @@
 //     from spec/http.json: how control-plane requests are retried.
 //   packages/disk/src/generated/operations.ts  and  python/archil/_operations.py
 //     from spec/operations.json: one function per control-plane call, with its policy.
+//   Template params and the sync/async Python install overloads from spec/disk-service-templates.json.
 // It also checks that both SDKs pin the same version of the generated API types:
 // @archildata/api-types in packages/disk, archil-api-types in python. The archil
 // repo releases the two together at one version, from one schema.
@@ -203,7 +204,191 @@ function operationsPy() {
   return lines.join("\n").replace(/\n{3,}/g, "\n\n\n");
 }
 
+const templateSpec = "spec/disk-service-templates.json";
+const templates = JSON.parse(readFileSync(join(root, templateSpec), "utf8"));
+const templateName = id =>
+  ({ clickhouse: "ClickHouse", fileserver: "FileServer" }[id] ?? id[0].toUpperCase() + id.slice(1));
+
+function parameterTypes(type) {
+  let tsType, pyType;
+  if (Array.isArray(type)) {
+    const choices = type.map(value => JSON.stringify(value));
+    tsType = choices.join(" | ");
+    pyType = `Literal[${choices.join(", ")}]`;
+  } else if (type === "bool") {
+    tsType = "boolean";
+    pyType = "bool";
+  } else if (type === "string" || type === "secret") {
+    tsType = "string";
+    pyType = "str";
+  } else {
+    throw new Error(`Unknown type in ${templateSpec}: ${type}`);
+  }
+  return { tsType, pyType };
+}
+
+// Convenience methods use the same parameter keys as install(), with native
+// spellings and separate types for the credentials returned by the service.
+const camelCase = name => name.replace(/_([a-z])/g, (_, c) => c.toUpperCase());
+
+function templateHelpers() {
+  const ts = [
+    header("//", templateSpec),
+    'import type { DiskServiceTemplateId, TemplateService } from "../disk-services.js";',
+    "",
+  ];
+  const py = [
+    header("#", templateSpec),
+    "from __future__ import annotations",
+    "",
+    "from typing import Literal",
+    "",
+    "from . import service_templates",
+    "from ._disk_services import _DiskServicesBase, _TemplateService",
+    "",
+    "",
+    "class _DiskServices(_DiskServicesBase):",
+    '    """Start with a preset template or use install for a custom image."""',
+  ];
+  const stubs = [
+    header("#", templateSpec),
+    "from typing import Literal, Protocol",
+    "",
+    "from . import service_templates",
+    "from ._wrapped import TemplateService",
+  ];
+  const methods = [];
+  const pyMethods = [];
+  const secretClasses = [];
+  const secretMap = [];
+  ts.push("export type TemplateOptions = {");
+  for (const [id, fields] of Object.entries(templates)) {
+    const name = templateName(id);
+    const method = name[0].toLowerCase() + name.slice(1);
+    const pyMethod = snake(method);
+    const secretFields = Object.keys(fields).filter(key => fields[key] === "secret");
+    const kwargs = [];
+    ts.push(`  ${id}: {`);
+    for (const [key, type] of Object.entries(fields)) {
+      const { tsType, pyType } = parameterTypes(type);
+      ts.push(`    ${camelCase(key)}?: ${tsType};`);
+      kwargs.push(`${key}: ${pyType} | None = None`);
+    }
+    ts.push("  };");
+    const secretKeys = secretFields.map(key => camelCase(key) + "?: string").join("; ");
+    secretMap.push(`  ${id}: ${secretKeys ? `{ ${secretKeys} }` : "{}"};`);
+    methods.push(
+      "",
+      `  ${method}(name: string, options: TemplateOptions["${id}"] & { wait?: boolean } = {}): Promise<TemplateService<"${id}">> {`,
+      `    return this.installTemplate(name, "${id}", options);`,
+      "  }",
+    );
+
+    secretClasses.push("", "", "@dataclass(frozen=True, repr=False)", `class ${name}Secrets:`);
+    if (secretFields.length) {
+      for (const key of secretFields) secretClasses.push(`    ${key}: str | None = None`);
+    } else {
+      secretClasses.push("    pass");
+    }
+    const params = kwargs.join(", ");
+    const install = `name: str, *, ${params}, wait: bool | None = None`;
+    py.push(
+      "",
+      `    async def ${pyMethod}(self, ${install}) -> _TemplateService:`,
+      `        params = {${Object.keys(fields).map(key => `"${key}": ${key}`).join(", ")}}`,
+      `        return await self._install_template(name, "${id}", params, wait, service_templates.${name}Secrets)`,
+    );
+    for (const [action, args] of [["Install", install], ["Update", `*, ${params}`]]) {
+      stubs.push(
+        "", "",
+        `class _${action}${name}(Protocol):`,
+        `    def __call__(self, /, ${args}) -> ${name}Service: ...`,
+        `    async def aio(self, /, ${args}) -> ${name}Service: ...`,
+      );
+    }
+    stubs.push("", "", `class ${name}Service(TemplateService):`,
+      `    update: _Update${name}`,
+      "    @property",
+      `    def params(self) -> service_templates.${name}Settings: ...`,
+      "    @property",
+      `    def secrets(self) -> service_templates.${name}Secrets: ...`,
+    );
+    pyMethods.push(`    ${pyMethod}: _Install${name}`);
+  }
+  ts.push("};", "", "export type TemplateSecrets = {", ...secretMap, "};", "",
+    "export abstract class ServiceTemplates {",
+    "  protected abstract installTemplate<T extends DiskServiceTemplateId>(",
+    "    name: string, template: T, options: TemplateOptions[T] & { wait?: boolean },",
+    "  ): Promise<TemplateService<T>>;",
+    ...methods, "}", "",
+  );
+  stubs.push("", "", "class TemplateMethods:", ...pyMethods, "");
+  return {
+    secretClasses,
+    helpers: ts.join("\n"),
+    "python/archil/_template_services.py": py.join("\n") + "\n",
+    "python/archil/_template_methods.pyi": stubs.join("\n"),
+  };
+}
+
+function templateTypes() {
+  const { secretClasses, helpers, ...files } = templateHelpers();
+  const ts = [helpers, "export type DiskServiceTemplateParams = {"];
+  const py = [header("#", templateSpec), "from dataclasses import dataclass", "from typing import Literal, TypedDict"];
+  for (const [id, fields] of Object.entries(templates)) {
+    ts.push(`  ${id}: {`);
+    const name = templateName(id);
+    const settings = [], credentials = [];
+    for (const [key, type] of Object.entries(fields)) {
+      const { tsType, pyType } = parameterTypes(type);
+      ts.push(`    ${key}?: ${tsType};`);
+      (type === "secret" ? credentials : settings).push(`    ${key}: ${pyType}`);
+    }
+    py.push("", "", `class ${name}Settings(TypedDict, total=False):`, ...(settings.length ? settings : ["    pass"]));
+    py.push("", "", `class ${name}Params(${name}Settings, total=False):`, ...(credentials.length ? credentials : ["    pass"]));
+    ts.push("  };");
+  }
+  ts.push("};");
+  py.push(...secretClasses);
+  return {
+    ...files,
+    "packages/disk/src/generated/service-templates.ts": ts.join("\n") + "\n",
+    "python/archil/service_templates.py": py.join("\n") + "\n",
+  };
+}
+
+// A plain str fallback would silently accept invalid params on every literal.
+function installProtocol() {
+  const lines = [
+    header("#", templateSpec),
+    "from typing import Literal, Protocol, overload",
+    "from archil_api_types.schemas import DiskServiceMount",
+    "from . import service_templates",
+    "from ._disk_services import DiskService",
+    "", "",
+    "class InstallDiskService(Protocol):",
+  ];
+  const signatures = Object.keys(templates).map(id =>
+    `template: Literal["${id}"], params: service_templates.${templateName(id)}Params | None = None`
+  );
+  for (const image of ["base_image", "image_id"]) {
+    signatures.push(
+      `${image}: str, port: int, command: list[str] | None = None, args: list[str] | None = None, ` +
+      "working_dir: str | None = None, env: dict[str, str] | None = None, mounts: list[DiskServiceMount] | None = None, " +
+      'auth_mode: Literal["public", "token"] | None = None, stop_signal: str | None = None, stop_timeout_seconds: int | None = None'
+    );
+  }
+  for (const method of ["def __call__", "async def aio"]) {
+    for (const signature of signatures) {
+      lines.push("    @overload", `    ${method}(self, /, name: str, *, ${signature}, wait: bool | None = None) -> DiskService: ...`, "");
+    }
+  }
+  return lines.join("\n");
+}
+
 const outputs = {
+  ...templateTypes(),
+  "python/archil/_service_install.pyi": installProtocol(),
   "packages/disk/src/generated/process-spec.ts": typescript(),
   "python/archil/_process_spec.py": python(),
   "packages/disk/src/generated/http-spec.ts": constantsTs(httpSpec.constants, "spec/http.json"),

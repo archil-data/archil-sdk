@@ -44,6 +44,14 @@ types.
 4. Run both: `pnpm --filter disk exec vitest run test/http-scenarios.test.ts`
    and `cd python && uv run pytest tests/test_http_scenarios.py`.
 
+## Updating service templates
+
+Define each preset’s parameter names and types in
+`disk-service-templates.json`. For enum parameters, use the array of options.
+Run `pnpm generate:spec` to regenerate the template methods, parameter and
+credential types, and Python sync and async signatures. The SDK sends only supplied params,
+so defaults and generated secrets stay with the service.
+
 ## Changing process behavior
 
 1. Write the case in `scenarios/process/` first.

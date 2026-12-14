@@ -1,0 +1,33 @@
+{
+  "clickhouse": {
+    "auth_mode": ["token", "public"],
+    "password": "secret",
+    "data_directory": "string"
+  },
+  "fileserver": {
+    "auth_mode": ["token", "public"],
+    "directory": "string",
+    "browse": "bool"
+  },
+  "meilisearch": {
+    "auth_mode": ["token", "public"],
+    "master_key": "secret",
+    "data_directory": "string"
+  },
+  "postgres": {
+    "database": "string",
+    "username": "string",
+    "password": "secret",
+    "data_directory": "string"
+  },
+  "qdrant": {
+    "auth_mode": ["token", "public"],
+    "api_key": "secret",
+    "data_directory": "string"
+  },
+  "redis": {
+    "password": "secret",
+    "append_only": "bool",
+    "data_directory": "string"
+  }
+}

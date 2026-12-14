@@ -48,6 +48,38 @@ async def revoke_delegation(transport: _Transport, *, id: str | int, body: schem
     return cast("schemas.ApiResponseMessage", await transport.call_operation("POST", f"/api/disks/{_segment(id)}/revoke-delegation", retry="connect", wait_for_capacity=False if wait_for_capacity is None else wait_for_capacity, params=params, json=body, headers=headers))
 
 
+async def install_disk_service(transport: _Transport, *, id: str | int, body: schemas.CreateDiskServiceRequest, params: Optional[dict[str, Any]] = None, headers: Optional[dict[str, str]] = None, wait_for_capacity: Optional[bool] = None) -> schemas.DiskServiceApiResponse:
+    return cast("schemas.DiskServiceApiResponse", await transport.call_operation("POST", f"/api/disks/{_segment(id)}/services", retry="connect", wait_for_capacity=False if wait_for_capacity is None else wait_for_capacity, params=params, json=body, headers=headers))
+
+
+async def list_disk_services(transport: _Transport, *, id: str | int, params: Optional[dict[str, Any]] = None, headers: Optional[dict[str, str]] = None, wait_for_capacity: Optional[bool] = None) -> schemas.DiskServiceListApiResponse:
+    return cast("schemas.DiskServiceListApiResponse", await transport.call_operation("GET", f"/api/disks/{_segment(id)}/services", retry="transient", wait_for_capacity=False if wait_for_capacity is None else wait_for_capacity, params=params, json=None, headers=headers))
+
+
+async def get_disk_service(transport: _Transport, *, id: str | int, service_id: str | int, params: Optional[dict[str, Any]] = None, headers: Optional[dict[str, str]] = None, wait_for_capacity: Optional[bool] = None) -> schemas.DiskServiceApiResponse:
+    return cast("schemas.DiskServiceApiResponse", await transport.call_operation("GET", f"/api/disks/{_segment(id)}/services/{_segment(service_id)}", retry="transient", wait_for_capacity=False if wait_for_capacity is None else wait_for_capacity, params=params, json=None, headers=headers))
+
+
+async def update_disk_service(transport: _Transport, *, id: str | int, service_id: str | int, body: schemas.UpdateDiskServiceRequest, params: Optional[dict[str, Any]] = None, headers: Optional[dict[str, str]] = None, wait_for_capacity: Optional[bool] = None) -> schemas.DiskServiceApiResponse:
+    return cast("schemas.DiskServiceApiResponse", await transport.call_operation("PATCH", f"/api/disks/{_segment(id)}/services/{_segment(service_id)}", retry="connect", wait_for_capacity=False if wait_for_capacity is None else wait_for_capacity, params=params, json=body, headers=headers))
+
+
+async def delete_disk_service(transport: _Transport, *, id: str | int, service_id: str | int, params: Optional[dict[str, Any]] = None, headers: Optional[dict[str, str]] = None, wait_for_capacity: Optional[bool] = None) -> None:
+    await transport.call_operation("DELETE", f"/api/disks/{_segment(id)}/services/{_segment(service_id)}", retry="connect", wait_for_capacity=False if wait_for_capacity is None else wait_for_capacity, params=params, json=None, headers=headers)
+
+
+async def create_disk_service_token(transport: _Transport, *, id: str | int, service_id: str | int, body: schemas.CreateDiskServiceTokenRequest, params: Optional[dict[str, Any]] = None, headers: Optional[dict[str, str]] = None, wait_for_capacity: Optional[bool] = None) -> schemas.DiskServiceTokenCreatedApiResponse:
+    return cast("schemas.DiskServiceTokenCreatedApiResponse", await transport.call_operation("POST", f"/api/disks/{_segment(id)}/services/{_segment(service_id)}/tokens", retry="connect", wait_for_capacity=False if wait_for_capacity is None else wait_for_capacity, params=params, json=body, headers=headers))
+
+
+async def list_disk_service_tokens(transport: _Transport, *, id: str | int, service_id: str | int, params: Optional[dict[str, Any]] = None, headers: Optional[dict[str, str]] = None, wait_for_capacity: Optional[bool] = None) -> schemas.DiskServiceTokenListApiResponse:
+    return cast("schemas.DiskServiceTokenListApiResponse", await transport.call_operation("GET", f"/api/disks/{_segment(id)}/services/{_segment(service_id)}/tokens", retry="transient", wait_for_capacity=False if wait_for_capacity is None else wait_for_capacity, params=params, json=None, headers=headers))
+
+
+async def delete_disk_service_token(transport: _Transport, *, id: str | int, service_id: str | int, token_id: str | int, params: Optional[dict[str, Any]] = None, headers: Optional[dict[str, str]] = None, wait_for_capacity: Optional[bool] = None) -> None:
+    await transport.call_operation("DELETE", f"/api/disks/{_segment(id)}/services/{_segment(service_id)}/tokens/{_segment(token_id)}", retry="connect", wait_for_capacity=False if wait_for_capacity is None else wait_for_capacity, params=params, json=None, headers=headers)
+
+
 async def create_branch(transport: _Transport, *, id: str | int, body: schemas.CreateBranchRequest, params: Optional[dict[str, Any]] = None, headers: Optional[dict[str, str]] = None, wait_for_capacity: Optional[bool] = None) -> schemas.BranchApiResponse:
     return cast("schemas.BranchApiResponse", await transport.call_operation("POST", f"/api/disks/{_segment(id)}/branches", retry="transient", wait_for_capacity=False if wait_for_capacity is None else wait_for_capacity, params=params, json=body, headers=headers))
 

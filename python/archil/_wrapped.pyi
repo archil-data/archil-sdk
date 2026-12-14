@@ -1,8 +1,11 @@
 import archil._archil
+import archil._disk_services
 import archil._http
 import archil._models
 import archil._process_core
 import archil._sandbox_desktop
+import archil._service_install
+import archil._template_methods
 import archil._workspace
 import archil.agent_tools._toolset
 import archil.git._wrapped
@@ -484,6 +487,126 @@ class Multipart:
     list_uploads: __list_uploads_spec
 
 
+class TemplateService:
+    @property
+    def data(self) -> archil._disk_services.DiskService: ...
+    @property
+    def id(self) -> str: ...
+    @property
+    def name(self) -> str: ...
+    @property
+    def hostname(self) -> str: ...
+    @property
+    def template(self) -> str | None: ...
+    @property
+    def port(self) -> int: ...
+    @property
+    def status(self) -> str: ...
+    @property
+    def auth_mode(self) -> typing.Literal["public", "token"]: ...
+    @property
+    def params(self) -> typing.Mapping[str, object]: ...
+
+    class __create_token_spec(typing_extensions.Protocol):
+        def __call__(self, /, *, ttl: str | None = None) -> archil._disk_services.CreatedDiskServiceToken: ...
+        async def aio(self, /, *, ttl: str | None = None) -> archil._disk_services.CreatedDiskServiceToken: ...
+
+    create_token: __create_token_spec
+
+    class __list_tokens_spec(typing_extensions.Protocol):
+        def __call__(self, /) -> list[archil._disk_services.DiskServiceToken]: ...
+        async def aio(self, /) -> list[archil._disk_services.DiskServiceToken]: ...
+
+    list_tokens: __list_tokens_spec
+
+    class __delete_token_spec(typing_extensions.Protocol):
+        def __call__(self, /, token_id: str) -> None: ...
+        async def aio(self, /, token_id: str) -> None: ...
+
+    delete_token: __delete_token_spec
+
+    class __delete_spec(typing_extensions.Protocol):
+        def __call__(self, /) -> None: ...
+        async def aio(self, /) -> None: ...
+
+    delete: __delete_spec
+
+
+class DiskServices(archil._template_methods.TemplateMethods):
+    """Services installed on a single disk. Use .aio for asynchronous calls."""
+    def __init__(self, transport: archil._http._Transport, disk_id: str) -> None:
+        ...
+
+    install: archil._service_install.InstallDiskService
+
+    class __get_spec(typing_extensions.Protocol):
+        def __call__(self, /, service_id: str) -> archil._disk_services.DiskService:
+            ...
+
+        async def aio(self, /, service_id: str) -> archil._disk_services.DiskService:
+            ...
+
+    get: __get_spec
+
+    class __update_spec(typing_extensions.Protocol):
+        def __call__(self, /, service_id: str, *, params: typing.Mapping[str, typing.Any] | None = None, base_image: str | None = None, image_id: str | None = None, command: list[str] | None = None, args: list[str] | None = None, working_dir: str | None = None, env: dict[str, str] | None = None, port: int | None = None, auth_mode: typing.Literal['public', 'token'] | None = None, stop_signal: str | None = None, stop_timeout_seconds: int | None = None) -> archil._disk_services.DiskService:
+            """Change only the supplied fields. For templates, supply only params."""
+            ...
+
+        async def aio(self, /, service_id: str, *, params: typing.Mapping[str, typing.Any] | None = None, base_image: str | None = None, image_id: str | None = None, command: list[str] | None = None, args: list[str] | None = None, working_dir: str | None = None, env: dict[str, str] | None = None, port: int | None = None, auth_mode: typing.Literal['public', 'token'] | None = None, stop_signal: str | None = None, stop_timeout_seconds: int | None = None) -> archil._disk_services.DiskService:
+            """Change only the supplied fields. For templates, supply only params."""
+            ...
+
+    update: __update_spec
+
+    class __delete_spec(typing_extensions.Protocol):
+        def __call__(self, /, service_id: str) -> None:
+            ...
+
+        async def aio(self, /, service_id: str) -> None:
+            ...
+
+    delete: __delete_spec
+
+    class __create_token_spec(typing_extensions.Protocol):
+        def __call__(self, /, service_id: str, *, ttl: str | None = None) -> archil._disk_services.CreatedDiskServiceToken:
+            """Omit ttl for a token that lasts until revoked, or pass a duration such as "24h"."""
+            ...
+
+        async def aio(self, /, service_id: str, *, ttl: str | None = None) -> archil._disk_services.CreatedDiskServiceToken:
+            """Omit ttl for a token that lasts until revoked, or pass a duration such as "24h"."""
+            ...
+
+    create_token: __create_token_spec
+
+    class __list_tokens_spec(typing_extensions.Protocol):
+        def __call__(self, /, service_id: str) -> list[archil._disk_services.DiskServiceToken]:
+            ...
+
+        async def aio(self, /, service_id: str) -> list[archil._disk_services.DiskServiceToken]:
+            ...
+
+    list_tokens: __list_tokens_spec
+
+    class __delete_token_spec(typing_extensions.Protocol):
+        def __call__(self, /, service_id: str, token_id: str) -> None:
+            ...
+
+        async def aio(self, /, service_id: str, token_id: str) -> None:
+            ...
+
+    delete_token: __delete_token_spec
+
+    class __list_spec(typing_extensions.Protocol):
+        def __call__(self, /) -> list[archil._disk_services.DiskService]:
+            ...
+
+        async def aio(self, /) -> list[archil._disk_services.DiskService]:
+            ...
+
+    list: __list_spec
+
+
 class Disk:
     """A single Archil disk. Per-disk operations are methods here, mirroring the
     JS SDK. A ``Disk`` also doubles as an S3-compatible bucket — read, write,
@@ -675,6 +798,10 @@ class Disk:
             ...
 
     revoke_delegation: __revoke_delegation_spec
+
+    @property
+    def services(self) -> DiskServices:
+        ...
 
     class __create_branch_spec(typing_extensions.Protocol):
         def __call__(self, /, name: str, from_checkpoint: str, *, from_branch: str | None = None, idempotency_key: str | None = None) -> archil._models.Branch:

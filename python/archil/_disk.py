@@ -9,6 +9,7 @@ from typing import Any, AsyncIterator, Awaitable, Callable, List, Literal, Optio
 from xml.etree.ElementTree import ParseError
 
 from . import _operations as ops
+from ._template_services import _DiskServices
 from ._exec import completed_exec
 from ._http import BodyType, _Transport
 from ._models import (
@@ -317,6 +318,10 @@ class _Disk:
             id=self.id,
             body={"clientId": delegation.client_id, "inodeId": delegation.inode_id},
         )
+
+    @property
+    def services(self) -> _DiskServices:
+        return _DiskServices(self._transport, self.id)
 
     async def create_branch(
         self,
