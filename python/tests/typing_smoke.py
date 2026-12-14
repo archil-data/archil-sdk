@@ -6,6 +6,8 @@ models, or a list/Sequence variance change) fails CI instead of shipping broken
 types to users. Runtime is never executed; only static analysis matters here.
 """
 
+# mypy: warn-unused-ignores
+
 import asyncio
 from typing import Optional
 import archil
@@ -172,6 +174,13 @@ def sync_usage() -> None:
     delegations: list[Delegation] = d.list_delegations()
     if delegations:
         d.revoke_delegation(delegations[0])
+    params = archil.service_templates.PostgresParams(database="orders")
+    db = d.services.install("db", template="postgres", params=params)
+    d.services.update(db.id, params=params)
+    d.services.install("web", base_image="nginx", port=80)
+    d.services.install("db", template="postgress")  # type: ignore[call-overload]
+    d.services.install("db", template="postgres", params={"browse": True})  # type: ignore[call-overload]
+    d.services.install("db", template="postgres", port=80)  # type: ignore[call-overload]
     branch: Branch = d.create_branch("work", "cp1", from_branch="base")
     _branch_fs: str = branch.filesystem_id
     branches: list[Branch] = d.list_branches()
@@ -250,6 +259,9 @@ async def async_usage() -> None:
         delegations: list[Delegation] = await d.list_delegations.aio()
         if delegations:
             await d.revoke_delegation.aio(delegations[0])
+        await d.services.install.aio("files", template="fileserver", params={"auth_mode": "token", "browse": False})
+        await d.services.install.aio("files", template="fileserver", params={"auth_mode": "invalid"})  # type: ignore[call-overload]
+        await d.services.install.aio("cache", template="redis", params={"append_only": "no"})  # type: ignore[call-overload]
         abranch: Branch = await d.create_branch.aio("work", "cp1", idempotency_key="6ba7b810-9dad-11d1-80b4-00c04fd430c8")
         abranches: list[Branch] = await d.list_branches.aio()
         _ = abranches
@@ -344,3 +356,17 @@ def _unused() -> None:
     agent_tools_usage()
     git_usage()
     asyncio.run(git_async_usage())
+
+
+async def service_handles(disk: archil.Disk) -> None:
+    db = disk.services.postgres("db", database="app", data_directory="orders")
+    password: str | None = db.secrets.password
+    files = await disk.services.file_server.aio("files", auth_mode="token")
+    changed = await files.update.aio(browse=False)
+    access = changed.create_token(ttl="1h")
+    await changed.delete_token.aio(access.id)
+    disk.services.redis("cache", append_only=False)
+    disk.services.postgres("db", browse=False)  # type: ignore[call-arg]
+    await changed.update.aio(password=password)  # type: ignore[call-arg]
+    _ = changed.secrets.password  # type: ignore[attr-defined]
+    _ = db.params["password"]  # type: ignore[typeddict-item]

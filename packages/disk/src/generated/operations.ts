@@ -42,6 +42,38 @@ export function revokeDelegation(client: ApiClient, init: CallInit<operations["r
   return callOperation(client, {retry: "connect"}, init, options, (i) => client.POST("/api/disks/{id}/revoke-delegation", i)) as Promise<Schemas["ApiResponse_Message"]>;
 }
 
+export function installDiskService(client: ApiClient, init: CallInit<operations["installDiskService"]>, options?: CallOptions): Promise<Schemas["DiskServiceApiResponse"]> {
+  return callOperation(client, {retry: "connect"}, init, options, (i) => client.POST("/api/disks/{id}/services", i)) as Promise<Schemas["DiskServiceApiResponse"]>;
+}
+
+export function listDiskServices(client: ApiClient, init: CallInit<operations["listDiskServices"]>, options?: CallOptions): Promise<Schemas["DiskServiceListApiResponse"]> {
+  return callOperation(client, {retry: "transient"}, init, options, (i) => client.GET("/api/disks/{id}/services", i)) as Promise<Schemas["DiskServiceListApiResponse"]>;
+}
+
+export function getDiskService(client: ApiClient, init: CallInit<operations["getDiskService"]>, options?: CallOptions): Promise<Schemas["DiskServiceApiResponse"]> {
+  return callOperation(client, {retry: "transient"}, init, options, (i) => client.GET("/api/disks/{id}/services/{service_id}", i)) as Promise<Schemas["DiskServiceApiResponse"]>;
+}
+
+export function updateDiskService(client: ApiClient, init: CallInit<operations["updateDiskService"]>, options?: CallOptions): Promise<Schemas["DiskServiceApiResponse"]> {
+  return callOperation(client, {retry: "connect"}, init, options, (i) => client.PATCH("/api/disks/{id}/services/{service_id}", i)) as Promise<Schemas["DiskServiceApiResponse"]>;
+}
+
+export function deleteDiskService(client: ApiClient, init: CallInit<operations["deleteDiskService"]>, options?: CallOptions): Promise<void> {
+  return callOperation(client, {retry: "connect"}, init, options, (i) => client.DELETE("/api/disks/{id}/services/{service_id}", i)) as Promise<void>;
+}
+
+export function createDiskServiceToken(client: ApiClient, init: CallInit<operations["createDiskServiceToken"]>, options?: CallOptions): Promise<Schemas["DiskServiceTokenCreatedApiResponse"]> {
+  return callOperation(client, {retry: "connect"}, init, options, (i) => client.POST("/api/disks/{id}/services/{service_id}/tokens", i)) as Promise<Schemas["DiskServiceTokenCreatedApiResponse"]>;
+}
+
+export function listDiskServiceTokens(client: ApiClient, init: CallInit<operations["listDiskServiceTokens"]>, options?: CallOptions): Promise<Schemas["DiskServiceTokenListApiResponse"]> {
+  return callOperation(client, {retry: "transient"}, init, options, (i) => client.GET("/api/disks/{id}/services/{service_id}/tokens", i)) as Promise<Schemas["DiskServiceTokenListApiResponse"]>;
+}
+
+export function deleteDiskServiceToken(client: ApiClient, init: CallInit<operations["deleteDiskServiceToken"]>, options?: CallOptions): Promise<void> {
+  return callOperation(client, {retry: "connect"}, init, options, (i) => client.DELETE("/api/disks/{id}/services/{service_id}/tokens/{token_id}", i)) as Promise<void>;
+}
+
 export function createBranch(client: ApiClient, init: CallInit<operations["createBranch"]>, options?: CallOptions): Promise<Schemas["BranchApiResponse"]> {
   return callOperation(client, {retry: "transient"}, init, options, (i) => client.POST("/api/disks/{id}/branches", i)) as Promise<Schemas["BranchApiResponse"]>;
 }
@@ -206,6 +238,23 @@ export type OperationChecks = [
   Expect<Equal<Operation<"/api/disks/{id}/revoke-delegation", "post">, operations["revokeDelegation"]>>,
   Expect<Equal<JsonBody<operations["revokeDelegation"]>, Schemas["RevokeDelegationRequest"]>>,
   Expect<Equal<ResponseData<operations["revokeDelegation"]>, Schemas["ApiResponse_Message"]>>,
+  Expect<Equal<Operation<"/api/disks/{id}/services", "post">, operations["installDiskService"]>>,
+  Expect<Equal<JsonBody<operations["installDiskService"]>, Schemas["CreateDiskServiceRequest"]>>,
+  Expect<Equal<ResponseData<operations["installDiskService"]>, Schemas["DiskServiceApiResponse"]>>,
+  Expect<Equal<Operation<"/api/disks/{id}/services", "get">, operations["listDiskServices"]>>,
+  Expect<Equal<ResponseData<operations["listDiskServices"]>, Schemas["DiskServiceListApiResponse"]>>,
+  Expect<Equal<Operation<"/api/disks/{id}/services/{service_id}", "get">, operations["getDiskService"]>>,
+  Expect<Equal<ResponseData<operations["getDiskService"]>, Schemas["DiskServiceApiResponse"]>>,
+  Expect<Equal<Operation<"/api/disks/{id}/services/{service_id}", "patch">, operations["updateDiskService"]>>,
+  Expect<Equal<JsonBody<operations["updateDiskService"]>, Schemas["UpdateDiskServiceRequest"]>>,
+  Expect<Equal<ResponseData<operations["updateDiskService"]>, Schemas["DiskServiceApiResponse"]>>,
+  Expect<Equal<Operation<"/api/disks/{id}/services/{service_id}", "delete">, operations["deleteDiskService"]>>,
+  Expect<Equal<Operation<"/api/disks/{id}/services/{service_id}/tokens", "post">, operations["createDiskServiceToken"]>>,
+  Expect<Equal<JsonBody<operations["createDiskServiceToken"]>, Schemas["CreateDiskServiceTokenRequest"]>>,
+  Expect<Equal<ResponseData<operations["createDiskServiceToken"]>, Schemas["DiskServiceTokenCreatedApiResponse"]>>,
+  Expect<Equal<Operation<"/api/disks/{id}/services/{service_id}/tokens", "get">, operations["listDiskServiceTokens"]>>,
+  Expect<Equal<ResponseData<operations["listDiskServiceTokens"]>, Schemas["DiskServiceTokenListApiResponse"]>>,
+  Expect<Equal<Operation<"/api/disks/{id}/services/{service_id}/tokens/{token_id}", "delete">, operations["deleteDiskServiceToken"]>>,
   Expect<Equal<Operation<"/api/disks/{id}/branches", "post">, operations["createBranch"]>>,
   Expect<Equal<JsonBody<operations["createBranch"]>, Schemas["CreateBranchRequest"]>>,
   Expect<Equal<ResponseData<operations["createBranch"]>, Schemas["BranchApiResponse"]>>,

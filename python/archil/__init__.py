@@ -13,7 +13,14 @@ Modal uses), so there is one source of truth and no duplicated sync/async logic.
 import threading
 from typing import Any, Literal, Optional, Sequence, Union, overload
 
+from . import service_templates
 from ._archil import ExecMount, ExecMountSpec
+from ._disk_services import (
+    CreatedDiskServiceToken,
+    DiskService,
+    DiskServiceMount,
+    DiskServiceToken,
+)
 from ._filesystem import FileSystem
 from ._version import __version__
 from ._models import (
@@ -91,6 +98,8 @@ from ._http import TlsCa
 from ._wrapped import (
     Archil,
     Disk,
+    DiskServices,
+    TemplateService,
     Disks,
     Images,
     Multipart,
@@ -130,6 +139,13 @@ from .errors import (
 __all__ = [
     "__version__",
     "Archil",
+    "service_templates",
+    "DiskServices",
+    "TemplateService",
+    "DiskService",
+    "DiskServiceMount",
+    "DiskServiceToken",
+    "CreatedDiskServiceToken",
     "Disks",
     "Disk",
     "Multipart",

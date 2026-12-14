@@ -55,7 +55,7 @@ jobs:
       - name: Generated process files are current
         run: |
           pnpm run generate:spec
-          git diff --exit-code -- packages/disk/src/generated python/archil/_process_spec.py python/archil/_http_spec.py python/archil/_operations.py
+          git diff --exit-code -- packages/disk/src/generated python/archil
 
       - name: Test
         run: pnpm run test

@@ -1,3 +1,4 @@
+import { DiskServices } from "./disk-services.js";
 import type { ApiClient } from "./client.js";
 import { buildQuery } from "./api-fetch.js";
 import { completedExec, type ExecVmOptions, execVmBody } from "./exec-options.js";
@@ -589,6 +590,10 @@ export class Disk implements FileSystem {
   async revokeDelegation(delegation: Pick<Delegation, "clientId" | "inodeId">): Promise<void> {
     const { clientId, inodeId } = delegation;
     await ops.revokeDelegation(this._client, { params: { path: { id: this.id } }, body: { clientId, inodeId } });
+  }
+
+  get services(): DiskServices {
+    return new DiskServices(this._client, this.id);
   }
 
   /**

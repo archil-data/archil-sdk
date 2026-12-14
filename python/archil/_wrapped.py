@@ -8,6 +8,8 @@ stub re-declares the model dataclasses as distinct types and breaks pyright)."""
 
 from ._archil import _Archil
 from ._disk import _Disk, _DiskMultipart
+from ._disk_services import _DiskServicesBase, _TemplateService
+from ._template_services import _DiskServices
 from ._disks import _Disks
 from ._images import _Images
 from ._sandbox import _Sandbox, _SandboxProcesses
@@ -25,6 +27,10 @@ Images = synchronizer.wrap(_Images, name="Images", target_module=__name__)
 # Wrap Multipart before Disk so its impl->wrapped mapping is registered when the
 # Disk.multipart property's return value is translated.
 Multipart = synchronizer.wrap(_DiskMultipart, name="Multipart", target_module=__name__)
+TemplateService = synchronizer.wrap(_TemplateService, name="TemplateService", target_module=__name__)
+# Register the base before wrapping its generated subclass.
+synchronizer.wrap(_DiskServicesBase, name="_DiskServicesBase", target_module=__name__)
+DiskServices = synchronizer.wrap(_DiskServices, name="DiskServices", target_module=__name__)
 Disk = synchronizer.wrap(_Disk, name="Disk", target_module=__name__)
 SandboxFiles = synchronizer.wrap(_SandboxFiles, name="SandboxFiles", target_module=__name__)
 SandboxDesktop = synchronizer.wrap(_SandboxDesktop, name="SandboxDesktop", target_module=__name__)
