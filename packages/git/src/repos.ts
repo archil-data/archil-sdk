@@ -100,6 +100,9 @@ export class Repo implements RepoData {
     this.remoteUrl = remote(raw, id).href;
     this.defaultBranch = "main";
     this.createdAt = new Date(raw.created_at);
+    if (!this.id || !Number.isFinite(this.createdAt.getTime())) {
+      throw new ArchilGitError("Invalid Git app metadata", 0, "invalid_instance");
+    }
     this.#repos = repos;
   }
 
@@ -148,6 +151,11 @@ export class Repo implements RepoData {
   }
 }
 
+// Include the whole sort key so a deleted repo can still mark a page boundary.
+function cursorFor(repo: Repo): string {
+  return repo.createdAt.toISOString() + "/" + repo.id;
+}
+
 export class Repos {
   /** @internal */
   constructor(private readonly gateway: Gateway, private readonly apps: Apps) {}
@@ -160,20 +168,35 @@ export class Repos {
     return new Repo(await appCall(this.apps.create(params.name)), this);
   }
 
+  async #snapshot(limit?: number): Promise<Repo[]> {
+    checkLimit(limit);
+    const repos: Repo[] = [];
+    for (const app of await appCall(this.apps.list())) {
+      if (app.app !== "git") continue;
+      try {
+        repos.push(new Repo(app, this));
+      } catch (err) {
+        // A missing remote must not hide other repositories.
+        if (!(err instanceof ArchilGitError) || err.code !== "invalid_instance") throw err;
+      }
+    }
+    return repos.sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime() || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  }
+
   /** Apps returns all instances in one request. */
   async *list(options: { limit?: number } = {}): AsyncGenerator<Repo> {
-    checkLimit(options.limit);
-    for (const app of await appCall(this.apps.list())) yield new Repo(app, this);
+    yield* await this.#snapshot(options.limit);
   }
 
   async listPage(options: ListReposOptions = {}): Promise<RepoPage> {
-    checkLimit(options.limit);
-    const apps = await appCall(this.apps.list());
-    const start = options.cursor ? apps.findIndex((app) => app.id === options.cursor) + 1 : 0;
-    if (options.cursor && !start) throw new ArchilGitError("Invalid repository cursor", 400, "bad_request");
-    const end = start + (options.limit ?? apps.length);
-    const repos = apps.slice(start, end).map((app) => new Repo(app, this));
-    return { repos, nextCursor: end < apps.length ? apps[end - 1]!.id : null };
+    const { cursor, limit } = options;
+    if (cursor && !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z\/.+$/.test(cursor)) {
+      throw new ArchilGitError("Invalid repository cursor", 400, "bad_request");
+    }
+    const snapshot = await this.#snapshot(limit);
+    const remaining = cursor ? snapshot.filter((repo) => cursorFor(repo) > cursor) : snapshot;
+    const repos = remaining.slice(0, limit);
+    return { repos, nextCursor: repos.length < remaining.length ? cursorFor(repos.at(-1)!) : null };
   }
 
   async get(id: string): Promise<Repo> {

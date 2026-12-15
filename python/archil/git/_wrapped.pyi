@@ -80,10 +80,10 @@ class Repo:
     log: __log_spec
 
     class __compare_spec(typing_extensions.Protocol):
-        def __call__(self, /, base: tuple[str, str], head: str, *, patch: bool = False) -> archil.git._models.Comparison:
+        def __call__(self, /, base: str, head: str, *, patch: bool = False) -> archil.git._models.Comparison:
             ...
 
-        async def aio(self, /, base: tuple[str, str], head: str, *, patch: bool = False) -> archil.git._models.Comparison:
+        async def aio(self, /, base: str, head: str, *, patch: bool = False) -> archil.git._models.Comparison:
             ...
 
     compare: __compare_spec
@@ -127,14 +127,14 @@ class Repos:
 
     create: __create_spec
 
-    class ___instances_spec(typing_extensions.Protocol):
-        def __call__(self, /, limit: typing.Optional[int]) -> list[archil_api_types.schemas.AppInstance]:
+    class ___snapshot_spec(typing_extensions.Protocol):
+        def __call__(self, /, limit: typing.Optional[int]) -> list[Repo]:
             ...
 
-        async def aio(self, /, limit: typing.Optional[int]) -> list[archil_api_types.schemas.AppInstance]:
+        async def aio(self, /, limit: typing.Optional[int]) -> list[Repo]:
             ...
 
-    _instances: ___instances_spec
+    _snapshot: ___snapshot_spec
 
     class __list_page_spec(typing_extensions.Protocol):
         def __call__(self, /, *, limit: typing.Optional[int] = None, cursor: typing.Optional[str] = None) -> archil.git._models.RepoPage:
@@ -275,11 +275,11 @@ class Repos:
     log: __log_spec
 
     class __compare_spec(typing_extensions.Protocol):
-        def __call__(self, /, id: str, base: tuple[str, str], head: str, *, patch: bool = False) -> archil.git._models.Comparison:
+        def __call__(self, /, id: str, base: str, head: str, *, patch: bool = False) -> archil.git._models.Comparison:
             """Compares ``head`` against its merge base with ``base``, like ``git diff base...head``."""
             ...
 
-        async def aio(self, /, id: str, base: tuple[str, str], head: str, *, patch: bool = False) -> archil.git._models.Comparison:
+        async def aio(self, /, id: str, base: str, head: str, *, patch: bool = False) -> archil.git._models.Comparison:
             """Compares ``head`` against its merge base with ``base``, like ``git diff base...head``."""
             ...
 

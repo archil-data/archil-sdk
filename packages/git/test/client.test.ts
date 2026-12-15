@@ -67,16 +67,27 @@ const rawCommit = {
 
 test("list iterates one snapshot and listPage resumes at the next app", async () => {
   const { git, apps } = client(() => assert.fail("unexpected Git request"));
+  const invalid = { ...rawRepo("missing"), outputs: { ...rawRepo().outputs, remote_url: "" } };
+  apps.list.mockResolvedValue([rawRepo("app-2"), invalid, rawRepo("app-1")]);
   const ids = [];
   for await (const repo of git.repos.list({ limit: 1 })) ids.push(repo.id);
   assert.deepEqual(ids, ["app-1", "app-2"]);
   assert.equal(apps.list.mock.calls.length, 1);
   const first = await git.repos.listPage({ limit: 1 });
+  apps.list.mockResolvedValue([invalid, rawRepo("app-2")]); // The previous page was deleted.
   const last = await git.repos.listPage({ cursor: first.nextCursor!, limit: 1 });
   assert.deepEqual([...first.repos, ...last.repos].map((r) => r.id), ids);
   assert.equal(last.nextCursor, null);
   await assert.rejects(git.repos.listPage({ cursor: "unknown" }), ArchilGitError);
   await assert.rejects(git.repos.listPage({ limit: 0 }), ArchilGitError);
+});
+
+test("a failed Apps credential lookup surfaces as a Git network error", async () => {
+  const { git, apps } = client(() => assert.fail("unexpected Git request"));
+  apps.get = async () => { throw new TypeError("fetch failed"); };
+  await assert.rejects(git.repos.refs("app-1"), (err) =>
+    err instanceof ArchilGitError && err.status === 0 && err.code === "network_error",
+  );
 });
 
 const SHA = (c: string) => c.repeat(40);

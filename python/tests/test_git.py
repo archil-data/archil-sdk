@@ -119,11 +119,13 @@ def test_apps_lifecycle(router):
 
 
 def test_list_and_page(router):
-    router.set(lambda req: ok_envelope({"instances": [raw_repo("a"), raw_repo("b")]}))
+    invalid = {**raw_repo("missing"), "outputs": {}}
+    router.set(lambda req: ok_envelope({"instances": [raw_repo("b"), invalid, raw_repo("a")]}))
     repos = make_client(router.handle).git.repos
     assert [r.id for r in repos.list(limit=1)] == ["a", "b"]
     assert len(router.requests) == 1 and router.requests[0].path == "/api/apps/git/instances"
     first = repos.list_page(limit=1)
+    router.set(lambda req: ok_envelope({"instances": [invalid, raw_repo("b")]}))
     last = repos.list_page(cursor=first.next_cursor, limit=1)
     assert [r.id for r in first.repos + last.repos] == ["a", "b"]
     assert last.next_cursor is None
@@ -232,6 +234,15 @@ def test_errors(git, router, response, code, message):
     assert message in str(err)
     if response.status_code == 404:
         assert err.request_id == "req-1"
+
+
+def test_apps_network_error():
+    def fail(req):
+        raise httpx.ReadError("connection reset")
+
+    with make_client(fail) as client, pytest.raises(ArchilGitError) as info:
+        client.git.repos.create(name="demo")
+    assert (info.value.status, info.value.code) == (0, "network_error")
 
 
 def test_network_error(git, router):

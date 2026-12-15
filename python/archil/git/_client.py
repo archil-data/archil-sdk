@@ -5,7 +5,7 @@ import base64
 import re
 import threading
 import weakref
-from datetime import datetime
+from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from typing import Any, AsyncIterator, Awaitable, Literal, Mapping, Optional, Sequence, TypeVar, Union
 from urllib.parse import urlsplit
@@ -47,6 +47,8 @@ T = TypeVar("T")
 async def _app_call(request: Awaitable[T]) -> T:
     try:
         return await request
+    except httpx.TransportError as err:
+        raise ArchilGitError(str(err), 0, "network_error") from err
     except ArchilError as err:
         raise ArchilGitError(str(err), err.status, err.code or _status_code(err.status)) from err
 
@@ -54,7 +56,7 @@ async def _app_call(request: Awaitable[T]) -> T:
 def _remote(app: AppInstance, id: Optional[str] = None) -> str:
     if app["app"] != "git" or (id is not None and id != app["id"]):
         raise ArchilGitError("Git repository not found", 404, "not_found")
-    url = app["outputs"].get("remote_url", "")
+    url = (app.get("outputs") or {}).get("remote_url") or ""
     if not re.fullmatch(r"https://[^/?#@\\\s]+/repo\.git", url):
         raise ArchilGitError("Invalid Git app remote", 0, "invalid_instance")
     return url
@@ -306,11 +308,16 @@ class _Repo:
 
     def __init__(self, client: _ArchilGit, data: AppInstance, id: Optional[str] = None) -> None:
         self._client = client
+        try:
+            self._created_at = parse_time(data.get("created_at") or "")
+            if not data.get("id"):
+                raise ValueError("missing ID")
+        except ValueError as err:
+            raise ArchilGitError("Invalid Git app metadata", 0, "invalid_instance") from err
         self._data = {
             "id": data["id"],
             "name": data.get("name") or data["id"],
             "remote_url": _remote(data, id),
-            "created_at": data["created_at"],
         }
 
     @property
@@ -332,7 +339,7 @@ class _Repo:
 
     @property
     def created_at(self) -> datetime:
-        return parse_time(self._data["created_at"])
+        return self._created_at
 
     def __repr__(self) -> str:
         return f"Repo(id={self.id!r}, name={self.name!r})"
@@ -355,7 +362,7 @@ class _Repo:
     ) -> LogPage:
         return await self._client.repos.log(self.id, ref=ref, path=path, limit=limit, cursor=cursor)
 
-    async def compare(self, base: tuple[str, str], head: str, *, patch: bool = False) -> Comparison:
+    async def compare(self, base: str, head: str, *, patch: bool = False) -> Comparison:
         return await self._client.repos.compare(self.id, base, head, patch=patch)
 
     async def commit(
@@ -386,6 +393,12 @@ class _Repo:
         await self._client.repos.delete(self.id)
 
 
+def _cursor_for(repo: _Repo) -> str:
+    # A deleted repo can still mark the boundary between pages.
+    created = repo.created_at.astimezone(timezone.utc).isoformat(timespec="milliseconds")
+    return created.replace("+00:00", "Z") + "/" + repo.id
+
+
 class _Repos:
     def __init__(self, client: _ArchilGit) -> None:
         self._client = client
@@ -397,28 +410,37 @@ class _Repos:
         response = await _app_call(ops.create_app_instance(self._client._transport, app="git", body={"name": name}))
         return _Repo(self._client, response["data"])
 
-    async def _instances(self, limit: Optional[int]) -> list[AppInstance]:
+    async def _snapshot(self, limit: Optional[int]) -> list[_Repo]:
         if limit is not None and (type(limit) is not int or limit < 1):
             raise ArchilGitError("Expected a positive page size", 400, "bad_request")
         response = await _app_call(ops.list_app_instances_of_app(self._client._transport, app="git"))
-        return response["data"]["instances"]
+        repos = []
+        for app in response["data"]["instances"]:
+            if app.get("app") != "git":
+                continue
+            try:
+                repos.append(_Repo(self._client, app))
+            except ArchilGitError as err:
+                # A missing remote must not hide other repositories.
+                if err.code != "invalid_instance":
+                    raise
+        return sorted(repos, key=_cursor_for)
 
     async def list_page(self, *, limit: Optional[int] = None, cursor: Optional[str] = None) -> RepoPage:
         """Pass next_cursor back as cursor to get the next page."""
-        instances = await self._instances(limit)
-        start = 0
+        if cursor and not re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z/.+", cursor):
+            raise ArchilGitError("Invalid repository cursor", 400, "bad_request")
+        remaining = await self._snapshot(limit)
         if cursor:
-            start = next((i + 1 for i, app in enumerate(instances) if app["id"] == cursor), 0)
-            if not start:
-                raise ArchilGitError("Invalid repository cursor", 400, "bad_request")
-        end = start + (limit or len(instances))
-        repos = [translate_out(_Repo(self._client, r)) for r in instances[start:end]]
-        return RepoPage(repos=repos, next_cursor=instances[end - 1]["id"] if end < len(instances) else None)
+            remaining = [repo for repo in remaining if _cursor_for(repo) > cursor]
+        page = remaining[:limit]
+        next_cursor = _cursor_for(page[-1]) if len(page) < len(remaining) else None
+        return RepoPage(repos=[translate_out(repo) for repo in page], next_cursor=next_cursor)
 
     async def list(self, *, limit: Optional[int] = None) -> AsyncIterator[_Repo]:
         """Apps returns all instances in one request."""
-        for app in await self._instances(limit):
-            yield _Repo(self._client, app)
+        for repo in await self._snapshot(limit):
+            yield repo
 
     async def get(self, id: str) -> _Repo:
         return _Repo(self._client, await self._client._instance(id), id)
@@ -514,7 +536,7 @@ class _Repos:
             next_cursor=data.get("next_cursor") or None,
         )
 
-    async def compare(self, id: str, base: tuple[str, str], head: str, *, patch: bool = False) -> Comparison:
+    async def compare(self, id: str, base: str, head: str, *, patch: bool = False) -> Comparison:
         """Compares ``head`` against its merge base with ``base``, like ``git diff base...head``."""
         data = await self._client._json(
             id, "GET", "/v1/compare", params={"base": base, "head": head, "patch": "true" if patch else None}

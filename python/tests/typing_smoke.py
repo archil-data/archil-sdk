@@ -320,6 +320,7 @@ def git_usage() -> None:
     _token: str = minted.token
     creds: GitCredentials = git.tokens.credentials(repo, scope="read", ttl_seconds=60)
     _env: dict[str, str] = creds.env
+    _ahead: int = repo.compare("main", "topic").ahead
     _readme: bytes = repo.blob("main", "README.md")
     _repo_id: str = verify_webhook(b"{}", "t=1,v1=00", "whsec_x").data.repo_id
     from archil.git import CommitFile, CommitIdentity, CommitResult
@@ -338,6 +339,7 @@ def git_usage() -> None:
 async def git_async_usage() -> None:
     git = Archil(api_key="key-x", region="aws-us-east-1").git
     repo = await git.repos.create.aio(name="demo")
+    _behind: int = (await git.repos.compare.aio(repo.id, "main", "topic")).behind
     _sha: str = (await repo.log.aio(ref="main")).commits[0].oid
     _commit: str = (await repo.commit.aio(branch="main", message="m", author={"name": "A", "email": "a@x"}, files=[])).commit
     await repo.delete.aio()
