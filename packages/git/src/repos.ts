@@ -1,14 +1,13 @@
+import { appCall, type Apps, type Instance, remote } from "./apps.js";
+import { ArchilGitError } from "./errors.js";
 import type { Gateway } from "./http.js";
 import type {
-  BlobOptions,
   ChangedFile,
   Commit,
   CommitFile,
   CommitParams,
   CommitResult,
   Comparison,
-  DeleteOptions,
-  ForkParams,
   LogOptions,
   LogPage,
   Refs,
@@ -16,18 +15,6 @@ import type {
   Signature,
   Tree,
 } from "./types.js";
-
-/** @internal */
-export interface RawRepo {
-  id: string;
-  name: string;
-  remote_url: string;
-  default_branch?: string;
-  disk_id?: string;
-  created_at: string;
-  fork_of?: string;
-  disk_branch?: string;
-}
 
 interface RawCommit {
   oid: string;
@@ -84,17 +71,8 @@ function toWireFile(file: CommitFile): Record<string, string> {
   return wire;
 }
 
-/** Encodes each segment of a path but keeps its slashes. */
-function encodePath(path: string): string {
-  return path
-    .split("/")
-    .filter((segment) => segment !== "")
-    .map(encodeURIComponent)
-    .join("/");
-}
-
 export interface ListReposOptions {
-  /** Page size, 1 to the gateway's maximum. */
+  /** Positive page size. */
   limit?: number;
   cursor?: string;
 }
@@ -110,26 +88,21 @@ export class Repo implements RepoData {
   readonly id: string;
   readonly name: string;
   readonly defaultBranch: string;
-  readonly diskId: string;
   readonly createdAt: Date;
-  /** The ID of the repo this one was forked from; null if it isn't a fork. */
-  readonly forkOf: string | null;
-  /** For a fork, the Archil branch of {@link diskId} that holds it; null otherwise. */
-  readonly diskBranch: string | null;
   /** The repo's git remote. Clone or push it with a token from `tokens.mint()`. */
   readonly remoteUrl: string;
   readonly #repos: Repos;
 
   /** @internal */
-  constructor(raw: RawRepo, repos: Repos) {
+  constructor(raw: Instance, repos: Repos, id?: string) {
     this.id = raw.id;
-    this.name = raw.name;
-    this.remoteUrl = raw.remote_url;
-    this.defaultBranch = raw.default_branch ?? "main";
-    this.diskId = raw.disk_id ?? "";
+    this.name = raw.name ?? raw.id;
+    this.remoteUrl = remote(raw, id).href;
+    this.defaultBranch = "main";
     this.createdAt = new Date(raw.created_at);
-    this.forkOf = raw.fork_of || null;
-    this.diskBranch = raw.disk_branch || null;
+    if (!this.id || !Number.isFinite(this.createdAt.getTime())) {
+      throw new ArchilGitError("Invalid Git app metadata", 0, "invalid_instance");
+    }
     this.#repos = repos;
   }
 
@@ -141,12 +114,12 @@ export class Repo implements RepoData {
     return this.#repos.tree(this.id, ref, path);
   }
 
-  blob(ref: string, path: string, options?: BlobOptions): Promise<Uint8Array> {
-    return this.#repos.blob(this.id, ref, path, options);
+  blob(ref: string, path: string): Promise<Uint8Array> {
+    return this.#repos.blob(this.id, ref, path);
   }
 
-  blobStream(ref: string, path: string, options?: BlobOptions): Promise<ReadableStream<Uint8Array>> {
-    return this.#repos.blobStream(this.id, ref, path, options);
+  blobStream(ref: string, path: string): Promise<ReadableStream<Uint8Array>> {
+    return this.#repos.blobStream(this.id, ref, path);
   }
 
   log(options?: LogOptions): Promise<LogPage> {
@@ -162,14 +135,9 @@ export class Repo implements RepoData {
     return this.#repos.commit(this.id, params);
   }
 
-  /** Forks the repo instantly onto an Archil branch of its disk. See {@link Repos.fork}. */
-  fork(params: ForkParams): Promise<Repo> {
-    return this.#repos.fork(this.id, params);
-  }
-
-  /** Deletes the repo. See {@link Repos.delete} for forks and `cascade`. */
-  delete(options?: DeleteOptions): Promise<void> {
-    return this.#repos.delete(this.id, options);
+  /** Deletes this repository and its app instance. */
+  delete(): Promise<void> {
+    return this.#repos.delete(this.id);
   }
 
   toJSON(): RepoData {
@@ -178,60 +146,67 @@ export class Repo implements RepoData {
       name: this.name,
       remoteUrl: this.remoteUrl,
       defaultBranch: this.defaultBranch,
-      diskId: this.diskId,
       createdAt: this.createdAt,
-      forkOf: this.forkOf,
-      diskBranch: this.diskBranch,
     };
   }
 }
 
+// Include the whole sort key so a deleted repo can still mark a page boundary.
+function cursorFor(repo: Repo): string {
+  return repo.createdAt.toISOString() + "/" + repo.id;
+}
+
 export class Repos {
   /** @internal */
-  constructor(private readonly gateway: Gateway) {}
+  constructor(private readonly gateway: Gateway, private readonly apps: Apps) {}
 
-  #repo(raw: RawRepo): Repo {
-    return new Repo(raw, this);
-  }
-
-  /** Creates a repo, which is a new disk in your account. */
-  async create(params: { name: string; defaultBranch?: string }): Promise<Repo> {
-    const body = { name: params.name, default_branch: params.defaultBranch };
-    return this.#repo(await this.gateway.json<RawRepo>("POST", "/v1/repos", { body }));
-  }
-
-  /** Iterates over every repo, fetching pages as it goes. */
-  async *list(options: { limit?: number } = {}): AsyncGenerator<Repo> {
-    let cursor: string | undefined;
-    for (;;) {
-      const page = await this.listPage({ limit: options.limit, cursor });
-      yield* page.repos;
-      if (!page.nextCursor || page.nextCursor === cursor) return;
-      cursor = page.nextCursor;
+  /** Creates a private Git app instance. */
+  async create(params: { name: string; defaultBranch?: "main" }): Promise<Repo> {
+    if (params.defaultBranch !== undefined && params.defaultBranch !== "main") {
+      throw new ArchilGitError("Git apps use main as the default branch", 400, "bad_request");
     }
+    return new Repo(await appCall(this.apps.create(params.name)), this);
+  }
+
+  async #snapshot(limit?: number): Promise<Repo[]> {
+    checkLimit(limit);
+    const repos: Repo[] = [];
+    for (const app of await appCall(this.apps.list())) {
+      if (app.app !== "git") continue;
+      try {
+        repos.push(new Repo(app, this));
+      } catch (err) {
+        // A missing remote must not hide other repositories.
+        if (!(err instanceof ArchilGitError) || err.code !== "invalid_instance") throw err;
+      }
+    }
+    return repos.sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime() || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  }
+
+  /** Apps returns all instances in one request. */
+  async *list(options: { limit?: number } = {}): AsyncGenerator<Repo> {
+    yield* await this.#snapshot(options.limit);
   }
 
   async listPage(options: ListReposOptions = {}): Promise<RepoPage> {
-    const res = await this.gateway.json<{ repos: RawRepo[] | null; next_cursor?: string | null }>("GET", "/v1/repos", {
-      query: { limit: options.limit, cursor: options.cursor },
-    });
-    return { repos: (res.repos ?? []).map((r) => this.#repo(r)), nextCursor: res.next_cursor || null };
+    const { cursor, limit } = options;
+    if (cursor && !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z\/.+$/.test(cursor)) {
+      throw new ArchilGitError("Invalid repository cursor", 400, "bad_request");
+    }
+    const snapshot = await this.#snapshot(limit);
+    const remaining = cursor ? snapshot.filter((repo) => cursorFor(repo) > cursor) : snapshot;
+    const repos = remaining.slice(0, limit);
+    return { repos, nextCursor: repos.length < remaining.length ? cursorFor(repos.at(-1)!) : null };
   }
 
   async get(id: string): Promise<Repo> {
-    return this.#repo(await this.gateway.json<RawRepo>("GET", this.base(id)));
+    return new Repo(await appCall(this.apps.get(id, false)), this, id);
   }
 
-  /**
-   * Deletes a repo. A repo that isn't forked is deleted with its disk, LFS objects included.
-   *
-   * Deleting a fork is immediate for users: the repo disappears and its tokens stop working at once. Its
-   * storage is reclaimed when the family's root disk is deleted, since Archil can't delete one branch yet.
-   * Deleting a repo that has live forks fails with 409 `has_forks` (the error's `forks` lists them), because
-   * its disk holds theirs. With `cascade: true` its forks are deleted first, then the disk.
-   */
-  async delete(id: string, options: DeleteOptions = {}): Promise<void> {
-    await this.gateway.request("DELETE", this.base(id), { query: { cascade: options.cascade ? "true" : undefined } });
+  async delete(id: string): Promise<void> {
+    // The delete endpoint accepts any kind of app. Check the type before deleting.
+    await this.get(id);
+    await appCall(this.apps.delete(id));
   }
 
   /**
@@ -256,34 +231,21 @@ export class Repos {
       files: params.files.map(toWireFile),
     };
     // Retried only when the server says nothing was applied: a resent commit could land twice.
-    const res = await this.gateway.json<{ commit: string; branch: string; parent: string | null }>("POST", `${this.base(id)}/commits`, {
+    const res = await this.gateway.json<{ commit: string; branch: string; parent: string | null }>(id, "POST", "/v1/commits", {
       body,
       retry: "if_not_applied",
     });
     return { commit: res.commit, branch: res.branch, parent: res.parent ?? null };
   }
 
-  /**
-   * Forks a repo: a new repo whose disk is a copy-on-write Archil branch of the source's, ready in about
-   * half a second whatever its size. Writes to either never reach the other, and tokens for one don't
-   * open the other. `ref` points the fork's default branch elsewhere.
-   *
-   * A fork is never resent automatically. After a failure, `repos.list()` shows whether it was made; a
-   * resend with the same name fails with `conflict` if it was.
-   */
-  async fork(id: string, params: ForkParams): Promise<Repo> {
-    const body = { name: params.name, ref: params.ref };
-    return this.#repo(await this.gateway.json<RawRepo>("POST", `${this.base(id)}/fork`, { body }));
-  }
-
   async refs(id: string): Promise<Refs> {
-    const res = await this.gateway.json<{ refs: Refs["refs"] | null; head: string }>("GET", `${this.base(id)}/refs`);
+    const res = await this.gateway.json<{ refs: Refs["refs"] | null; head: string }>(id, "GET", "/v1/refs");
     return { refs: res.refs ?? [], head: res.head };
   }
 
   /** Lists a directory. `ref` may be a branch, tag or commit and may contain slashes; `path` defaults to the root. */
   async tree(id: string, ref: string, path = ""): Promise<Tree> {
-    const res = await this.gateway.json<RawTree>("GET", `${this.base(id)}/tree/${encodeURIComponent(ref)}/${encodePath(path)}`);
+    const res = await this.gateway.json<RawTree>(id, "GET", "/v1/tree", { query: { ref, path: path.split("/").filter(Boolean).join("/") } });
     return {
       ref: res.ref,
       commit: res.commit,
@@ -300,18 +262,18 @@ export class Repos {
   }
 
   /** Reads a whole file. For large files use {@link blobStream}. */
-  async blob(id: string, ref: string, path: string, options?: BlobOptions): Promise<Uint8Array> {
-    const res = await this.blobResponse(id, ref, path, options);
+  async blob(id: string, ref: string, path: string): Promise<Uint8Array> {
+    const res = await this.blobResponse(id, ref, path);
     return new Uint8Array(await res.arrayBuffer());
   }
 
-  async blobStream(id: string, ref: string, path: string, options?: BlobOptions): Promise<ReadableStream<Uint8Array>> {
-    const res = await this.blobResponse(id, ref, path, options);
+  async blobStream(id: string, ref: string, path: string): Promise<ReadableStream<Uint8Array>> {
+    const res = await this.blobResponse(id, ref, path);
     return res.body ?? new ReadableStream({ start: (controller) => controller.close() });
   }
 
   async log(id: string, options: LogOptions = {}): Promise<LogPage> {
-    const res = await this.gateway.json<{ commits: RawCommit[] | null; next_cursor?: string | null }>("GET", `${this.base(id)}/log`, {
+    const res = await this.gateway.json<{ commits: RawCommit[] | null; next_cursor?: string | null }>(id, "GET", "/v1/log", {
       query: { ref: options.ref, path: options.path, limit: options.limit, cursor: options.cursor },
     });
     return { commits: (res.commits ?? []).map(toCommit), nextCursor: res.next_cursor || null };
@@ -319,7 +281,7 @@ export class Repos {
 
   /** Compares `head` against its merge base with `base`, like `git diff base...head`. */
   async compare(id: string, base: string, head: string, options: { patch?: boolean } = {}): Promise<Comparison> {
-    const res = await this.gateway.json<RawComparison>("GET", `${this.base(id)}/compare`, {
+    const res = await this.gateway.json<RawComparison>(id, "GET", "/v1/compare", {
       query: { base, head, patch: options.patch ? "true" : undefined },
     });
     const comparison: Comparison = {
@@ -343,13 +305,12 @@ export class Repos {
     return comparison;
   }
 
-  private blobResponse(id: string, ref: string, path: string, options: BlobOptions = {}): Promise<Response> {
-    return this.gateway.request("GET", `${this.base(id)}/blob/${encodeURIComponent(ref)}/${encodePath(path)}`, {
-      query: { lfs: options.lfs },
-    });
-  }
+  private blobResponse(id: string, ref: string, path: string): Promise<Response> {
+    return this.gateway.request(id, "GET", "/v1/blob", { query: { ref, path: path.split("/").filter(Boolean).join("/") } });
+  }}
 
-  private base(id: string): string {
-    return `/v1/repos/${encodeURIComponent(id)}`;
+function checkLimit(limit?: number): void {
+  if (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 1)) {
+    throw new ArchilGitError("Expected a positive page size", 400, "bad_request");
   }
 }

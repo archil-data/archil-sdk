@@ -45,14 +45,6 @@ export interface ArchilOptions {
   s3BaseUrl?: string;
   /** Per-client TLS trust for control-plane and S3 requests (Node.js only). */
   tls?: ArchilTlsOptions;
-  /** Options for `archil.git`, which uses this client's API key. */
-  git?: {
-    /**
-     * The account's git hosting endpoint, shown on the Archil console's Git hosting page. Falls back to
-     * ARCHIL_GIT_URL. Without one, `archil.git` calls throw `ArchilGitError` with code `not_configured`.
-     */
-    endpoint?: string;
-  };
   /**
    * Seconds sandbox create, start, resume, and fork keep retrying while the
    * region has no capacity, logging a warning, before throwing the 503. Falls
@@ -169,7 +161,6 @@ export class Archil {
   readonly tokens: Tokens;
   /** @internal */
   private readonly _client: ApiClient;
-  readonly #gitOptions: { apiKey: string; endpoint?: string };
   #git: ArchilGit | undefined;
   /** @internal Opens control-plane WebSockets for streamed execs. */
   private readonly _execSocket: () => Promise<() => WebSocket>;
@@ -211,7 +202,6 @@ export class Archil {
       opts.s3BaseUrl ?? envVar("ARCHIL_S3_BASE_URL") ?? deriveS3BaseUrl(controlBaseUrl);
 
     this._client = client;
-    this.#gitOptions = { apiKey, endpoint: opts.git?.endpoint };
     const authorization = apiKeyAuthorization(apiKey);
     this._execSocket = () =>
       controlPlaneSocket({
@@ -227,12 +217,22 @@ export class Archil {
     this.tokens = new Tokens(client);
   }
 
-  /**
-   * Git hosting in this account, created on first use: `archil.git.repos.create(...)`. Enable it in the
-   * Archil console and pass the endpoint it shows as `git: { endpoint }` (or set ARCHIL_GIT_URL).
-   */
+  /** Private repositories in the client's region, one Git app instance per repo. */
   get git(): ArchilGit {
-    this.#git ??= new ArchilGit(this.#gitOptions);
+    this.#git ??= new ArchilGit({
+      apps: {
+        create: async (name) => (await ops.createAppInstance(this._client, {
+          params: { path: { app: "git" } }, body: { name },
+        })).data,
+        list: async () => (await ops.listAppInstancesOfApp(this._client, {
+          params: { path: { app: "git" } },
+        })).data.instances,
+        get: async (id, secrets) => (await ops.getAppInstance(this._client, {
+          params: { path: { instance_id: id }, query: secrets ? { include_secrets: true } : {} },
+        })).data,
+        delete: (id) => ops.deleteAppInstance(this._client, { params: { path: { instance_id: id } } }),
+      },
+    });
     return this.#git;
   }
 

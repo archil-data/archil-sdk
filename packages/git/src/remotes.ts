@@ -1,4 +1,4 @@
-/** Basic-auth username git sends with a token. The gateway ignores it, except as the owner of LFS locks. */
+/** Basic-auth username git sends with a token. */
 const TOKEN_USERNAME = "t";
 
 /** The environment variable {@link credentialHelper} reads the token from. */

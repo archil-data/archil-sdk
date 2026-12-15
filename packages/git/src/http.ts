@@ -15,7 +15,7 @@ export type RetryPolicy = "idempotent" | "if_not_applied" | "never";
 export interface RequestOptions {
   body?: unknown;
   query?: Query;
-  headers?: Record<string, string>;
+  remoteUrl?: string;
   retry?: RetryPolicy;
 }
 
@@ -52,7 +52,7 @@ function buildUrl(base: string, path: string, query: Query | undefined): string 
 }
 
 /**
- * Sends one JSON request with a bearer credential and throws ArchilGitError on a non-2xx answer. It
+ * Sends one JSON request with the app credential and throws ArchilGitError on a non-2xx answer. It
  * makes up to {@link MAX_ATTEMPTS} attempts as `options.retry` allows, waiting `Retry-After` when the
  * server sends it and a short backoff otherwise.
  */
@@ -64,7 +64,7 @@ export async function send(
   path: string,
   options: RequestOptions = {},
 ): Promise<Response> {
-  const headers: Record<string, string> = { Authorization: `Bearer ${credential}`, ...options.headers };
+  const headers: Record<string, string> = { Authorization: `Basic ${credential}` };
   let body: string | undefined;
   if (options.body !== undefined) {
     headers["Content-Type"] = "application/json";
@@ -76,7 +76,7 @@ export async function send(
     const last = attempt >= MAX_ATTEMPTS;
     let res: Response;
     try {
-      res = await transport.fetch(url, { method, headers, body });
+      res = await transport.fetch(url, { method, headers, body, redirect: "error" });
     } catch (err) {
       if (policy === "idempotent" && !last) {
         await transport.sleep(BACKOFF_MS[attempt - 1]!);
@@ -96,8 +96,8 @@ export async function send(
   }
 }
 
-/** How resource classes reach the account's git hosting endpoint. */
+/** How resource classes reach the repository’s Git app. */
 export interface Gateway {
-  request(method: string, path: string, options?: RequestOptions): Promise<Response>;
-  json<T>(method: string, path: string, options?: RequestOptions): Promise<T>;
+  request(id: string, method: string, path: string, options?: RequestOptions): Promise<Response>;
+  json<T>(id: string, method: string, path: string, options?: RequestOptions): Promise<T>;
 }

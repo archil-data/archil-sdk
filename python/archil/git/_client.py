@@ -2,18 +2,22 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import os
+import re
 import threading
 import weakref
-from datetime import datetime
+from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
-from typing import Any, AsyncIterator, Literal, Mapping, Optional, Sequence, Union
-from urllib.parse import quote
+from typing import Any, AsyncIterator, Awaitable, Literal, Mapping, Optional, Sequence, TypeVar, Union
+from urllib.parse import urlsplit
 
 import httpx
+from archil_api_types.schemas import AppInstance
 
+from .. import _operations as ops
+from .._http import _Transport
 from .._synchronizer import translate_out
-from ._errors import ArchilGitError, parse_error_response
+from ..errors import ArchilError
+from ._errors import ArchilGitError, _status_code, parse_error_response
 from ._models import (
     ChangedFile,
     Commit,
@@ -37,12 +41,33 @@ from ._remotes import authenticated_remote_url, git_env
 Params = Union[dict[str, Any], list[tuple[str, Any]]]
 
 
-def _encode_path(path: str) -> str:
-    return "/".join(quote(segment, safe="") for segment in path.split("/") if segment)
+T = TypeVar("T")
+
+
+async def _app_call(request: Awaitable[T]) -> T:
+    try:
+        return await request
+    except httpx.TransportError as err:
+        raise ArchilGitError(str(err), 0, "network_error") from err
+    except ArchilError as err:
+        raise ArchilGitError(str(err), err.status, err.code or _status_code(err.status)) from err
+
+
+def _remote(app: AppInstance, id: Optional[str] = None) -> str:
+    if app["app"] != "git" or (id is not None and id != app["id"]):
+        raise ArchilGitError("Git repository not found", 404, "not_found")
+    url = (app.get("outputs") or {}).get("remote_url") or ""
+    if not re.fullmatch(r"https://[^/?#@\\\s]+/repo\.git", url):
+        raise ArchilGitError("Invalid Git app remote", 0, "invalid_instance")
+    return url
 
 
 Identity = Union[CommitIdentity, Mapping[str, str]]
 FileChange = Union[CommitFile, Mapping[str, Any]]
+
+
+def _file_params(ref: str, path: str) -> dict[str, str]:
+    return {"ref": ref, "path": "/".join(filter(None, path.split("/")))}
 
 
 def _identity(who: Identity) -> dict[str, str]:
@@ -108,8 +133,7 @@ class _Http:
     """One httpx client per event loop (async clients are loop-bound), shared by a
     client's calls to the git hosting endpoint."""
 
-    def __init__(self, api_key: str, timeout: Optional[float], transport: Any) -> None:
-        self._api_key = api_key
+    def __init__(self, timeout: Optional[float], transport: Any) -> None:
         self._timeout = timeout
         self._transport = transport
         self._sleep = asyncio.sleep
@@ -141,12 +165,12 @@ class _Http:
             elif not loop.is_closed():
                 asyncio.run_coroutine_threadsafe(client.aclose(), loop)
 
-    def _request_args(self, base: str, method: str, path: str, params: Optional[Params], json: Any) -> dict:
+    def _request_args(self, base: tuple[str, str], method: str, path: str, params: Optional[Params], json: Any) -> dict:
         args: dict = {
             "method": method,
-            "url": base.rstrip("/") + path,
+            "url": base[0] + path,
             "params": _clean(params),
-            "headers": {"Authorization": f"Bearer {self._api_key}"},
+            "headers": {"Authorization": base[1]},
         }
         if json is not None:
             args["json"] = json
@@ -175,7 +199,7 @@ class _Http:
 
     async def send(
         self,
-        base: str,
+        base: tuple[str, str],
         method: str,
         path: str,
         *,
@@ -201,7 +225,7 @@ class _Http:
             if error is not None:
                 raise error
 
-    async def stream(self, base: str, method: str, path: str, *, params: Optional[Params] = None) -> AsyncIterator[bytes]:
+    async def stream(self, base: tuple[str, str], method: str, path: str, *, params: Optional[Params] = None) -> AsyncIterator[bytes]:
         """Streams a GET body. Opening it is retried like ``send``; once bytes flow,
         a failure is raised as is."""
         policy = _default_policy(method)
@@ -228,41 +252,14 @@ class _Http:
                 raise ArchilGitError(f"{method} {path}: {err}", 0, "network_error") from err
 
 
-
-NOT_CONFIGURED_MESSAGE = (
-    "Git hosting isn't set up for this client. Enable it in the Archil console (Git hosting) and pass the "
-    "endpoint it shows as `Archil(git_endpoint=...)` or set ARCHIL_GIT_URL."
-)
-
-
 class _ArchilGit:
-    """Git hosting on Archil, as ``archil.git`` on the ``Archil`` client. Enable
-    it in the Archil console (Git hosting) and pass the endpoint it shows as
-    ``Archil(git_endpoint=...)`` (or set ``ARCHIL_GIT_URL``). Without an endpoint,
-    every call raises ``ArchilGitError`` with code ``not_configured`` before any
-    request.
+    """Private Git repositories in this region. Each repository has its own app instance."""
 
-    Every method is available both synchronously and asynchronously: call it
-    directly to block, or use ``.aio`` for a coroutine
-    (e.g. ``await archil.git.repos.create.aio(name="my-app")``)."""
-
-    def __init__(
-        self,
-        *,
-        api_key: Optional[str] = None,
-        endpoint: Optional[str] = None,
-        timeout: Optional[float] = 30.0,
-        _http_transport=None,
-    ) -> None:
-        api_key = api_key or os.environ.get("ARCHIL_API_KEY")
-        if not api_key:
-            raise ValueError("Missing API key: pass api_key or set the ARCHIL_API_KEY environment variable")
-        endpoint = endpoint or os.environ.get("ARCHIL_GIT_URL")
-        self._endpoint: Optional[str] = endpoint.rstrip("/") if endpoint else None
-        self._http = _Http(api_key, timeout, _http_transport)
+    def __init__(self, transport: _Transport, *, timeout: Optional[float] = 30.0, _http_transport=None) -> None:
+        self._transport = transport
+        self._http = _Http(timeout, _http_transport)
         self._repos = _Repos(self)
         self._tokens = _Tokens(self)
-        self._webhook = _Webhook(self)
 
     @property
     def repos(self) -> "_Repos":
@@ -272,56 +269,56 @@ class _ArchilGit:
     def tokens(self) -> "_Tokens":
         return self._tokens
 
-    @property
-    def webhook(self) -> "_Webhook":
-        return self._webhook
-
     async def _aclose(self) -> None:
         await self._http.aclose()
 
-    def _require_endpoint(self) -> str:
-        if not self._endpoint:
-            raise ArchilGitError(NOT_CONFIGURED_MESSAGE, 0, "not_configured")
-        return self._endpoint
+    async def _instance(self, id: str, secrets: bool = False) -> AppInstance:
+        params = {"include_secrets": True} if secrets else None
+        response = await _app_call(ops.get_app_instance(self._transport, instance_id=id, params=params))
+        return response["data"]
 
-    async def set_shard_count(self, count: int) -> int:
-        """Sets how many shards new repos are spread over (1 to 64)."""
-        data = await self._json("PUT", "/v1/shards", json={"count": count})
-        return int(data["count"])
-
-    async def _send(
-        self,
-        method: str,
-        path: str,
-        *,
-        params: Optional[Params] = None,
-        json: Any = None,
-        retry: Optional[RetryPolicy] = None,
-    ) -> httpx.Response:
-        return await self._http.send(self._require_endpoint(), method, path, params=params, json=json, retry=retry)
+    async def _connection(self, id: str, remote_url: Optional[str] = None) -> tuple[str, str]:
+        app = await self._instance(id, True)
+        url = _remote(app, id)
+        if remote_url is not None and url != remote_url:
+            raise ArchilGitError("Git remote does not match this repository", 0, "invalid_instance")
+        outputs = app["outputs"]
+        if outputs.get("username") != "git" or not outputs.get("password"):
+            raise ArchilGitError("Missing Git app credentials", 403, "forbidden")
+        credential = base64.b64encode(("git:" + outputs["password"]).encode()).decode("ascii")
+        return "https://" + urlsplit(url).netloc, "Basic " + credential
 
     async def _json(
         self,
+        id: str,
         method: str,
         path: str,
         *,
         params: Optional[Params] = None,
         json: Any = None,
         retry: Optional[RetryPolicy] = None,
+        remote_url: Optional[str] = None,
     ) -> Any:
-        return (await self._send(method, path, params=params, json=json, retry=retry)).json()
-
-    async def _stream(self, path: str, params: Optional[Params]) -> AsyncIterator[bytes]:
-        async for chunk in self._http.stream(self._require_endpoint(), "GET", path, params=params):
-            yield chunk
+        conn = await self._connection(id, remote_url)
+        return (await self._http.send(conn, method, path, params=params, json=json, retry=retry)).json()
 
 
 class _Repo:
     """A repo, with methods for its read API."""
 
-    def __init__(self, client: _ArchilGit, data: dict) -> None:
+    def __init__(self, client: _ArchilGit, data: AppInstance, id: Optional[str] = None) -> None:
         self._client = client
-        self._data = data
+        try:
+            self._created_at = parse_time(data.get("created_at") or "")
+            if not data.get("id"):
+                raise ValueError("missing ID")
+        except ValueError as err:
+            raise ArchilGitError("Invalid Git app metadata", 0, "invalid_instance") from err
+        self._data = {
+            "id": data["id"],
+            "name": data.get("name") or data["id"],
+            "remote_url": _remote(data, id),
+        }
 
     @property
     def id(self) -> str:
@@ -338,26 +335,11 @@ class _Repo:
 
     @property
     def default_branch(self) -> str:
-        return self._data.get("default_branch") or "main"
-
-    @property
-    def disk_id(self) -> str:
-        """The Archil disk that holds the repo."""
-        return self._data.get("disk_id") or ""
+        return "main"
 
     @property
     def created_at(self) -> datetime:
-        return parse_time(self._data["created_at"])
-
-    @property
-    def fork_of(self) -> Optional[str]:
-        """The ID of the repo this one was forked from; None if it isn't a fork."""
-        return self._data.get("fork_of") or None
-
-    @property
-    def disk_branch(self) -> Optional[str]:
-        """For a fork, the Archil branch of ``disk_id`` that holds it; None otherwise."""
-        return self._data.get("disk_branch") or None
+        return self._created_at
 
     def __repr__(self) -> str:
         return f"Repo(id={self.id!r}, name={self.name!r})"
@@ -368,11 +350,11 @@ class _Repo:
     async def tree(self, ref: str, path: str = "") -> Tree:
         return await self._client.repos.tree(self.id, ref, path)
 
-    async def blob(self, ref: str, path: str, *, lfs: Optional[str] = None) -> bytes:
-        return await self._client.repos.blob(self.id, ref, path, lfs=lfs)
+    async def blob(self, ref: str, path: str) -> bytes:
+        return await self._client.repos.blob(self.id, ref, path)
 
-    async def iter_blob(self, ref: str, path: str, *, lfs: Optional[str] = None) -> AsyncIterator[bytes]:
-        async for chunk in self._client.repos.iter_blob(self.id, ref, path, lfs=lfs):
+    async def iter_blob(self, ref: str, path: str) -> AsyncIterator[bytes]:
+        async for chunk in self._client.repos.iter_blob(self.id, ref, path):
             yield chunk
 
     async def log(
@@ -406,61 +388,67 @@ class _Repo:
             expected_head=expected_head,
         )
 
-    async def fork(self, *, name: str, ref: Optional[str] = None) -> "_Repo":
-        """Forks the repo instantly onto an Archil branch of its disk. See ``Repos.fork``."""
-        return await self._client.repos.fork(self.id, name=name, ref=ref)
+    async def delete(self) -> None:
+        """Deletes this repository and its app instance."""
+        await self._client.repos.delete(self.id)
 
-    async def delete(self, *, cascade: bool = False) -> None:
-        """Deletes the repo. See ``Repos.delete`` for forks and ``cascade``."""
-        await self._client.repos.delete(self.id, cascade=cascade)
+
+def _cursor_for(repo: _Repo) -> str:
+    # A deleted repo can still mark the boundary between pages.
+    created = repo.created_at.astimezone(timezone.utc).isoformat(timespec="milliseconds")
+    return created.replace("+00:00", "Z") + "/" + repo.id
 
 
 class _Repos:
     def __init__(self, client: _ArchilGit) -> None:
         self._client = client
 
-    @staticmethod
-    def _base(id: str) -> str:
-        return f"/v1/repos/{quote(id, safe='')}"
+    async def create(self, *, name: str, default_branch: Literal["main"] = "main") -> _Repo:
+        """Creates a private Git app instance."""
+        if default_branch != "main":
+            raise ArchilGitError("Git apps use main as the default branch", 400, "bad_request")
+        response = await _app_call(ops.create_app_instance(self._client._transport, app="git", body={"name": name}))
+        return _Repo(self._client, response["data"])
 
-    async def create(self, *, name: str, default_branch: Optional[str] = None) -> _Repo:
-        """Creates a repo, which is a new disk in your account."""
-        body: dict = {"name": name}
-        if default_branch is not None:
-            body["default_branch"] = default_branch
-        return _Repo(self._client, await self._client._json("POST", "/v1/repos", json=body))
+    async def _snapshot(self, limit: Optional[int]) -> list[_Repo]:
+        if limit is not None and (type(limit) is not int or limit < 1):
+            raise ArchilGitError("Expected a positive page size", 400, "bad_request")
+        response = await _app_call(ops.list_app_instances_of_app(self._client._transport, app="git"))
+        repos = []
+        for app in response["data"]["instances"]:
+            if app.get("app") != "git":
+                continue
+            try:
+                repos.append(_Repo(self._client, app))
+            except ArchilGitError as err:
+                # A missing remote must not hide other repositories.
+                if err.code != "invalid_instance":
+                    raise
+        return sorted(repos, key=_cursor_for)
 
     async def list_page(self, *, limit: Optional[int] = None, cursor: Optional[str] = None) -> RepoPage:
-        """One page of repos; pass ``next_cursor`` back as ``cursor`` for the next."""
-        data = await self._client._json("GET", "/v1/repos", params={"limit": limit, "cursor": cursor})
-        repos = [translate_out(_Repo(self._client, r)) for r in data.get("repos") or []]
-        return RepoPage(repos=repos, next_cursor=data.get("next_cursor") or None)
+        """Pass next_cursor back as cursor to get the next page."""
+        if cursor and not re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z/.+", cursor):
+            raise ArchilGitError("Invalid repository cursor", 400, "bad_request")
+        remaining = await self._snapshot(limit)
+        if cursor:
+            remaining = [repo for repo in remaining if _cursor_for(repo) > cursor]
+        page = remaining[:limit]
+        next_cursor = _cursor_for(page[-1]) if len(page) < len(remaining) else None
+        return RepoPage(repos=[translate_out(repo) for repo in page], next_cursor=next_cursor)
 
     async def list(self, *, limit: Optional[int] = None) -> AsyncIterator[_Repo]:
-        """Every repo, fetching pages as it goes: ``for repo in git.repos.list(): ...``."""
-        cursor: Optional[str] = None
-        while True:
-            data = await self._client._json("GET", "/v1/repos", params={"limit": limit, "cursor": cursor})
-            for r in data.get("repos") or []:
-                yield _Repo(self._client, r)
-            next_cursor = data.get("next_cursor") or None
-            if not next_cursor or next_cursor == cursor:
-                return
-            cursor = next_cursor
+        """Apps returns all instances in one request."""
+        for repo in await self._snapshot(limit):
+            yield repo
 
     async def get(self, id: str) -> _Repo:
-        return _Repo(self._client, await self._client._json("GET", self._base(id)))
+        return _Repo(self._client, await self._client._instance(id), id)
 
-    async def delete(self, id: str, *, cascade: bool = False) -> None:
-        """Deletes a repo. A repo that isn't forked goes with its disk, LFS objects included.
-
-        Deleting a fork is immediate for users: the repo disappears and its tokens
-        stop working at once. Its storage is reclaimed when the family's root disk
-        is deleted, since Archil can't delete one branch yet. Deleting a repo that
-        has live forks fails with 409 ``has_forks`` (the error's ``forks`` lists
-        them), because its disk holds theirs. With ``cascade=True`` its forks are
-        deleted first, then the disk."""
-        await self._client._send("DELETE", self._base(id), params={"cascade": "true" if cascade else None})
+    async def delete(self, id: str) -> None:
+        # Check the app type before calling the generic delete endpoint.
+        await self.get(id)
+        await _app_call(ops.delete_app_instance(self._client._transport, instance_id=id))
 
     async def commit(
         self,
@@ -504,47 +492,31 @@ class _Repos:
             body["committer"] = _identity(committer)
         body["files"] = [_wire_file(f) for f in files]
         # Retried only when the server says nothing was applied: a resent commit could land twice.
-        data = await self._client._json("POST", f"{self._base(id)}/commits", json=body, retry="if_not_applied")
+        data = await self._client._json(id, "POST", "/v1/commits", json=body, retry="if_not_applied")
         return CommitResult(commit=data["commit"], branch=data["branch"], parent=data.get("parent"))
 
-    async def fork(self, id: str, *, name: str, ref: Optional[str] = None) -> _Repo:
-        """Forks a repo: a new repo whose disk is a copy-on-write Archil branch of
-        the source's, ready in about half a second whatever its size. Writes to
-        either never reach the other, and tokens for one don't open the other.
-        ``ref`` points the fork's default branch elsewhere.
-
-        A fork is never resent automatically. After a failure, ``repos.list()``
-        shows whether it was made; a resend with the same name fails with
-        ``conflict`` if it was."""
-        body: dict[str, Any] = {"name": name}
-        if ref is not None:
-            body["ref"] = ref
-        return _Repo(self._client, await self._client._json("POST", f"{self._base(id)}/fork", json=body))
-
     async def refs(self, id: str) -> Refs:
-        data = await self._client._json("GET", f"{self._base(id)}/refs")
+        data = await self._client._json(id, "GET", "/v1/refs")
         refs = [Ref(name=r["name"], target=r["target"], peeled=r.get("peeled")) for r in data.get("refs") or []]
         return Refs(refs=refs, head=data.get("head", ""))
 
     async def tree(self, id: str, ref: str, path: str = "") -> Tree:
         """Lists a directory. ``ref`` may be a branch, tag or commit and may contain slashes."""
-        data = await self._client._json("GET", f"{self._base(id)}/tree/{quote(ref, safe='')}/{_encode_path(path)}")
+        data = await self._client._json(id, "GET", "/v1/tree", params=_file_params(ref, path))
         entries = [
             TreeEntry(name=e["name"], path=e["path"], type=e["type"], mode=e["mode"], oid=e["oid"], size=e.get("size"))
             for e in data.get("entries") or []
         ]
         return Tree(ref=data["ref"], commit=data["commit"], path=data["path"], entries=entries)
 
-    def _blob_path(self, id: str, ref: str, path: str) -> str:
-        return f"{self._base(id)}/blob/{quote(ref, safe='')}/{_encode_path(path)}"
+    async def blob(self, id: str, ref: str, path: str) -> bytes:
+        """Reads a whole file. For large files use :meth:`iter_blob`."""
+        conn = await self._client._connection(id)
+        return (await self._client._http.send(conn, "GET", "/v1/blob", params=_file_params(ref, path))).content
 
-    async def blob(self, id: str, ref: str, path: str, *, lfs: Optional[str] = None) -> bytes:
-        """Reads a whole file. ``lfs="resolve"`` returns an LFS file's content
-        instead of its pointer. For large files use :meth:`iter_blob`."""
-        return (await self._client._send("GET", self._blob_path(id, ref, path), params={"lfs": lfs})).content
-
-    async def iter_blob(self, id: str, ref: str, path: str, *, lfs: Optional[str] = None) -> AsyncIterator[bytes]:
-        async for chunk in self._client._stream(self._blob_path(id, ref, path), {"lfs": lfs}):
+    async def iter_blob(self, id: str, ref: str, path: str) -> AsyncIterator[bytes]:
+        conn = await self._client._connection(id)
+        async for chunk in self._client._http.stream(conn, "GET", "/v1/blob", params=_file_params(ref, path)):
             yield chunk
 
     async def log(
@@ -557,7 +529,7 @@ class _Repos:
         cursor: Optional[str] = None,
     ) -> LogPage:
         data = await self._client._json(
-            "GET", f"{self._base(id)}/log", params={"ref": ref, "path": path, "limit": limit, "cursor": cursor}
+            id, "GET", "/v1/log", params={"ref": ref, "path": path, "limit": limit, "cursor": cursor}
         )
         return LogPage(
             commits=[Commit.from_json(c) for c in data.get("commits") or []],
@@ -567,7 +539,7 @@ class _Repos:
     async def compare(self, id: str, base: str, head: str, *, patch: bool = False) -> Comparison:
         """Compares ``head`` against its merge base with ``base``, like ``git diff base...head``."""
         data = await self._client._json(
-            "GET", f"{self._base(id)}/compare", params={"base": base, "head": head, "patch": "true" if patch else None}
+            id, "GET", "/v1/compare", params={"base": base, "head": head, "patch": "true" if patch else None}
         )
         return Comparison(
             base=data["base"],
@@ -597,12 +569,14 @@ class _Tokens:
         self._client = client
 
     async def mint(self, *, repos: Sequence[Union[object, str]], scope: Scope, ttl_seconds: int) -> MintedToken:
-        """Mints a scoped, expiring token for people or agents to clone or push the
-        given repos (``Repo`` objects or IDs). Git and LFS accept only these tokens."""
-        ids = [r if isinstance(r, str) else getattr(r, "id") for r in repos]
-        # Minting again is harmless: an unused token just expires.
+        """Mint an expiring Git token for exactly one repository or app instance ID."""
+        if len(repos) != 1 or not repos[0]:
+            raise ArchilGitError("Specify exactly one repository", 400, "bad_request")
+        repo = repos[0]
+        id = repo if isinstance(repo, str) else getattr(repo, "id")
         data = await self._client._json(
-            "POST", "/v1/tokens", json={"repos": ids, "scope": scope, "ttl_seconds": ttl_seconds}, retry="idempotent"
+            id, "POST", "/v1/tokens", json={"scope": scope, "ttl_seconds": ttl_seconds},
+            retry="idempotent", remote_url=getattr(repo, "remote_url", None),
         )
         return MintedToken(token=data["token"], expires_at=parse_time(data["expires_at"]))
 
@@ -617,14 +591,3 @@ class _Tokens:
             env=git_env(minted.token, remote_url),
             authenticated_remote_url=authenticated_remote_url(remote_url, minted.token),
         )
-
-
-class _Webhook:
-    def __init__(self, client: _ArchilGit) -> None:
-        self._client = client
-
-    async def set(self, *, url: str) -> str:
-        """Sets the account's webhook endpoint (one per account, https) and returns
-        a new signing secret. There is no call to read it back, so store it now."""
-        data = await self._client._json("PUT", "/v1/webhook", json={"url": url})
-        return data["secret"]

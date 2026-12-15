@@ -1,4 +1,4 @@
-export { ArchilGit, Tokens, Webhook } from "./client.js";
+export { ArchilGit, Tokens } from "./client.js";
 export type { ArchilGitOptions, GitCredentials, MintOptions } from "./client.js";
 export { Repo, Repos } from "./repos.js";
 export type { ListReposOptions, RepoPage } from "./repos.js";

@@ -286,7 +286,6 @@ def configure(
     s3_base_url: Optional[str] = None,
     timeout: Optional[float] = 30.0,
     max_throttle_wait: Optional[float] = None,
-    git_endpoint: Optional[str] = None,
     tls_ca: Optional[TlsCa] = None,
 ) -> None:
     """Set the options the module-level helpers' client is created with. Takes
@@ -307,7 +306,6 @@ def configure(
             "s3_base_url": s3_base_url,
             "timeout": timeout,
             "max_throttle_wait": max_throttle_wait,
-            "git_endpoint": git_endpoint,
             "tls_ca": tls_ca,
         }
         _instance = None

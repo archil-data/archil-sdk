@@ -6,13 +6,7 @@ export interface RepoData {
   /** The repo's git remote. Clone or push it with a token from `tokens.mint()`. */
   remoteUrl: string;
   defaultBranch: string;
-  /** The Archil disk that holds the repo. A fork shares its source's disk, on its own Archil branch. */
-  diskId: string;
   createdAt: Date;
-  /** The ID of the repo this one was forked from; null if it isn't a fork. */
-  forkOf: string | null;
-  /** For a fork, the Archil branch of `diskId` that holds it; null otherwise. */
-  diskBranch: string | null;
 }
 
 export interface MintedToken {
@@ -102,11 +96,6 @@ export interface Comparison {
   patchTruncated?: boolean;
 }
 
-export interface BlobOptions {
-  /** `"resolve"` returns an LFS file's content instead of its pointer. */
-  lfs?: "resolve";
-}
-
 export interface RefUpdate {
   ref: string;
   before: string;
@@ -167,21 +156,4 @@ export interface CommitResult {
   branch: string;
   /** Null for a root commit. */
   parent: string | null;
-}
-
-export interface ForkParams {
-  name: string;
-  /** What the fork's default branch points at: a branch, tag, full ref or commit. Without it the fork's refs are the source's. */
-  ref?: string;
-}
-
-export interface DeleteOptions {
-  /** Delete the repo's forks with it. Without it, deleting a repo that has live forks fails with `has_forks`. */
-  cascade?: boolean;
-}
-
-/** A fork named by a `has_forks` error. */
-export interface ForkRef {
-  id: string;
-  name: string;
 }

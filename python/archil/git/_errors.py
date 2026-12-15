@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import json
-from typing import Any, Optional
+from typing import Optional
 
 import httpx
 
@@ -10,13 +10,10 @@ from ..errors import ArchilError
 
 class ArchilGitError(ArchilError):
     """A failed ``archil.git`` call. ``status`` is 0 and ``code`` is
-    ``network_error`` when no response arrived; ``code`` is ``not_configured``,
-    before any request, when the client has no git hosting endpoint.
+    ``network_error`` when no response arrived.
 
     A commit refused by ``expected_head`` has code ``head_mismatch`` and
-    ``current_head`` (None when the branch doesn't exist). Deleting a repo with
-    live forks has code ``has_forks`` and lists them in ``forks``
-    (``[{"id": ..., "name": ...}]``)."""
+    ``current_head`` (None when the branch doesn't exist)."""
 
     def __init__(
         self,
@@ -26,12 +23,10 @@ class ArchilGitError(ArchilError):
         request_id: Optional[str] = None,
         *,
         current_head: Optional[str] = None,
-        forks: Optional[list[dict[str, Any]]] = None,
     ) -> None:
         super().__init__(message, status, code)
         self.request_id = request_id
         self.current_head = current_head
-        self.forks = forks
 
 
 class WebhookVerificationError(Exception):
@@ -81,10 +76,8 @@ def parse_error_response(resp: httpx.Response, method: str, path: str) -> tuple[
     text = resp.text
     status = resp.status_code
     server_code: Optional[str] = None
-    has_forks = False
     message = text.strip() or resp.reason_phrase
     current_head: Optional[str] = None
-    forks: Optional[list[dict[str, Any]]] = None
     try:
         body = json.loads(text)
     except ValueError:
@@ -104,14 +97,8 @@ def parse_error_response(resp: httpx.Response, method: str, path: str) -> tuple[
                 server_code = body["code"]
         if server_code == "head_mismatch" and isinstance(body.get("current_head"), str):
             current_head = body["current_head"]
-        # The 409 for a repo with live forks has no code of its own.
-        if status == 409 and isinstance(body.get("forks"), list):
-            has_forks = server_code is None
-            forks = [{"id": f.get("id"), "name": f.get("name")} for f in body["forks"] if isinstance(f, dict)]
     code = _status_code(status)
-    if has_forks:
-        code = "has_forks"
-    elif server_code is not None:
+    if server_code is not None:
         code = (_CODE_ALIASES[server_code] or code) if server_code in _CODE_ALIASES else server_code
     error = ArchilGitError(
         f"{method} {path}: {status} {message}",
@@ -119,6 +106,5 @@ def parse_error_response(resp: httpx.Response, method: str, path: str) -> tuple[
         code,
         resp.headers.get("x-request-id"),
         current_head=current_head,
-        forks=forks,
     )
     return error, server_code

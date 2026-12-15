@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { afterEach, test, vi } from "vitest";
+import { test, vi } from "vitest";
 import { ArchilError } from "@archildata/core";
 import {
   ArchilGit,
@@ -11,10 +11,6 @@ import {
 } from "../src/index.js";
 
 const ENDPOINT = "https://git.example.test";
-const KEY = "key-test";
-
-afterEach(() => vi.unstubAllEnvs());
-
 interface Recorded {
   method: string;
   url: URL;
@@ -40,9 +36,8 @@ function mockFetch(respond: (req: Recorded) => Response | Promise<Response>) {
 const rawRepo = (id = "repo_1", name = "demo") => ({
   id,
   name,
-  remote_url: `${ENDPOINT}/org_test/${name}.git`,
-  default_branch: "main",
-  disk_id: "dsk-0000000000000001",
+  app: "git",
+  outputs: { remote_url: ENDPOINT + "/repo.git", username: "git", password: "test-password" },
   created_at: "2026-11-30T12:00:00Z",
 });
 
@@ -52,7 +47,13 @@ function client(respond: (req: Recorded) => Response | Promise<Response>) {
   const sleep = async (ms: number) => {
     sleeps.push(ms);
   };
-  return { ...m, sleeps, git: new ArchilGit({ apiKey: KEY, endpoint: `${ENDPOINT}/`, fetch: m.fetch, sleep }) };
+  const apps = {
+    get: async (id: string) => rawRepo(id),
+    create: async (name: string) => rawRepo("app-1", name),
+    list: vi.fn(async () => [rawRepo("app-1"), rawRepo("app-2")]),
+    delete: async () => {},
+  };
+  return { ...m, sleeps, apps, git: new ArchilGit({ apps, fetch: m.fetch, sleep }) };
 }
 
 const rawCommit = {
@@ -64,66 +65,36 @@ const rawCommit = {
   body: "",
 };
 
-test("repos.create posts snake_case and returns a Repo handle", async () => {
-  const { git, calls } = client(() => Response.json(rawRepo(), { status: 201 }));
-  const repo = await git.repos.create({ name: "demo", defaultBranch: "trunk" });
-  assert.equal(calls[0]!.method, "POST");
-  assert.equal(calls[0]!.url.toString(), `${ENDPOINT}/v1/repos`);
-  assert.equal(calls[0]!.headers.get("authorization"), `Bearer ${KEY}`);
-  assert.equal(calls[0]!.headers.get("content-type"), "application/json");
-  assert.deepEqual(calls[0]!.body, { name: "demo", default_branch: "trunk" });
-  assert.ok(repo instanceof Repo);
-  assert.deepEqual(repo.toJSON(), {
-    id: "repo_1",
-    name: "demo",
-    remoteUrl: `${ENDPOINT}/org_test/demo.git`,
-    defaultBranch: "main",
-    diskId: "dsk-0000000000000001",
-    createdAt: new Date("2026-11-30T12:00:00Z"),
-    forkOf: null,
-    diskBranch: null,
-  });
+test("list iterates one snapshot and listPage resumes at the next app", async () => {
+  const { git, apps } = client(() => assert.fail("unexpected Git request"));
+  const invalid = { ...rawRepo("missing"), outputs: { ...rawRepo().outputs, remote_url: "" } };
+  apps.list.mockResolvedValue([rawRepo("app-2"), invalid, rawRepo("app-1")]);
+  const ids = [];
+  for await (const repo of git.repos.list({ limit: 1 })) ids.push(repo.id);
+  assert.deepEqual(ids, ["app-1", "app-2"]);
+  assert.equal(apps.list.mock.calls.length, 1);
+  const first = await git.repos.listPage({ limit: 1 });
+  apps.list.mockResolvedValue([invalid, rawRepo("app-2")]); // The previous page was deleted.
+  const last = await git.repos.listPage({ cursor: first.nextCursor!, limit: 1 });
+  assert.deepEqual([...first.repos, ...last.repos].map((r) => r.id), ids);
+  assert.equal(last.nextCursor, null);
+  await assert.rejects(git.repos.listPage({ cursor: "unknown" }), ArchilGitError);
+  await assert.rejects(git.repos.listPage({ limit: 0 }), ArchilGitError);
 });
 
-test("repos.listPage and repos.list follow cursors", async () => {
-  const { git, calls } = client((req) => {
-    const cursor = req.url.searchParams.get("cursor");
-    if (!cursor) return Response.json({ repos: [rawRepo("r1", "a"), rawRepo("r2", "b")], next_cursor: "r2" });
-    return Response.json({ repos: [rawRepo("r3", "c")] });
-  });
-  const page = await git.repos.listPage({ limit: 2 });
-  assert.deepEqual(page.repos.map((r) => r.id), ["r1", "r2"]);
-  assert.equal(page.nextCursor, "r2");
-  assert.equal(calls[0]!.url.search, "?limit=2");
-
-  const ids: string[] = [];
-  for await (const repo of git.repos.list({ limit: 2 })) ids.push(repo.id);
-  assert.deepEqual(ids, ["r1", "r2", "r3"]);
-  assert.equal(calls[2]!.url.search, "?limit=2&cursor=r2");
-});
-
-test("repos.list tolerates a null list", async () => {
-  const { git } = client(() => Response.json({ repos: null }));
-  const page = await git.repos.listPage();
-  assert.deepEqual(page, { repos: [], nextCursor: null });
-});
-
-test("repos.get and delete, from the client and the handle", async () => {
-  const { git, calls } = client((req) => (req.method === "DELETE" ? new Response(null, { status: 204 }) : Response.json(rawRepo("a/b"))));
-  const repo = await git.repos.get("a/b");
-  assert.equal(calls[0]!.url.pathname, "/v1/repos/a%2Fb");
-  await repo.delete();
-  await git.repos.delete("repo_2");
-  assert.deepEqual(calls.slice(1).map((c) => `${c.method} ${c.url.pathname}`), ["DELETE /v1/repos/a%2Fb", "DELETE /v1/repos/repo_2"]);
+test("a failed Apps credential lookup surfaces as a Git network error", async () => {
+  const { git, apps } = client(() => assert.fail("unexpected Git request"));
+  apps.get = async () => { throw new TypeError("fetch failed"); };
+  await assert.rejects(git.repos.refs("app-1"), (err) =>
+    err instanceof ArchilGitError && err.status === 0 && err.code === "network_error",
+  );
 });
 
 const SHA = (c: string) => c.repeat(40);
 
 test("commit sends text as utf8, bytes as base64, deletes and modes", async () => {
-  const { git, calls } = client((req) =>
-    req.url.pathname === "/v1/repos/repo_1"
-      ? Response.json(rawRepo())
-      : Response.json({ commit: SHA("b"), branch: "feature/x", parent: SHA("a") }, { status: 201 }),
+  const { git, calls } = client(() =>
+    Response.json({ commit: SHA("b"), branch: "feature/x", parent: SHA("a") }, { status: 201 }),
   );
   const repo = await git.repos.get("repo_1");
   const bytes = new Uint8Array([0, 0xff, 0x10, 0x80]);
@@ -142,9 +113,9 @@ test("commit sends text as utf8, bytes as base64, deletes and modes", async () =
     ],
   });
   assert.deepEqual(result, { commit: SHA("b"), branch: "feature/x", parent: SHA("a") });
-  const req = calls[1]!;
-  assert.equal(`${req.method} ${req.url.pathname}`, "POST /v1/repos/repo_1/commits");
-  assert.equal(req.headers.get("authorization"), `Bearer ${KEY}`);
+  const req = calls[0]!;
+  assert.equal(`${req.method} ${req.url.pathname}`, "POST /v1/commits");
+  assert.equal(req.headers.get("authorization"), "Basic " + btoa("git:test-password"));
   assert.deepEqual(req.body, {
     branch: "feature/x",
     base_ref: "main",
@@ -197,64 +168,11 @@ test("commit errors map the API's codes, with currentHead on head_mismatch", asy
   }
 });
 
-test("fork posts name and ref and returns a Repo with forkOf", async () => {
-  const forked = { ...rawRepo("repo_2", "my-fork"), fork_of: "repo_1", disk_branch: "fork-repo_2" };
-  const { git, calls } = client((req) =>
-    req.url.pathname === "/v1/repos/repo_1" ? Response.json(rawRepo()) : Response.json(forked, { status: 201 }),
-  );
-  const source = await git.repos.get("repo_1");
-  assert.equal(source.forkOf, null);
-  const fork = await source.fork({ name: "my-fork", ref: "v1.2" });
-  assert.equal(`${calls[1]!.method} ${calls[1]!.url.pathname}`, "POST /v1/repos/repo_1/fork");
-  assert.deepEqual(calls[1]!.body, { name: "my-fork", ref: "v1.2" });
-  assert.ok(fork instanceof Repo);
-  assert.equal(fork.id, "repo_2");
-  assert.equal(fork.forkOf, "repo_1");
-  assert.equal(fork.diskBranch, "fork-repo_2");
-  assert.equal(fork.diskId, "dsk-0000000000000001");
-
-  await git.repos.fork("repo_1", { name: "plain" });
-  assert.deepEqual(calls[2]!.body, { name: "plain" });
-});
-
-test("delete sends cascade only when asked; live forks raise has_forks", async () => {
-  const forks = [{ id: "repo_2", name: "my-fork" }];
-  const { git, calls } = client((req) => {
-    if (req.method === "GET") return Response.json(rawRepo());
-    if (req.url.searchParams.get("cascade") === "true") return new Response(null, { status: 204 });
-    return Response.json({ error: "the repo has live forks, which share its disk; delete them first or pass ?cascade=true", forks }, { status: 409 });
-  });
-  const err = (await git.repos.delete("repo_1").catch((e) => e)) as ArchilGitError;
-  assert.equal(calls[0]!.url.search, "");
-  assert.ok(err instanceof ArchilGitError);
-  assert.equal(err.status, 409);
-  assert.equal(err.code, "has_forks");
-  assert.deepEqual(err.forks, forks);
-
-  await git.repos.delete("repo_1", { cascade: true });
-  const repo = await git.repos.get("repo_1");
-  await repo.delete({ cascade: true });
-  await repo.delete({ cascade: false }).catch(() => {});
-  assert.deepEqual(
-    calls.filter((c) => c.method === "DELETE").map((c) => c.url.search),
-    ["", "?cascade=true", "?cascade=true", ""],
-  );
-});
-
-test("a plain 409 stays conflict without forks or currentHead", async () => {
-  const { git } = client(() => Response.json({ error: "a repo with this name already exists" }, { status: 409 }));
-  const err = (await git.repos.fork("repo_1", { name: "taken" }).catch((e) => e)) as ArchilGitError;
-  assert.equal(err.code, "conflict");
-  assert.equal(err.forks, undefined);
-  assert.equal(err.currentHead, undefined);
-});
-
 test("read API: refs, tree, blob, blobStream, log and compare", async () => {
   const { git, calls } = client((req) => {
     const p = req.url.pathname;
-    if (p === "/v1/repos/repo_1") return Response.json(rawRepo());
     if (p.endsWith("/refs")) return Response.json({ refs: [{ name: "refs/tags/v1", target: "t1", peeled: "c1" }], head: "refs/heads/main" });
-    if (p.includes("/tree/")) {
+    if (p.endsWith("/tree")) {
       return Response.json({
         ref: "feature/x",
         commit: "c1",
@@ -265,7 +183,7 @@ test("read API: refs, tree, blob, blobStream, log and compare", async () => {
         ],
       });
     }
-    if (p.includes("/blob/")) return new Response("hello");
+    if (p.endsWith("/blob")) return new Response("hello");
     if (p.endsWith("/log")) return Response.json({ commits: [rawCommit], next_cursor: "c1" });
     if (p.endsWith("/compare")) {
       return Response.json({
@@ -287,18 +205,19 @@ test("read API: refs, tree, blob, blobStream, log and compare", async () => {
   assert.deepEqual(await repo.refs(), { refs: [{ name: "refs/tags/v1", target: "t1", peeled: "c1" }], head: "refs/heads/main" });
 
   const tree = await repo.tree("feature/x", "/src/");
-  assert.equal(calls.at(-1)!.url.pathname, "/v1/repos/repo_1/tree/feature%2Fx/src");
+  assert.equal(calls.at(-1)!.url.pathname, "/v1/tree");
+  assert.equal(calls.at(-1)!.url.search, "?ref=feature%2Fx&path=src");
   assert.equal(tree.entries[1]!.size, null);
   assert.equal(tree.entries[0]!.size, 3);
 
-  const blob = await repo.blob("main", "docs/read me.md", { lfs: "resolve" });
+  const blob = await repo.blob("main", "docs/read me.md");
   assert.equal(new TextDecoder().decode(blob), "hello");
-  assert.equal(calls.at(-1)!.url.pathname, "/v1/repos/repo_1/blob/main/docs/read%20me.md");
-  assert.equal(calls.at(-1)!.url.search, "?lfs=resolve");
+  assert.equal(calls.at(-1)!.url.pathname, "/v1/blob");
+  assert.equal(calls.at(-1)!.url.search, "?ref=main&path=docs%2Fread+me.md");
 
   const stream = await git.repos.blobStream("repo_1", "main", "README.md");
   assert.equal(await new Response(stream).text(), "hello");
-  assert.equal(calls.at(-1)!.url.search, "");
+  assert.equal(calls.at(-1)!.url.search, "?ref=main&path=README.md");
 
   const log = await repo.log({ ref: "main", path: "src", limit: 1 });
   assert.equal(calls.at(-1)!.url.search, "?ref=main&path=src&limit=1");
@@ -315,8 +234,10 @@ test("read API: refs, tree, blob, blobStream, log and compare", async () => {
 test("tokens.mint accepts repos or IDs and parses the expiry", async () => {
   const { git, calls } = client(() => Response.json({ token: "eyJ.tok", expires_at: "2026-12-01T01:00:00Z" }));
   const repo = new Repo(rawRepo(), git.repos);
-  const minted = await git.tokens.mint({ repos: [repo, "repo_2"], scope: "write", ttlSeconds: 3600 });
-  assert.deepEqual(calls[0]!.body, { repos: ["repo_1", "repo_2"], scope: "write", ttl_seconds: 3600 });
+  await assert.rejects(git.tokens.mint({ repos: [repo, "repo_2"], scope: "write", ttlSeconds: 60 }), ArchilGitError);
+  assert.equal(calls.length, 0);
+  const minted = await git.tokens.mint({ repos: [repo], scope: "write", ttlSeconds: 3600 });
+  assert.deepEqual(calls[0]!.body, { scope: "write", ttl_seconds: 3600 });
   assert.deepEqual(minted, { token: "eyJ.tok", expiresAt: new Date("2026-12-01T01:00:00Z") });
 });
 
@@ -324,20 +245,9 @@ test("tokens.credentials returns git-ready credentials for one repo", async () =
   const { git, calls } = client(() => Response.json({ token: "eyJ.tok", expires_at: "2026-12-01T01:00:00Z" }));
   const repo = new Repo(rawRepo(), git.repos);
   const creds = await git.tokens.credentials(repo, { scope: "read", ttlSeconds: 600 });
-  assert.deepEqual(calls[0]!.body, { repos: ["repo_1"], scope: "read", ttl_seconds: 600 });
-  assert.equal(creds.authenticatedRemoteUrl, `https://t:eyJ.tok@git.example.test/org_test/demo.git`);
+  assert.deepEqual(calls[0]!.body, { scope: "read", ttl_seconds: 600 });
+  assert.equal(creds.authenticatedRemoteUrl, `https://t:eyJ.tok@git.example.test/repo.git`);
   assert.equal(creds.env.GIT_CONFIG_KEY_0, "http.https://git.example.test/.extraHeader");
-});
-
-test("webhook.set and setShardCount", async () => {
-  const { git, calls } = client((req) =>
-    req.url.pathname === "/v1/webhook" ? Response.json({ secret: "whsec_abc" }) : Response.json({ count: 8 }),
-  );
-  assert.deepEqual(await git.webhook.set({ url: "https://example.test/hook" }), { secret: "whsec_abc" });
-  assert.deepEqual(calls[0]!.body, { url: "https://example.test/hook" });
-  assert.equal(calls[0]!.method, "PUT");
-  assert.deepEqual(await git.setShardCount(8), { count: 8 });
-  assert.deepEqual(calls[1]!.body, { count: 8 });
 });
 
 test("errors carry status, code and request ID across body shapes", async () => {
@@ -349,7 +259,7 @@ test("errors carry status, code and request ID across body shapes", async () => 
   ];
   for (const [respond, code, message] of shapes) {
     const { git } = client(respond);
-    const err = await git.repos.get("x").catch((e: unknown) => e);
+    const err = await git.repos.refs("x").catch((e: unknown) => e);
     assert.ok(err instanceof ArchilGitError);
     assert.ok(err instanceof ArchilError);
     assert.equal(err.status, respond().status);
@@ -357,7 +267,7 @@ test("errors carry status, code and request ID across body shapes", async () => 
     assert.match(err.message, new RegExp(message));
   }
   const { git } = client(() => Response.json({ error: "x" }, { status: 404, headers: { "x-request-id": "req-1" } }));
-  assert.equal(((await git.repos.get("x").catch((e) => e)) as ArchilGitError).requestId, "req-1");
+  assert.equal(((await git.repos.refs("x").catch((e) => e)) as ArchilGitError).requestId, "req-1");
 });
 
 test("codes are normalized across routes: gateway, commit API, read API and proxy", async () => {
@@ -383,7 +293,7 @@ test("codes are normalized across routes: gateway, commit API, read API and prox
   ];
   for (const [status, body, code] of cases) {
     const { git } = client(() => (typeof body === "string" ? new Response(body, { status }) : Response.json(body, { status })));
-    const err = (await git.repos.fork("r", { name: "f" }).catch((e) => e)) as ArchilGitError;
+    const err = (await git.repos.refs("r").catch((e) => e)) as ArchilGitError;
     assert.equal(err.code, code, `${status} ${JSON.stringify(body)}`);
     assert.equal(err.status, status);
   }
@@ -395,10 +305,9 @@ test("GETs retry a waking service up to 3 attempts, honoring Retry-After", async
     n++;
     if (n === 1) return new Response("waking", { status: 503, headers: { "retry-after": "2" } });
     if (n === 2) throw new TypeError("socket hang up");
-    return Response.json(rawRepo());
+    return Response.json({ refs: [], head: "main" });
   });
-  const repo = await git.repos.get("repo_1");
-  assert.equal(repo.id, "repo_1");
+  assert.equal((await git.repos.refs("repo_1")).head, "main");
   assert.equal(calls.length, 3);
   assert.deepEqual(sleeps, [2000, 1000]);
 
@@ -409,39 +318,21 @@ test("GETs retry a waking service up to 3 attempts, honoring Retry-After", async
   assert.deepEqual(always.sleeps, [250, 1000]);
 
   const capped = client(() => new Response("", { status: 502, headers: { "retry-after": "3600" } }));
-  await capped.git.repos.listPage().catch(() => {});
+  await capped.git.repos.refs("r").catch(() => {});
   assert.deepEqual(capped.sleeps, [10_000, 10_000]);
 });
 
 test("GETs don't retry client errors", async () => {
   const { git, calls } = client(() => Response.json({ error: "repo not found" }, { status: 404 }));
-  await git.repos.get("x").catch(() => {});
+  await git.repos.refs("x").catch(() => {});
   assert.equal(calls.length, 1);
 });
 
-test("tokens.mint retries like a GET; create, fork, delete and webhook.set never do", async () => {
+test("tokens.mint retries like a GET", async () => {
   let n = 0;
   const mint = client(() => (++n === 1 ? new Response("", { status: 502 }) : Response.json({ token: "t", expires_at: "2026-12-01T00:00:00Z" })));
   assert.equal((await mint.git.tokens.mint({ repos: ["r"], scope: "read", ttlSeconds: 60 })).token, "t");
   assert.equal(mint.calls.length, 2);
-
-  const calls = [
-    (g: ArchilGit) => g.repos.create({ name: "x" }),
-    (g: ArchilGit) => g.repos.fork("r", { name: "f" }),
-    (g: ArchilGit) => g.repos.delete("r"),
-    (g: ArchilGit) => g.webhook.set({ url: "https://example.test/h" }),
-  ];
-  for (const call of calls) {
-    const c = client(() => Response.json({ error: "x", code: "unavailable" }, { status: 503 }));
-    await call(c.git).catch(() => {});
-    assert.equal(c.calls.length, 1);
-  }
-  const dropped = client(() => {
-    throw new TypeError("socket hang up");
-  });
-  const err = (await dropped.git.repos.fork("r", { name: "f" }).catch((e) => e)) as ArchilGitError;
-  assert.equal(err.code, "network_error");
-  assert.equal(dropped.calls.length, 1);
 });
 
 test("a commit is resent only when the server says nothing was applied", async () => {
@@ -475,45 +366,9 @@ test("network failures become network_error", async () => {
   const { git } = client(() => {
     throw new TypeError("fetch failed");
   });
-  const err = (await git.repos.get("x").catch((e) => e)) as ArchilGitError;
+  const err = (await git.repos.refs("x").catch((e) => e)) as ArchilGitError;
   assert.equal(err.status, 0);
   assert.equal(err.code, "network_error");
-});
-
-test("ARCHIL_API_KEY and ARCHIL_GIT_URL are the fallbacks", async () => {
-  vi.stubEnv("ARCHIL_API_KEY", "key-env");
-  vi.stubEnv("ARCHIL_GIT_URL", ENDPOINT);
-  const { fetch, calls } = mockFetch(() => Response.json({ repos: [] }));
-  await new ArchilGit({ fetch }).repos.listPage();
-  assert.equal(calls[0]!.url.origin, ENDPOINT);
-  assert.equal(calls[0]!.headers.get("authorization"), "Bearer key-env");
-});
-
-test("without an endpoint every call fails with not_configured before any request", async () => {
-  vi.stubEnv("ARCHIL_GIT_URL", "");
-  const { fetch, calls } = mockFetch(() => Response.json({ repos: [] }));
-  const git = new ArchilGit({ apiKey: KEY, fetch });
-  const attempts = [
-    git.repos.listPage(),
-    git.repos.create({ name: "x" }),
-    git.repos.commit("r", { branch: "main", message: "m", author: { name: "A", email: "a@x" }, files: [] }),
-    git.repos.fork("r", { name: "f" }),
-    git.tokens.mint({ repos: ["r"], scope: "read", ttlSeconds: 60 }),
-    git.webhook.set({ url: "https://example.test/hook" }),
-    git.setShardCount(2),
-  ];
-  for (const attempt of attempts) {
-    const err = (await attempt.catch((e) => e)) as ArchilGitError;
-    assert.ok(err instanceof ArchilGitError);
-    assert.ok(err instanceof ArchilError);
-    assert.equal(err.code, "not_configured");
-    assert.equal(err.status, 0);
-    assert.equal(
-      err.message,
-      "Git hosting isn't set up for this client. Enable it in the Archil console (Git hosting) and pass the endpoint it shows as `new Archil({ git: { endpoint } })` or set ARCHIL_GIT_URL.",
-    );
-  }
-  assert.equal(calls.length, 0);
 });
 
 test("gitEnv scopes the token header to the remote's origin", () => {

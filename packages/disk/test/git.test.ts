@@ -1,48 +1,77 @@
-// archil.git through the one client users construct: disk's Archil, with git's HTTP on a mocked fetch.
 import assert from "node:assert/strict";
 import { afterEach, test, vi } from "vitest";
 import { Archil, ArchilError, ArchilGitError } from "../src/index.js";
 
-const KEY = "key-test-secret";
-const ENDPOINT = "https://git.example.test";
+vi.mock("undici", async (importOriginal) => ({
+  ...await importOriginal<typeof import("undici")>(),
+  fetch: (url: string, init: RequestInit) => globalThis.fetch(url, init),
+}));
 
-afterEach(() => {
-  vi.unstubAllGlobals();
-  vi.unstubAllEnvs();
-});
+const control = "https://control.example.test";
+const host = "https://git.example.test";
+const instance = {
+  app: "git", id: "app-1", name: "demo", created_at: "2026-12-01T00:00:00Z",
+  outputs: { username: "git", remote_url: host + "/repo.git" },
+};
 
-function client(git?: { endpoint?: string }) {
-  vi.stubEnv("ARCHIL_GIT_URL", "");
-  const calls: { url: string; authorization: string | null }[] = [];
-  vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
-    calls.push({ url: String(input), authorization: new Headers(init?.headers).get("authorization") });
-    return Response.json({ repos: [{ id: "repo_1", name: "demo", remote_url: `${ENDPOINT}/org/demo.git`, created_at: "2026-12-01T00:00:00Z" }] });
-  });
-  return { archil: new Archil({ apiKey: KEY, region: "aws-us-west-2", git }), calls };
+afterEach(() => vi.unstubAllGlobals());
+
+function client(handle: (req: Request) => Response | Promise<Response>) {
+  vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => handle(new Request(input, init)));
+  return new Archil({ apiKey: "key-test", region: "aws-us-west-2", baseUrl: control });
 }
 
-test("archil.git is one lazy instance that uses the client's key and the configured endpoint", async () => {
-  const { archil, calls } = client({ endpoint: `${ENDPOINT}/` });
+test("Git app lifecycle keeps the account key and instance credentials separate", async () => {
+  const requests: string[] = [];
+  const archil = client(async (req) => {
+    const { origin, pathname, search } = new URL(req.url);
+    requests.push(req.method + " " + pathname + search);
+    if (origin === host) {
+      assert.equal(req.headers.get("authorization"), "Basic " + btoa("git:test-password"));
+      return Response.json({ refs: [], head: "refs/heads/main" });
+    }
+    assert.equal(origin, control);
+    assert.equal(req.headers.get("authorization"), "Bearer key-test");
+    if (req.method === "POST") assert.deepEqual(await req.json(), { name: "demo" });
+    if (req.method === "DELETE") return new Response(null, { status: 204 });
+    const outputs = req.method === "POST" || search ? { ...instance.outputs, password: "test-password" } : instance.outputs;
+    return Response.json({ success: true, data: { ...instance, outputs } });
+  });
   assert.equal(archil.git, archil.git);
-  const { repos } = await archil.git.repos.listPage();
-  assert.equal(repos[0]!.remoteUrl, `${ENDPOINT}/org/demo.git`);
-  assert.deepEqual(calls, [{ url: `${ENDPOINT}/v1/repos`, authorization: `Bearer ${KEY}` }]);
+  const repo = await archil.git.repos.create({ name: "demo" });
+  assert.equal(repo.remoteUrl, host + "/repo.git");
+  assert.ok(!JSON.stringify(repo).includes("test-password"));
+  assert.equal((await repo.refs()).head, "refs/heads/main");
+  await repo.delete();
+  assert.deepEqual(requests, [
+    "POST /api/apps/git/instances",
+    "GET /api/app-instances/app-1?include_secrets=true",
+    "GET /v1/refs",
+    "GET /api/app-instances/app-1",
+    "DELETE /api/app-instances/app-1",
+  ]);
 });
 
-test("ARCHIL_GIT_URL is the endpoint's fallback", async () => {
-  const { archil, calls } = client();
-  vi.stubEnv("ARCHIL_GIT_URL", ENDPOINT);
-  await archil.git.repos.listPage();
-  assert.equal(calls[0]!.url, `${ENDPOINT}/v1/repos`);
+test("cannot delete another kind of app or send secrets to an invalid remote", async () => {
+  const calls: string[] = [];
+  for (const data of [
+    { ...instance, app: "postgres" },
+    { ...instance, id: "app-2" },
+    { ...instance, outputs: { ...instance.outputs, remote_url: "http://example.test/repo.git" } },
+  ]) {
+    const { git } = client((req) => {
+      calls.push(req.method);
+      return Response.json({ success: true, data });
+    });
+    await assert.rejects(git.repos.delete("app-1"), ArchilGitError);
+    await assert.rejects(git.repos.refs("app-1"), ArchilGitError);
+  }
+  assert.deepEqual(calls, Array(6).fill("GET"));
 });
 
-test("without an endpoint, archil.git fails with not_configured before any request; disk still works", async () => {
-  const { archil, calls } = client();
-  assert.equal(typeof archil.disks.list, "function");
-  const err = await archil.git.repos.create({ name: "x" }).catch((e) => e);
-  assert.ok(err instanceof ArchilGitError);
-  assert.ok(err instanceof ArchilError, "ArchilGitError is disk's ArchilError");
-  assert.equal(err.code, "not_configured");
-  assert.match(err.message, /Enable it in the Archil console \(Git hosting\)/);
-  assert.deepEqual(calls, []);
+test("Apps failures still surface as ArchilGitError", async () => {
+  const { git } = client(() => Response.json({ success: false, error: "taken" }, { status: 409 }));
+  await assert.rejects(git.repos.create({ name: "demo" }), (err) =>
+    err instanceof ArchilError && err instanceof ArchilGitError && err.code === "conflict",
+  );
 });

@@ -155,7 +155,6 @@ export {
 } from "@archildata/git";
 export type {
   ArchilGit,
-  BlobOptions,
   ChangedFile,
   Commit,
   CommitFile,
@@ -163,10 +162,7 @@ export type {
   CommitParams,
   CommitResult,
   Comparison,
-  DeleteOptions,
   FileMode,
-  ForkParams,
-  ForkRef,
   GitCredentials,
   ListReposOptions,
   LogOptions,
