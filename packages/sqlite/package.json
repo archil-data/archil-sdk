@@ -1,6 +1,6 @@
 {
   "name": "@archildata/sqlite",
-  "version": "0.0.37",
+  "version": "0.0.38",
   "description": "serverless SQLite databases on Archil disks",
   "keywords": [
     "archil",

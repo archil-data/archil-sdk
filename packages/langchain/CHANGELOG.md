@@ -1,5 +1,12 @@
 # @archildata/langchain
 
+## 0.0.38
+
+### Patch Changes
+
+- Updated dependencies [a63adbb]
+  - disk@1.21.1
+
 ## 0.0.37
 
 ### Patch Changes

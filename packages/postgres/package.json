@@ -1,6 +1,6 @@
 {
   "name": "@archildata/postgres",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "Serverless Postgres databases on Archil, for the disk package",
   "keywords": [
     "archil",
