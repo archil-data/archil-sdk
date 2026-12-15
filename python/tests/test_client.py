@@ -74,9 +74,9 @@ def test_configure_takes_the_clients_options(monkeypatch):
     monkeypatch.setattr(archil_mod, "_instance", None)
     monkeypatch.setattr(archil_mod, "_options", None)
 
-    archil_mod.configure(api_key="k", region="aws-us-east-1", timeout=None, max_throttle_wait=0, git_endpoint="https://git.test")
+    archil_mod.configure(api_key="k", region="aws-us-east-1", timeout=None, max_throttle_wait=0)
     kwargs = archil_mod._client().kwargs
-    assert (kwargs["timeout"], kwargs["max_throttle_wait"], kwargs["git_endpoint"]) == (None, 0, "https://git.test")
+    assert (kwargs["timeout"], kwargs["max_throttle_wait"]) == (None, 0)
 
     archil_mod.configure(api_key="k", region="aws-us-east-1")
     # Unset options keep the client's defaults.

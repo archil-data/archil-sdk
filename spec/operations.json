@@ -1,6 +1,10 @@
 {
   "$comment": "Each control-plane call both SDKs make, keyed by its operationId in the API spec, with the SDK's policy for it. scripts/generate-spec.mjs writes packages/disk/src/generated/operations.ts and python/archil/_operations.py from it; the TypeScript build checks every entry's method, path, request, and response against @archildata/api-types. retry: none, connect (only when the connection never opened, for a request that must not run twice), or transient (also 5xx and timeouts, for one that is safe to repeat). retryWithBody: the retry mode when the request carries a body, for a call that is repeatable only without one. waitForCapacity: keep retrying while the region has no capacity, up to the client's max throttle wait. request: the schema of the JSON body, or inline for one the spec declares in place. waitsForCommand: the response waits for a command to finish, so the request waits up to commandRequestTimeoutMs from spec/http.json instead of the client's request timeout. response: the schema of the response envelope, a list of them for a call that can answer with more than one, or null for one with no body.",
   "operations": {
+    "createAppInstance": { "method": "POST", "path": "/api/apps/{app}/instances", "retry": "connect", "request": "CreateAppInstanceRequest", "response": "AppInstanceApiResponse" },
+    "listAppInstancesOfApp": { "method": "GET", "path": "/api/apps/{app}/instances", "retry": "transient", "response": "AppInstanceListApiResponse" },
+    "getAppInstance": { "method": "GET", "path": "/api/app-instances/{instance_id}", "retry": "transient", "response": "AppInstanceApiResponse" },
+    "deleteAppInstance": { "method": "DELETE", "path": "/api/app-instances/{instance_id}", "retry": "connect", "response": null },
     "listDisks": { "method": "GET", "path": "/api/disks", "retry": "transient", "response": "ApiResponse_DiskList" },
     "getDisk": { "method": "GET", "path": "/api/disks/{id}", "retry": "transient", "response": "ApiResponse_Disk" },
     "createDisk": { "method": "POST", "path": "/api/disks", "retry": "connect", "request": "CreateDiskRequest", "response": "ApiResponse_CreateDisk" },

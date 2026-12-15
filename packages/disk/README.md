@@ -54,16 +54,15 @@ await sandbox.delete();
 
 ## Git hosting
 
-`archil.git` is git hosting where every repo is a disk in your own account: repos, commits
-without git, instant forks, scoped tokens for `git`, push webhooks (`disk/webhooks`) and a
-read API. It is a preview. Enable it in the [Archil console](https://console.archil.com)
-(Git hosting) and pass the endpoint it shows:
+Each private repository is a Git app instance in your region. Use the client's API key
+and region to create one and save its ID for later.
 
 ```ts
 import { Archil } from "disk";
 
-const archil = new Archil({ region: "aws-us-west-2", git: { endpoint: process.env.ARCHIL_GIT_URL } });
+const archil = new Archil({ region: "aws-us-west-2" });
 const repo = await archil.git.repos.create({ name: "my-app" });
+console.log(repo.id, repo.remoteUrl);
 ```
 
 See the [archil.git guide](https://github.com/archil-data/archil-sdk/tree/main/packages/git#readme)

@@ -306,27 +306,27 @@ test("SDK runs in a browser sandbox: control-plane list over fetch", async () =>
   assert.ok(calls.some((c) => c.url.includes("control.") && c.url.includes("/api/disks")));
 });
 
-test("SDK runs in a browser sandbox: archil.git with an explicit endpoint, no control plane or sandboxes", async () => {
+test("SDK runs in a browser sandbox: archil.git lists Git app instances", async () => {
   const calls: BrowserCall[] = [];
   const fetchImpl: FetchMock = async (input: any, init?: any) => {
     const url = typeof input === "string" ? input : input.url;
     calls.push({ url, method: (typeof input === "string" ? init?.method : input.method) ?? "GET" });
-    assert.equal(new Headers(init?.headers).get("authorization"), "Bearer key-test");
+    assert.equal(new Headers(input.headers ?? init?.headers).get("authorization"), "Bearer key-test");
     return new Response(
       JSON.stringify({
-        repos: [{ id: "repo_1", name: "demo", remote_url: "https://git.example.test/org/demo.git", created_at: "2026-12-01T00:00:00Z" }],
+        success: true, data: { instances: [{ app: "git", id: "app-1", name: "demo", outputs: { remote_url: "https://git.example.test/repo.git" }, created_at: "2026-12-01T00:00:00Z" }] },
       }),
       { headers: { "content-type": "application/json" } },
     );
   };
   const { sdk } = await loadSdkInBrowserSandbox(fetchImpl);
 
-  const archil = new sdk.Archil({ apiKey: "key-test", region: "aws-us-east-1", git: { endpoint: "https://git.example.test" } });
+  const archil = new sdk.Archil({ apiKey: "key-test", region: "aws-us-east-1", baseUrl: "https://control.example.test" });
   const page = await archil.git.repos.listPage();
 
   assert.equal(page.repos[0].name, "demo");
   assert.ok(page.repos[0] instanceof sdk.Repo);
-  assert.deepEqual(calls.map((c) => `${c.method} ${c.url}`), ["GET https://git.example.test/v1/repos"]);
+  assert.deepEqual(calls.map((c) => `${c.method} ${c.url}`), ["GET https://control.example.test/api/apps/git/instances"]);
 });
 
 test("disk/webhooks bundles for the browser with no Node built-ins", async () => {

@@ -120,16 +120,10 @@ class _Archil:
         s3_base_url: Optional[str] = None,
         timeout: Optional[float] = 30.0,
         max_throttle_wait: Optional[float] = None,
-        git_endpoint: Optional[str] = None,
         tls_ca: Optional[TlsCa] = None,
         _http_transport=None,
     ) -> None:
-        """``git_endpoint`` is the account's git hosting endpoint for ``archil.git``,
-        shown on the Archil console's Git hosting page (falls back to
-        ``ARCHIL_GIT_URL``). Without it, ``archil.git`` calls raise ``ArchilGitError``
-        with code ``not_configured``.
-
-        ``tls_ca`` is the PEM CA certificates (a string, bytes, or a list of
+        """``tls_ca`` is the PEM CA certificates (a string, bytes, or a list of
         them) to trust for this client's control-plane, S3, and streamed-exec
         connections, in place of the system's. Include the system's
         certificates explicitly to keep them; certificate and hostname
@@ -167,7 +161,7 @@ class _Archil:
         self._images = _Images(self._transport)
         self._sandboxes = _Sandboxes(self._transport)
         self._tokens = _Tokens(self._transport)
-        self._git = _ArchilGit(api_key=api_key, endpoint=git_endpoint, timeout=timeout, _http_transport=_http_transport)
+        self._git = _ArchilGit(self._transport, timeout=timeout, _http_transport=_http_transport)
 
     @property
     def disks(self) -> "_Disks":
@@ -187,9 +181,7 @@ class _Archil:
 
     @property
     def git(self) -> "_ArchilGit":
-        """Git hosting in this account (``archil.git``): repos, commits, forks,
-        scoped tokens, webhooks and the read API, with this client's API key.
-        Needs ``git_endpoint`` (or ``ARCHIL_GIT_URL``) from the Archil console."""
+        """Private repositories in this region, one Git app instance per repo."""
         return self._git
 
     @overload

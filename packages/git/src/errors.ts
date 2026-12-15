@@ -1,29 +1,23 @@
 import { ArchilError } from "@archildata/core";
-import type { ForkRef } from "./types.js";
 
 export interface ArchilGitErrorDetails {
   currentHead?: string | null;
-  forks?: ForkRef[];
 }
 
 /**
- * A failed `archil.git` call. `status` is 0 and `code` is `network_error` when no response arrived;
- * `code` is `not_configured`, before any request, when the client has no git hosting endpoint.
+ * A failed `archil.git` call. `status` is 0 and `code` is `network_error` when no response arrived.
  *
  * A commit refused by `expectedHead` has code `head_mismatch` and `currentHead` (null when the branch
- * doesn't exist). Deleting a repo with live forks has code `has_forks` and lists them in `forks`.
+ * doesn't exist).
  */
 export class ArchilGitError extends ArchilError {
   /** With `head_mismatch`: the branch's head, or null if the branch doesn't exist. */
   readonly currentHead?: string | null;
-  /** With `has_forks`: the repo's live forks. */
-  readonly forks?: ForkRef[];
 
   constructor(message: string, status: number, code?: string, requestId?: string, details: ArchilGitErrorDetails = {}) {
     super(message, status, code, requestId);
     this.name = "ArchilGitError";
     if (details.currentHead !== undefined) this.currentHead = details.currentHead;
-    if (details.forks !== undefined) this.forks = details.forks;
   }
 }
 
@@ -62,7 +56,7 @@ const codeAliases: Record<string, string | null> = {
   internal_error: "server_error",
 };
 
-function statusCode(status: number): string {
+export function statusCode(status: number): string {
   return codeForStatus[status] ?? (status >= 500 ? "server_error" : `http_${status}`);
 }
 
@@ -78,7 +72,6 @@ export async function parseErrorResponse(res: Response, method: string, path: st
   let serverCode: string | undefined;
   let message = text.trim() || res.statusText;
   const details: ArchilGitErrorDetails = {};
-  let hasForks = false;
   try {
     const body: unknown = JSON.parse(text);
     if (body && typeof body === "object") {
@@ -94,18 +87,12 @@ export async function parseErrorResponse(res: Response, method: string, path: st
         if (typeof b.code === "string") serverCode = b.code;
       }
       if (serverCode === "head_mismatch") details.currentHead = typeof b.current_head === "string" ? b.current_head : null;
-      // The 409 for a repo with live forks has no code of its own.
-      if (res.status === 409 && Array.isArray(b.forks)) {
-        hasForks = serverCode === undefined;
-        details.forks = (b.forks as ForkRef[]).map((f) => ({ id: f.id, name: f.name }));
-      }
     }
   } catch {
     // Not JSON: keep the raw text.
   }
   let code = statusCode(res.status);
-  if (hasForks) code = "has_forks";
-  else if (serverCode !== undefined) code = serverCode in codeAliases ? (codeAliases[serverCode] ?? code) : serverCode;
+  if (serverCode !== undefined) code = serverCode in codeAliases ? (codeAliases[serverCode] ?? code) : serverCode;
   const requestId = res.headers.get("x-request-id") ?? undefined;
   const error = new ArchilGitError(`${method} ${path}: ${res.status} ${message}`, res.status, code, requestId, details);
   return { error, serverCode };

@@ -10,6 +10,22 @@ type Schemas = components["schemas"];
 type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
 type Expect<T extends true> = T;
 
+export function createAppInstance(client: ApiClient, init: CallInit<operations["createAppInstance"]>, options?: CallOptions): Promise<Schemas["AppInstanceApiResponse"]> {
+  return callOperation(client, {retry: "connect"}, init, options, (i) => client.POST("/api/apps/{app}/instances", i)) as Promise<Schemas["AppInstanceApiResponse"]>;
+}
+
+export function listAppInstancesOfApp(client: ApiClient, init: CallInit<operations["listAppInstancesOfApp"]>, options?: CallOptions): Promise<Schemas["AppInstanceListApiResponse"]> {
+  return callOperation(client, {retry: "transient"}, init, options, (i) => client.GET("/api/apps/{app}/instances", i)) as Promise<Schemas["AppInstanceListApiResponse"]>;
+}
+
+export function getAppInstance(client: ApiClient, init: CallInit<operations["getAppInstance"]>, options?: CallOptions): Promise<Schemas["AppInstanceApiResponse"]> {
+  return callOperation(client, {retry: "transient"}, init, options, (i) => client.GET("/api/app-instances/{instance_id}", i)) as Promise<Schemas["AppInstanceApiResponse"]>;
+}
+
+export function deleteAppInstance(client: ApiClient, init: CallInit<operations["deleteAppInstance"]>, options?: CallOptions): Promise<void> {
+  return callOperation(client, {retry: "connect"}, init, options, (i) => client.DELETE("/api/app-instances/{instance_id}", i)) as Promise<void>;
+}
+
 export function listDisks(client: ApiClient, init: CallInit<operations["listDisks"]>, options?: CallOptions): Promise<Schemas["ApiResponse_DiskList"]> {
   return callOperation(client, {retry: "transient"}, init, options, (i) => client.GET("/api/disks", i)) as Promise<Schemas["ApiResponse_DiskList"]>;
 }
@@ -219,6 +235,14 @@ export function deleteApiToken(client: ApiClient, init: CallInit<operations["del
 }
 
 export type OperationChecks = [
+  Expect<Equal<Operation<"/api/apps/{app}/instances", "post">, operations["createAppInstance"]>>,
+  Expect<Equal<JsonBody<operations["createAppInstance"]>, Schemas["CreateAppInstanceRequest"]>>,
+  Expect<Equal<ResponseData<operations["createAppInstance"]>, Schemas["AppInstanceApiResponse"]>>,
+  Expect<Equal<Operation<"/api/apps/{app}/instances", "get">, operations["listAppInstancesOfApp"]>>,
+  Expect<Equal<ResponseData<operations["listAppInstancesOfApp"]>, Schemas["AppInstanceListApiResponse"]>>,
+  Expect<Equal<Operation<"/api/app-instances/{instance_id}", "get">, operations["getAppInstance"]>>,
+  Expect<Equal<ResponseData<operations["getAppInstance"]>, Schemas["AppInstanceApiResponse"]>>,
+  Expect<Equal<Operation<"/api/app-instances/{instance_id}", "delete">, operations["deleteAppInstance"]>>,
   Expect<Equal<Operation<"/api/disks", "get">, operations["listDisks"]>>,
   Expect<Equal<ResponseData<operations["listDisks"]>, Schemas["ApiResponse_DiskList"]>>,
   Expect<Equal<Operation<"/api/disks/{id}", "get">, operations["getDisk"]>>,

@@ -16,6 +16,22 @@ def _segment(value: object) -> str:
     return quote(str(value), safe="")
 
 
+async def create_app_instance(transport: _Transport, *, app: str | int, body: schemas.CreateAppInstanceRequest, params: Optional[dict[str, Any]] = None, headers: Optional[dict[str, str]] = None, wait_for_capacity: Optional[bool] = None) -> schemas.AppInstanceApiResponse:
+    return cast("schemas.AppInstanceApiResponse", await transport.call_operation("POST", f"/api/apps/{_segment(app)}/instances", retry="connect", wait_for_capacity=False if wait_for_capacity is None else wait_for_capacity, params=params, json=body, headers=headers))
+
+
+async def list_app_instances_of_app(transport: _Transport, *, app: str | int, params: Optional[dict[str, Any]] = None, headers: Optional[dict[str, str]] = None, wait_for_capacity: Optional[bool] = None) -> schemas.AppInstanceListApiResponse:
+    return cast("schemas.AppInstanceListApiResponse", await transport.call_operation("GET", f"/api/apps/{_segment(app)}/instances", retry="transient", wait_for_capacity=False if wait_for_capacity is None else wait_for_capacity, params=params, json=None, headers=headers))
+
+
+async def get_app_instance(transport: _Transport, *, instance_id: str | int, params: Optional[dict[str, Any]] = None, headers: Optional[dict[str, str]] = None, wait_for_capacity: Optional[bool] = None) -> schemas.AppInstanceApiResponse:
+    return cast("schemas.AppInstanceApiResponse", await transport.call_operation("GET", f"/api/app-instances/{_segment(instance_id)}", retry="transient", wait_for_capacity=False if wait_for_capacity is None else wait_for_capacity, params=params, json=None, headers=headers))
+
+
+async def delete_app_instance(transport: _Transport, *, instance_id: str | int, params: Optional[dict[str, Any]] = None, headers: Optional[dict[str, str]] = None, wait_for_capacity: Optional[bool] = None) -> None:
+    await transport.call_operation("DELETE", f"/api/app-instances/{_segment(instance_id)}", retry="connect", wait_for_capacity=False if wait_for_capacity is None else wait_for_capacity, params=params, json=None, headers=headers)
+
+
 async def list_disks(transport: _Transport, *, params: Optional[dict[str, Any]] = None, headers: Optional[dict[str, str]] = None, wait_for_capacity: Optional[bool] = None) -> schemas.ApiResponseDiskList:
     return cast("schemas.ApiResponseDiskList", await transport.call_operation("GET", "/api/disks", retry="transient", wait_for_capacity=False if wait_for_capacity is None else wait_for_capacity, params=params, json=None, headers=headers))
 

@@ -5,7 +5,7 @@ for every package is at [docs.archil.com](https://docs.archil.com/sdks/overview)
 
 | Package | Description | Docs |
 | --- | --- | --- |
-| [`disk`](./packages/disk) (npm) | TypeScript SDK and CLI for disks and sandboxes, with `archil.git` (git hosting in your own account) | [TypeScript SDK](https://docs.archil.com/sdks/typescript) |
+| [`disk`](./packages/disk) (npm) | TypeScript SDK and CLI for disks and sandboxes, with `archil.git` (one private repository per Git app instance) | [TypeScript SDK](https://docs.archil.com/sdks/typescript) |
 | [`archil`](./packages/archil) (npm) | The `archil` CLI, and an alias for `disk` | [CLI](https://docs.archil.com/reference/archil-npm-cli) |
 | [`archil`](./python) (PyPI) | Python SDK, with agent tools for OpenAI Agents and LangChain | [Python SDK](https://docs.archil.com/sdks/python) |
 | [`@archildata/ai-sdk`](./packages/ai-sdk) | Disk tools and sandbox sessions for the AI SDK | [AI SDK](https://docs.archil.com/integrations/ai-sdk) |
