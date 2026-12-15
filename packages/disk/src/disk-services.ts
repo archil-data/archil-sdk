@@ -95,7 +95,7 @@ export interface CreatedDiskServiceToken extends DiskServiceToken {
   token: string;
 }
 
-function updateBody(options: UpdateDiskServiceOptions): Schemas["UpdateDiskServiceRequest"] {
+function updateBody(options: UpdateDiskServiceOptions): Omit<Schemas["UpdateDiskServiceRequest"], "startup_probe"> {
   return {
     params: options.params,
     base_image: options.baseImage,
