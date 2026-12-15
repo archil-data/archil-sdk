@@ -1,5 +1,5 @@
 import { ArchilApiError, type Archil } from "disk";
-import { appRequest } from "disk/internal/apps";
+import { appRequest, type AppInstance } from "disk/internal/apps";
 
 const PORT = 443;
 
@@ -9,14 +9,6 @@ export type DatabaseStatus =
 export interface CreateDatabaseOptions {
   /** Unique among the account's databases: 1-63 letters, digits, `-` or `_`. */
   name?: string;
-}
-
-interface InstanceWire {
-  id: string;
-  name?: string;
-  status: string;
-  created_at: string;
-  outputs: Record<string, string>;
 }
 
 export class PostgresDatabase {
@@ -33,7 +25,7 @@ export class PostgresDatabase {
 
   /** @internal */
   constructor(
-    wire: InstanceWire,
+    wire: AppInstance,
     private readonly databases: PostgresDatabases,
   ) {
     this.id = wire.id;
@@ -79,7 +71,7 @@ export class PostgresDatabases {
    * connection waits until it accepts connections.
    */
   async create(opts: CreateDatabaseOptions = {}): Promise<PostgresDatabase> {
-    const created = await appRequest<InstanceWire>(this.archil, {
+    const created = await appRequest<AppInstance>(this.archil, {
       method: "POST",
       path: "/api/apps/{app}/instances",
       pathParams: { app: "postgres" },
@@ -91,7 +83,7 @@ export class PostgresDatabases {
 
   /** Gets a database with its password. */
   async get(id: string): Promise<PostgresDatabase> {
-    const wire = await appRequest<InstanceWire>(this.archil, {
+    const wire = await appRequest<AppInstance>(this.archil, {
       method: "GET",
       path: "/api/app-instances/{id}",
       pathParams: { id },
@@ -103,7 +95,7 @@ export class PostgresDatabases {
 
   /** Lists the account's databases, oldest first, without their passwords. */
   async list(): Promise<PostgresDatabase[]> {
-    const { instances } = await appRequest<{ instances: InstanceWire[] }>(
+    const { instances } = await appRequest<{ instances: AppInstance[] }>(
       this.archil,
       {
         method: "GET",

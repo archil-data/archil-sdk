@@ -86,7 +86,7 @@
     "release": "sh ../../scripts/release/npm.sh"
   },
   "dependencies": {
-    "@archildata/api-types": "^0.0.124",
+    "@archildata/api-types": "^0.0.127",
     "@archildata/core": "workspace:*",
     "@archildata/git": "workspace:*",
     "@bufbuild/protobuf": "^2.16.0",

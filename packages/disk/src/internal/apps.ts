@@ -3,10 +3,14 @@
  * through an Archil client so they share its credentials, transport, timeout,
  * and retries. Not part of the public API.
  */
+import type { components } from "@archildata/api-types";
 import type { Archil } from "../archil.js";
 import { defaultClient } from "../default-client.js";
 import type { RetryMode } from "../http-core.js";
 import { callOperation } from "../operation.js";
+
+/** An app instance as the API returns it, such as a Postgres database. */
+export type AppInstance = components["schemas"]["AppInstance"];
 
 export interface AppRequest {
   method: "GET" | "POST" | "DELETE";
