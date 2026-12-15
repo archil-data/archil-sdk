@@ -1,5 +1,11 @@
 # disk
 
+## 1.21.1
+
+### Patch Changes
+
+- a63adbb: Let app packages such as `@archildata/postgres` send their requests through an `Archil` client, with its credentials, timeout and retries.
+
 ## 1.21.0
 
 ### Minor Changes
