@@ -1,6 +1,6 @@
 # disk
 
-The TypeScript SDK and CLI for [Archil](https://archil.com) disks and sandboxes. Create
+The TypeScript SDK for [Archil](https://archil.com) disks and sandboxes. Create
 disks, read and write their files, run commands against them, and start persistent
 sandboxes, from scripts, servers, CI, or a terminal.
 
@@ -71,8 +71,12 @@ and [examples/git](./examples/git).
 
 ## CLI
 
-The `archil` command manages disks and sandboxes. Run it with `npx archil`, or install it
-with `npm install -g archil`:
+The `archil`, `disk`, and `sandbox` commands from npm are deprecated and will be removed in
+the next major version. Use the [Archil client](https://docs.archil.com/reference/archil-cli)
+instead, which you install with `curl https://archil.com/install | sh`. The SDK isn't
+deprecated.
+
+Until then, `npx archil` still works:
 
 ```bash
 npx archil login                       # sign in through your browser

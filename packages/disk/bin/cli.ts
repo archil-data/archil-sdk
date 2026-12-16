@@ -3,6 +3,7 @@ import { printError } from "../src/cli/ui.js";
 import { createRequire } from "node:module";
 import { Command } from "../src/cli/command.js";
 import { addGlobalOptions, addProfileCommands } from "../src/cli/common.js";
+import { warnDeprecatedCli } from "../src/cli/deprecation.js";
 import { addDiskCommands, rewriteDiskExecSugar } from "../src/cli/disk-command.js";
 
 const pkg = createRequire(import.meta.url)("../package.json") as { version: string };
@@ -16,6 +17,7 @@ addProfileCommands(program);
 // The standalone `disk` executable keeps its original output for existing scripts.
 addDiskCommands(program, program, { legacy: true });
 
+warnDeprecatedCli("disk");
 program.parseAsync(rewriteDiskExecSugar(process.argv)).catch((err: unknown) => {
   printError(err, process.stderr, "disk", { legacy: true });
   process.exit(1);

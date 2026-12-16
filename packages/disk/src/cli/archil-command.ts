@@ -18,6 +18,7 @@ import { deleteProfileCredential, resolveCliCredentials, writeProfileCredential 
 import { consoleUrl, LoginDeniedError, startLoginSession } from "./login.js";
 import { deleteProfile, loadProfiles, saveProfiles } from "./profiles.js";
 import { createUi } from "./ui.js";
+import { NATIVE_CLIENT_INSTALL } from "./deprecation.js";
 import { completionScript } from "./completion.js";
 import { addDiskCommands } from "./disk-command.js";
 import { addSandboxCommands, openInBrowser, type SandboxCliDependencies } from "./sandbox-command.js";
@@ -29,7 +30,6 @@ const GLOBAL_OPTIONS_WITH_VALUES = new Set(["-r", "--region", "--base-url", "--p
 const NATIVE_OPTIONS_WITH_VALUES = new Set(["--log-level"]);
 const NATIVE_FLAGS = new Set(["--quiet", "--verbose", "--help", "--version", "-q", "-v", "-h", "-V"]);
 const SKIP_ENV = "ARCHIL_CLI_FORWARD_SKIP";
-export const NATIVE_CLIENT_INSTALL = "curl https://archil.com/install | sh";
 
 export function createArchilProgram(dependencies: SandboxCliDependencies): Command {
   const program = new Command()
