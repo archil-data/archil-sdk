@@ -19,9 +19,5 @@ export function warnDeprecatedCli(
   ui.warn(cli === "archil"
     ? "The npm version of the archil CLI is deprecated and will be removed in the next major version. Use the Archil client instead."
     : `The ${cli} CLI is deprecated and will be removed in the next major version. Use 'archil ${cli}' from the Archil client instead.`);
-  ui.details([
-    ["Install", NATIVE_CLIENT_INSTALL],
-    // A global npm install can come first on PATH and hide the client.
-    ...(cli === "archil" ? [["Remove this one", "npm uninstall -g archil"] as [string, string]] : []),
-  ]);
+  ui.details([["Install", NATIVE_CLIENT_INSTALL]]);
 }
