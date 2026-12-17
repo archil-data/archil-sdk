@@ -1,5 +1,12 @@
 # @archildata/postgres
 
+## 0.1.1
+
+### Patch Changes
+
+- Updated dependencies [c148d4a]
+  - disk@1.22.0
+
 ## 0.1.0
 
 ### Minor Changes
