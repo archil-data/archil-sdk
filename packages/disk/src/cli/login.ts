@@ -1,18 +1,33 @@
 // `archil login`: browser sign-in without copying API keys around.
 //
 // The CLI listens on 127.0.0.1 and opens the console at /cli/login with that
-// port and a random `state`. After the user clicks Authorize, the console
-// creates an API key for their account and submits it, with the same `state`,
-// as a form POST to http://127.0.0.1:<port>/callback. The CLI accepts exactly
-// one callback whose state matches, then saves the key as a profile.
+// port, a random `state`, and a one-time P-256 public key. After the user
+// clicks Authorize, the console creates an API key for their account and seals
+// it to that public key as a sign-in code ("archil-login-v1.…"). It POSTs the
+// code to http://127.0.0.1:<port>/callback; this listener opens it and answers
+// with the state, which tells the page the key arrived. When the browser runs
+// on another machine (SSH, a sandbox, a container), that POST can't reach this
+// listener, so the page shows the code instead and the user pastes it into
+// the terminal. Only this process holds the private key, so only it can open
+// the code.
+//
+// Consoles that don't know about the public key POST the fields in the clear
+// instead (state, apiKey, region, ...); the listener still accepts those.
 
-import { randomBytes, timingSafeEqual } from "node:crypto";
+import { createDecipheriv, createECDH, hkdfSync, randomBytes, timingSafeEqual, type ECDH } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { hostname } from "node:os";
 
 export const DEFAULT_CONSOLE_URL = "https://console.archil.com";
+/** Every sign-in code starts with this; it also names the key derivation. */
+export const LOGIN_CODE_PREFIX = "archil-login-v1.";
 const MAX_CALLBACK_BYTES = 16 * 1024;
 const LOGIN_TIMEOUT_MS = 10 * 60 * 1000;
+// A sealed code holds the console's uncompressed P-256 point, an AES-GCM
+// nonce, then the ciphertext and its tag.
+const POINT_BYTES = 65;
+const NONCE_BYTES = 12;
+const TAG_BYTES = 16;
 
 export interface LoginGrant {
   apiKey: string;
@@ -24,28 +39,126 @@ export interface LoginGrant {
 
 export class LoginDeniedError extends Error {}
 
+/** A sign-in code this login can't use. The message says what to do. */
+export class InvalidLoginCodeError extends Error {}
+
+const NOT_A_CODE = "That isn't an Archil sign-in code. Copy the code the browser shows and paste it here.";
+const WRONG_CODE = "That code isn't for this sign-in, or part of it is missing. Copy the whole code from the page this link opened and paste it again.";
+
 export interface LoginSession {
   /** Console URL to open in the browser. */
   url: string;
   /** Resolves with the grant, or rejects when denied, timed out, or cancelled. */
   grant: Promise<LoginGrant>;
+  /**
+   * Finishes the sign-in with a code the console showed. Throws
+   * InvalidLoginCodeError, and keeps waiting, when the code can't be used.
+   */
+  redeem(code: string): void;
   close(): void;
 }
 
+type LoginOutcome = { grant: LoginGrant } | { error: Error };
+
 export function consoleUrl(env: NodeJS.ProcessEnv = process.env): string {
   return (env.ARCHIL_CONSOLE_URL ?? DEFAULT_CONSOLE_URL).replace(/\/+$/, "");
+}
+
+/**
+ * Whether a browser this process opens would appear in front of the user: not
+ * over SSH, and on Linux and the BSDs only with a display. Elsewhere the CLI
+ * prints the link instead.
+ */
+export function hasLocalBrowser(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): boolean {
+  if (env.SSH_CONNECTION || env.SSH_TTY) return false;
+  if (platform === "darwin" || platform === "win32") return true;
+  return Boolean(env.DISPLAY || env.WAYLAND_DISPLAY);
+}
+
+/**
+ * One login's P-256 key pair. The public key goes in the sign-in link; the
+ * private key stays in this object and is never written anywhere.
+ */
+export class LoginKey {
+  readonly #ecdh: ECDH;
+
+  constructor(privateKey?: Uint8Array) {
+    this.#ecdh = createECDH("prime256v1");
+    if (privateKey) this.#ecdh.setPrivateKey(privateKey);
+    else this.#ecdh.generateKeys();
+  }
+
+  /** The uncompressed public point, base64url without padding (87 characters). */
+  get publicKey(): string {
+    return this.#ecdh.getPublicKey(undefined, "uncompressed").toString("base64url");
+  }
+
+  /**
+   * Opens a code sealed to this key for the sign-in identified by `state`:
+   * ECDH with the console's one-time key, HKDF-SHA256 (salt `state`, info
+   * the prefix) to an AES-256-GCM key, then the JSON fields. Throws
+   * InvalidLoginCodeError for anything else.
+   */
+  open(code: string, state: string): Record<string, string> {
+    const text = code.replace(/\s+/g, "");
+    if (!text.startsWith(LOGIN_CODE_PREFIX)) throw new InvalidLoginCodeError(NOT_A_CODE);
+    const encoded = text.slice(LOGIN_CODE_PREFIX.length);
+    if (!/^[A-Za-z0-9_-]+$/.test(encoded)) throw new InvalidLoginCodeError(WRONG_CODE);
+    const sealed = Buffer.from(encoded, "base64url");
+    if (sealed.length < POINT_BYTES + NONCE_BYTES + TAG_BYTES) throw new InvalidLoginCodeError(WRONG_CODE);
+    let fields: unknown;
+    try {
+      const secret = this.#ecdh.computeSecret(sealed.subarray(0, POINT_BYTES));
+      const key = Buffer.from(hkdfSync("sha256", secret, state, LOGIN_CODE_PREFIX, 32));
+      const decipher = createDecipheriv("aes-256-gcm", key, sealed.subarray(POINT_BYTES, POINT_BYTES + NONCE_BYTES));
+      decipher.setAuthTag(sealed.subarray(sealed.length - TAG_BYTES));
+      const plaintext = Buffer.concat([decipher.update(sealed.subarray(POINT_BYTES + NONCE_BYTES, sealed.length - TAG_BYTES)), decipher.final()]);
+      fields = JSON.parse(plaintext.toString("utf8"));
+    } catch {
+      throw new InvalidLoginCodeError(WRONG_CODE);
+    }
+    if (typeof fields !== "object" || fields === null || Array.isArray(fields)) throw new InvalidLoginCodeError(WRONG_CODE);
+    // Every field is a string; skip anything else (an empty optional field).
+    const strings = Object.fromEntries(Object.entries(fields).filter(([, value]) => typeof value === "string")) as Record<string, string>;
+    // The state is also the HKDF salt, so a code for another sign-in can't
+    // decrypt here; check it anyway.
+    if (!sameSecret(strings.state ?? "", state)) throw new InvalidLoginCodeError(WRONG_CODE);
+    return strings;
+  }
+}
+
+/** What the console's callback fields mean, whichever way they arrived. */
+function outcomeOf(fields: { get(name: string): string | null | undefined }): LoginOutcome {
+  if (fields.get("error")) return { error: new LoginDeniedError("Sign-in was cancelled in the browser") };
+  const apiKey = fields.get("apiKey");
+  const region = fields.get("region");
+  if (!apiKey || !region) return { error: new Error("The console didn't send an API key") };
+  return {
+    grant: {
+      apiKey,
+      region,
+      baseUrl: fields.get("baseUrl") || undefined,
+      keyId: fields.get("keyId") || undefined,
+      account: fields.get("account") || undefined,
+    },
+  };
+}
+
+function recordFields(record: Record<string, string>) {
+  return { get: (name: string) => Object.hasOwn(record, name) ? record[name] : undefined };
 }
 
 /** Starts the loopback listener and returns the URL the user should open. */
 export async function startLoginSession(options: { console?: string; timeoutMs?: number; machine?: string } = {}): Promise<LoginSession> {
   const base = options.console ?? consoleUrl();
   const state = randomBytes(32).toString("hex");
+  const key = new LoginKey();
   let settle!: { resolve: (grant: LoginGrant) => void; reject: (error: Error) => void };
   const grant = new Promise<LoginGrant>((resolve, reject) => { settle = { resolve, reject }; });
   // Callers may await the grant only later; don't let an early rejection count as unhandled.
   grant.catch(() => {});
   let finished = false;
-  const finish = (outcome: { grant?: LoginGrant; error?: Error }) => {
+  const finish = (outcome: LoginOutcome) => {
     if (finished) return;
     finished = true;
     clearTimeout(timer);
@@ -55,12 +168,12 @@ export async function startLoginSession(options: { console?: string; timeoutMs?:
       server.close();
       server.closeAllConnections();
     }, 100).unref();
-    if (outcome.grant) settle.resolve(outcome.grant);
-    else settle.reject(outcome.error!);
+    if ("grant" in outcome) settle.resolve(outcome.grant);
+    else settle.reject(outcome.error);
   };
 
   const server = createServer((request, response) => {
-    handleCallback(request, response, state, base).then(
+    handleCallback(request, response, state, base, key).then(
       (outcome) => { if (outcome) finish(outcome); },
       () => respond(response, 400, page("Something went wrong", "The CLI couldn't read the sign-in response. Run archil login again.")),
     );
@@ -73,10 +186,14 @@ export async function startLoginSession(options: { console?: string; timeoutMs?:
   timer.unref();
 
   const port = (server.address() as { port: number }).port;
-  const params = new URLSearchParams({ port: String(port), state, hostname: options.machine ?? hostname() });
+  const params = new URLSearchParams({ port: String(port), state, hostname: options.machine ?? hostname(), publicKey: key.publicKey });
   return {
     url: `${base}/cli/login?${params}`,
     grant,
+    redeem: (code) => {
+      if (finished) return;
+      finish(outcomeOf(recordFields(key.open(code, state))));
+    },
     close: () => finish({ error: new Error("Login cancelled") }),
   };
 }
@@ -86,9 +203,10 @@ async function handleCallback(
   response: ServerResponse,
   state: string,
   consoleBase: string,
-): Promise<{ grant?: LoginGrant; error?: Error } | undefined> {
+  key: LoginKey,
+): Promise<LoginOutcome | undefined> {
   const url = new URL(request.url ?? "/", "http://127.0.0.1");
-  if (request.method !== "POST" || url.pathname !== "/callback") {
+  if ((request.method !== "POST" && request.method !== "OPTIONS") || url.pathname !== "/callback") {
     respond(response, 404, page("Not found", "This address only receives Archil CLI sign-ins."));
     return undefined;
   }
@@ -97,47 +215,145 @@ async function handleCallback(
   // strict-origin-when-cross-origin policy), which is exactly the console
   // reaching this listener. The single-use state below is what authenticates
   // the callback; this only turns away other sites that name themselves.
+  const consoleOrigin = new URL(consoleBase).origin;
   const origin = request.headers.origin;
-  if (origin && origin !== "null" && origin !== new URL(consoleBase).origin) {
+  if (origin && origin !== "null" && origin !== consoleOrigin) {
     respond(response, 403, page("Not allowed", "This sign-in didn't come from the Archil console."));
     return undefined;
   }
+  if (request.method === "OPTIONS") {
+    respondToConsole(response, 204, "", consoleOrigin);
+    return undefined;
+  }
   const fields = new URLSearchParams(await readBody(request));
+
+  // Consoles that received the public key send only the sealed code, with
+  // fetch, and read the reply: the state, which only this process can recover
+  // from the code, confirms the key arrived. Anything else makes the page
+  // show the code for pasting instead.
+  const code = fields.get("code");
+  if (code !== null) {
+    let opened: Record<string, string>;
+    try {
+      opened = key.open(code, state);
+    } catch {
+      respondToConsole(response, 400, "Invalid sign-in code", consoleOrigin);
+      return undefined;
+    }
+    respondToConsole(response, 200, state, consoleOrigin);
+    return outcomeOf(recordFields(opened));
+  }
+
+  // Earlier consoles submit the fields as a form and show the page we return.
   if (!sameSecret(fields.get("state") ?? "", state)) {
     respond(response, 400, page("Sign-in link expired", "This page doesn't match the sign-in your terminal started. Run archil login again."));
     return undefined;
   }
-  if (fields.get("error")) {
+  const outcome = outcomeOf(fields);
+  if ("grant" in outcome) {
+    const account = outcome.grant.account;
+    respond(response, 200, page(
+      "You're signed in",
+      `${account ? `The CLI is now signed in to ${account}. ` : ""}Return to your terminal; you can close this tab.`,
+      true,
+    ));
+  } else if (outcome.error instanceof LoginDeniedError) {
     respond(response, 200, page("Sign-in cancelled", "No key was created. You can close this tab."));
-    return { error: new LoginDeniedError("Sign-in was cancelled in the browser") };
-  }
-  const apiKey = fields.get("apiKey");
-  const region = fields.get("region");
-  if (!apiKey || !region) {
+  } else {
     respond(response, 400, page("Something went wrong", "The console didn't send a key. Run archil login again."));
-    return { error: new Error("The console didn't send an API key") };
   }
-  const account = fields.get("account");
-  respond(response, 200, page(
-    "You're signed in",
-    `${account ? `The CLI is now signed in to ${account}. ` : ""}Return to your terminal; you can close this tab.`,
-    true,
-  ));
-  return {
-    grant: {
-      apiKey,
-      region,
-      baseUrl: fields.get("baseUrl") || undefined,
-      keyId: fields.get("keyId") || undefined,
-      account: fields.get("account") || undefined,
-    },
-  };
+  return outcome;
 }
 
 function sameSecret(given: string, expected: string): boolean {
   const a = Buffer.from(given);
   const b = Buffer.from(expected);
   return a.length === b.length && timingSafeEqual(a, b);
+}
+
+/**
+ * Something that delivers pasted sign-in codes: a terminal, or a pipe from
+ * another program.
+ */
+export interface CodeInput {
+  isTTY?: boolean;
+  isRaw?: boolean;
+  setRawMode?(mode: boolean): unknown;
+  on(event: "data", listener: (chunk: Buffer | string) => void): unknown;
+  on(event: "error", listener: (error: Error) => void): unknown;
+  on(event: "end", listener: () => void): unknown;
+  off(event: "data", listener: (chunk: Buffer | string) => void): unknown;
+  off(event: "error", listener: (error: Error) => void): unknown;
+  off(event: "end", listener: () => void): unknown;
+  resume(): unknown;
+  pause(): unknown;
+}
+
+export interface CodeReader {
+  /** A line was entered. Throw InvalidLoginCodeError to reject it and keep reading. */
+  submit(code: string): void;
+  /** The reason a line was rejected. */
+  rejected(message: string): void;
+  /** Terminal only: how many characters wait for Enter, as they're typed or pasted. */
+  typing?(length: number): void;
+  /** Terminal only: Ctrl-C. */
+  cancel(): void;
+}
+
+/**
+ * Reads sign-in codes from `input`, one per line, until the returned function
+ * is called. A terminal goes into raw mode while it waits: a code longer than
+ * the terminal's line limit (1024 bytes on macOS) isn't cut off, it doesn't
+ * echo over the progress line, and Ctrl-C reaches `cancel`. When other input
+ * ends, the sign-in can still finish in the browser.
+ */
+export function readLoginCodes(input: CodeInput, reader: CodeReader): () => void {
+  const terminal = Boolean(input.isTTY && input.setRawMode);
+  const wasRaw = Boolean(input.isRaw);
+  let line = "";
+  let stopped = false;
+
+  const enter = () => {
+    const code = line.trim();
+    line = "";
+    if (!code) return;
+    try {
+      reader.submit(code);
+    } catch (error) {
+      reader.rejected(error instanceof Error ? error.message : String(error));
+    }
+  };
+  const onData = (chunk: Buffer | string) => {
+    for (const char of chunk.toString()) {
+      if (stopped) return;
+      if (char === "\r" || char === "\n") enter();
+      else if (terminal && char === "\x03") {
+        reader.cancel();
+        return;
+      } else if (char === "\x7f" || char === "\b") line = line.slice(0, -1);
+      else if (char === "\x15") line = "";
+      else if (char >= " " && line.length < MAX_CALLBACK_BYTES) line += char;
+    }
+    if (terminal && !stopped) reader.typing?.(line.length);
+  };
+  // Input that ends or fails leaves the sign-in to the browser.
+  const onEnd = () => { if (!stopped) enter(); };
+  const onError = () => {};
+
+  input.on("data", onData);
+  input.on("end", onEnd);
+  input.on("error", onError);
+  if (terminal) input.setRawMode!(true);
+  input.resume();
+  return () => {
+    if (stopped) return;
+    stopped = true;
+    input.off("data", onData);
+    input.off("end", onEnd);
+    input.off("error", onError);
+    if (terminal) input.setRawMode!(wasRaw);
+    input.pause();
+  };
 }
 
 function readBody(request: IncomingMessage): Promise<string> {
@@ -156,6 +372,22 @@ function readBody(request: IncomingMessage): Promise<string> {
     request.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
     request.on("error", reject);
   });
+}
+
+/** A plain-text reply the console's page can read with fetch. */
+function respondToConsole(response: ServerResponse, status: number, text: string, consoleOrigin: string): void {
+  response.writeHead(status, {
+    "Content-Type": "text/plain; charset=utf-8",
+    "Cache-Control": "no-store",
+    "Referrer-Policy": "no-referrer",
+    "Access-Control-Allow-Origin": consoleOrigin,
+    "Access-Control-Allow-Methods": "POST",
+    // Chromium asks before a public page may reach a loopback address.
+    "Access-Control-Allow-Private-Network": "true",
+    Vary: "Origin",
+    Connection: "close",
+  });
+  response.end(text);
 }
 
 function respond(response: ServerResponse, status: number, html: string): void {

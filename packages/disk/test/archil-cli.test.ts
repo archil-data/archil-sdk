@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
+import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, test, vi } from "vitest";
 import {
   loginProfileName,
@@ -12,10 +13,13 @@ import {
   isNativeCommand,
 } from "../src/cli/archil-command.js";
 import { rewriteDiskExecSugar } from "../src/cli/disk-command.js";
+import { readProfileCredential } from "../src/cli/credentials.js";
+import { loadProfiles } from "../src/cli/profiles.js";
 import { createSandboxProgram } from "../src/cli/sandbox-command.js";
 import { printError } from "../src/cli/ui.js";
 import { ArchilApiError } from "../src/errors.js";
 import type { Sandbox } from "../src/sandbox.js";
+import { deliverLoginCode, prepareLoginCode } from "./helpers/console-login-code.js";
 
 let directory: string;
 
@@ -189,6 +193,8 @@ test("login warns when environment variables will override the profile it saved"
     version: "test",
     createClient: () => { throw new Error("unused"); },
     stderr,
+    stdin: idleInput(),
+    hasLocalBrowser: () => true,
     validateCredential: async ({ region }) => region!,
     openUrl: (url) => {
       const params = new URL(url).searchParams;
@@ -214,6 +220,8 @@ async function loginWith(argv: string[]): Promise<string> {
     version: "test",
     createClient: () => { throw new Error("unused"); },
     stderr,
+    stdin: idleInput(),
+    hasLocalBrowser: () => true,
     validateCredential: async ({ region }) => region!,
     openUrl: (url) => {
       const params = new URL(url).searchParams;
@@ -240,4 +248,129 @@ test("ARCHIL_PROFILE naming a different profile than --profile is reported", asy
   const output = await loginWith(["--profile", "personal"]);
   assert.match(output, /as profile personal/);
   assert.match(output, /ARCHIL_PROFILE is set in your environment and takes precedence over this profile/);
+});
+
+// Sign-in codes, for a browser on another computer.
+
+/** Standard input that never sends anything, like a terminal nobody types in. */
+function idleInput(): NodeJS.ReadStream {
+  return new PassThrough() as unknown as NodeJS.ReadStream;
+}
+
+class FakeTerminal extends PassThrough {
+  isTTY = true;
+  isRaw = false;
+  setRawMode(mode: boolean) {
+    this.isRaw = mode;
+    return this;
+  }
+}
+
+function codeLogin(options: { hasLocalBrowser: boolean; deliver?: (url: string) => void; stdin?: PassThrough }) {
+  vi.stubEnv("ARCHIL_CONSOLE_URL", "https://console.example.com");
+  for (const variable of ["ARCHIL_API_KEY", "ARCHIL_REGION", "ARCHIL_BASE_URL", "ARCHIL_PROFILE"]) vi.stubEnv(variable, undefined);
+  const stdin = options.stdin ?? new FakeTerminal();
+  const opened: string[] = [];
+  let output = "";
+  let sawLink: (url: string) => void;
+  const link = new Promise<string>((resolve) => { sawLink = resolve; });
+  const stderr = {
+    isTTY: false,
+    write(data: string) {
+      output += data;
+      const url = /https:\/\/console\.example\.com\/cli\/login\?\S+/.exec(output);
+      if (url) sawLink(url[0]);
+      return true;
+    },
+  };
+  const program = createArchilProgram({
+    version: "test",
+    createClient: () => { throw new Error("unused"); },
+    stderr,
+    stdin: stdin as unknown as NodeJS.ReadStream,
+    hasLocalBrowser: () => options.hasLocalBrowser,
+    validateCredential: async ({ region }) => region!,
+    openUrl: (url) => { opened.push(url); options.deliver?.(url); },
+  });
+  return {
+    run: program.parseAsync(["node", "archil", "login"]),
+    stdin,
+    link,
+    opened,
+    output: () => output,
+  };
+}
+
+async function sealFor(url: string, fields: Record<string, string>): Promise<string> {
+  const params = new URL(url).searchParams;
+  const state = params.get("state")!;
+  const seal = await prepareLoginCode(params.get("publicKey")!, state);
+  return seal({ state, ...fields } as Parameters<typeof seal>[0]);
+}
+
+const CONSOLE_GRANT = { apiKey: "key-new", keyId: "tok-9", region: "aws-us-east-1", baseUrl: "https://control.example.com", account: "Acme" };
+
+test("login over SSH prints the link and finishes with the code pasted from another computer", async () => {
+  const login = codeLogin({ hasLocalBrowser: false });
+  const url = await login.link;
+  assert.deepEqual(login.opened, [], "no browser is opened where the user can't see it");
+  assert.match(login.output(), /Open this link in a browser to approve the sign-in/);
+  assert.match(login.output(), /If the browser is on another computer, the page shows a sign-in code/);
+  assert.equal((login.stdin as FakeTerminal).isRaw, true);
+
+  login.stdin.write("key-pasted-by-mistake\r");
+  login.stdin.write(`${(await sealFor(url, CONSOLE_GRANT)).slice(0, -4)}\r`);
+  login.stdin.write(`${await sealFor(url, CONSOLE_GRANT)}\r`);
+  await login.run;
+
+  assert.match(login.output(), /! That isn't an Archil sign-in code/);
+  assert.match(login.output(), /! That code isn't for this sign-in, or part of it is missing/);
+  assert.match(login.output(), /Signed in to Acme as profile aws-us-east-1/);
+  assert.equal((login.stdin as FakeTerminal).isRaw, false, "the terminal is back to normal");
+  const config = await loadProfiles();
+  assert.equal(config.currentProfile, "aws-us-east-1");
+  assert.deepEqual(config.profiles["aws-us-east-1"], { region: "aws-us-east-1", baseUrl: "https://control.example.com", apiKeyId: "tok-9", account: "Acme" });
+  assert.equal(await readProfileCredential("aws-us-east-1"), "key-new");
+});
+
+test("login takes the console's sealed code over the loopback listener and stops reading the terminal", async () => {
+  const login = codeLogin({
+    hasLocalBrowser: true,
+    deliver: (url) => {
+      const params = new URL(url).searchParams;
+      void sealFor(url, CONSOLE_GRANT).then((code) => deliverLoginCode(
+        `http://127.0.0.1:${params.get("port")}/callback`, params.get("state")!, code, "https://console.example.com"));
+    },
+  });
+  await login.run;
+  assert.equal(login.opened.length, 1);
+  assert.match(login.output(), /Browser on another computer\? Open the link there, then paste the code it shows here/);
+  assert.match(login.output(), /Signed in to Acme as profile aws-us-east-1/);
+  assert.equal((login.stdin as FakeTerminal).isRaw, false);
+  assert.equal(login.stdin.isPaused(), true);
+  assert.equal(login.stdin.listenerCount("data"), 0);
+});
+
+test("login reads a code from piped input", async () => {
+  const stdin = new PassThrough();
+  const login = codeLogin({ hasLocalBrowser: false, stdin });
+  stdin.end(`${await sealFor(await login.link, CONSOLE_GRANT)}\n`);
+  await login.run;
+  assert.match(login.output(), /Signed in to Acme/);
+});
+
+test("Ctrl-C at the code prompt cancels the login and saves nothing", async () => {
+  const login = codeLogin({ hasLocalBrowser: false });
+  await login.link;
+  login.stdin.write("archil-login-v1.abc\x03");
+  await assert.rejects(login.run, /Login cancelled/);
+  assert.equal((login.stdin as FakeTerminal).isRaw, false);
+  assert.deepEqual((await loadProfiles()).profiles, {});
+});
+
+test("a denial sealed by the console saves nothing", async () => {
+  const login = codeLogin({ hasLocalBrowser: false });
+  login.stdin.write(`${await sealFor(await login.link, { error: "access_denied" })}\r`);
+  await assert.rejects(login.run, /Sign-in was cancelled in the browser; nothing was saved/);
+  assert.deepEqual((await loadProfiles()).profiles, {});
 });
