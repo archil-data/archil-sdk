@@ -3,6 +3,13 @@
 The `archil` command-line tool for [Archil](https://archil.com) disks and sandboxes, and an
 alias for [`disk`](https://www.npmjs.com/package/disk), the TypeScript SDK.
 
+The npm version of the CLI is deprecated and will be removed in the next major version. Use
+the [Archil client](https://docs.archil.com/reference/archil-cli) instead, which you install
+with `curl https://archil.com/install | sh`. Both are called `archil`; if you have both, the
+one that comes first on your `PATH` runs.
+
+Until then, the npm version still works:
+
 ```bash
 npx archil login
 npx archil sandbox create dev

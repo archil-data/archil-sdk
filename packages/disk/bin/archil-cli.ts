@@ -3,7 +3,8 @@
 import { printError } from "../src/cli/ui.js";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
-import { createArchilProgram, firstCommandIndex, forwardToNativeClient, isNativeCommand } from "../src/cli/archil-command.js";
+import { createArchilProgram, firstCommand, firstCommandIndex, forwardToNativeClient, isNativeCommand } from "../src/cli/archil-command.js";
+import { warnDeprecatedCli } from "../src/cli/deprecation.js";
 import { rewriteDiskExecSugar } from "../src/cli/disk-command.js";
 import { createHash } from "node:crypto";
 import {
@@ -26,6 +27,8 @@ function fail(error: unknown): never {
 
 async function main(argv: string[]): Promise<void> {
   const args = argv.slice(2);
+  // Shells run these on startup and on every Tab press, where a warning would garble the prompt.
+  if (!["completion", "__complete"].includes(firstCommand(args) ?? "")) warnDeprecatedCli("archil");
   if (isNativeCommand(args)) {
     process.exitCode = await forwardToNativeClient(args, process.env, process.argv[1] ?? fileURLToPath(import.meta.url));
     return;
