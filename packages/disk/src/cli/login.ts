@@ -311,23 +311,36 @@ export function readLoginCodes(input: CodeInput, reader: CodeReader): () => void
   const terminal = Boolean(input.isTTY && input.setRawMode);
   const wasRaw = Boolean(input.isRaw);
   let line = "";
+  // A code copied across a line break arrives as two lines. Keep a rejected
+  // line that starts like a code, and add the next line to it unless that
+  // starts a new code.
+  let partial = "";
   let stopped = false;
 
   const enter = () => {
-    const code = line.trim();
+    const text = line.trim();
     line = "";
-    if (!code) return;
+    if (!text) return;
+    const code = partial && !text.startsWith(LOGIN_CODE_PREFIX) ? partial + text : text;
     try {
       reader.submit(code);
+      partial = "";
     } catch (error) {
+      partial = code.startsWith(LOGIN_CODE_PREFIX) && code.length < MAX_CALLBACK_BYTES ? code : "";
       reader.rejected(error instanceof Error ? error.message : String(error));
     }
   };
   const onData = (chunk: Buffer | string) => {
-    for (const char of chunk.toString()) {
+    const text = chunk.toString();
+    for (let index = 0; index < text.length; index++) {
       if (stopped) return;
-      if (char === "\r" || char === "\n") enter();
-      else if (terminal && char === "\x03") {
+      const char = text[index]!;
+      if (char === "\r" || char === "\n") {
+        // In a terminal, a line break with more text after it in the same
+        // read is inside a paste, not the user pressing Enter.
+        if (terminal && /[^\r\n]/.test(text.slice(index + 1))) continue;
+        enter();
+      } else if (terminal && char === "\x03") {
         reader.cancel();
         return;
       } else if (char === "\x7f" || char === "\b") line = line.slice(0, -1);

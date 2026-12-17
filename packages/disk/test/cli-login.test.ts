@@ -347,6 +347,43 @@ test("a terminal reads codes in raw mode, with editing, retries, and Ctrl-C", as
   assert.deepEqual(accepted, ["good-code"], "nothing is read after stopping");
 });
 
+test("a code copied across a line break still counts", async () => {
+  const session = await startLoginSession({ console: CONSOLE });
+  const code = await codeFor(session.url);
+  const rejected: string[] = [];
+  const reader = { submit: (text: string) => session.redeem(text), rejected: (message: string) => rejected.push(message), cancel: () => {} };
+
+  // Pasted into a terminal in one piece, the break is part of the paste.
+  const terminal = new FakeTerminal();
+  const submitted: string[] = [];
+  const stopTerminal = readLoginCodes(terminal, { ...reader, submit: (text) => { submitted.push(text); } });
+  terminal.write(`${code.slice(0, 200)}\r\n${code.slice(200)}`);
+  terminal.write("\r");
+  await tick();
+  assert.deepEqual(submitted, [code]);
+  stopTerminal();
+
+  // Line by line, the first part is rejected and the second completes it.
+  const piped = new PassThrough();
+  const stop = readLoginCodes(piped, reader);
+  piped.write(`${code.slice(0, 100)}\n${code.slice(100, 300)}\n${code.slice(300)}\n`);
+  await tick();
+  assert.equal(rejected.length, 2);
+  assert.deepEqual(await session.grant, GRANT);
+  stop();
+});
+
+test("a new code replaces a partial one", async () => {
+  const session = await startLoginSession({ console: CONSOLE });
+  const code = await codeFor(session.url);
+  const piped = new PassThrough();
+  const stop = readLoginCodes(piped, { submit: (text) => session.redeem(text), rejected: () => {}, cancel: () => {} });
+  piped.write(`${code.slice(0, 100)}\n${code}\n`);
+  await tick();
+  assert.deepEqual(await session.grant, GRANT);
+  stop();
+});
+
 test("piped input is read line by line, and its end is not a cancellation", async () => {
   const input = new PassThrough();
   const { events, accepted, reader } = recorder();
