@@ -53,6 +53,8 @@ export interface SandboxCliDependencies {
   validateCredential?: ProfileCredentialValidator;
   forceExit?: (signal: NodeJS.Signals) => void;
   openUrl?: (url: string) => void;
+  /** Whether `openUrl` reaches a browser the user is looking at (`archil login`). */
+  hasLocalBrowser?: () => boolean;
   openTunnel?: (options: PortTunnelOptions) => Promise<PortTunnel>;
   /** argv that runs this CLI (for ssh's ProxyCommand). Defaults to this process's node and script. */
   selfCommand?: string[];

@@ -15,7 +15,7 @@ import { Command } from "./command.js";
 import { addGlobalOptions, addProfileCommands, type CliGlobalOptions } from "./common.js";
 import { validateCredentialAndResolveRegion } from "./credential-validation.js";
 import { deleteProfileCredential, resolveCliCredentials, writeProfileCredential } from "./credentials.js";
-import { consoleUrl, LoginDeniedError, startLoginSession } from "./login.js";
+import { checkGrantBaseUrl, consoleUrl, hasLocalBrowser, LoginDeniedError, readLoginCodes, startLoginSession } from "./login.js";
 import { deleteProfile, loadProfiles, saveProfiles } from "./profiles.js";
 import { createUi } from "./ui.js";
 import { completionScript } from "./completion.js";
@@ -215,8 +215,12 @@ console creates an API key named "CLI on <hostname>" and hands it back to this
 command, which saves it as a profile (named after its region unless you pass
 --profile) and makes that profile the default.
 
-Without a browser on this machine (CI, a remote shell), create a key in the
-console and run 'archil profile create', or set ARCHIL_API_KEY and ARCHIL_REGION.
+On a remote machine (over SSH, in a sandbox or a container), open the printed
+link in a browser on your own computer. After you approve, the page shows a
+sign-in code; paste it into this terminal and press Enter.
+
+In CI, create a key in the console and run 'archil profile create', or set
+ARCHIL_API_KEY and ARCHIL_REGION.
 `)
     .action(async (options: { browser: boolean }) => {
       const global = program.opts<CliGlobalOptions>();
@@ -224,19 +228,46 @@ console and run 'archil profile create', or set ARCHIL_API_KEY and ARCHIL_REGION
       const cancel = () => session.close();
       signals.once("SIGINT", cancel);
       try {
-        if (options.browser) {
+        if (options.browser && (dependencies.hasLocalBrowser ?? hasLocalBrowser)()) {
           (dependencies.openUrl ?? openInBrowser)(session.url);
           ui.info("Opened the Archil console in your browser to approve this sign-in.");
           ui.details([["Link", style.dim(session.url)]]);
+          ui.blank();
+          stderr.write(`  ${style.dim("Browser on another computer? Open the link there, then paste the code it shows here.")}\n\n`);
         } else {
-          ui.info("Open this link in a browser on this machine to approve the sign-in:");
+          ui.info("Open this link in a browser to approve the sign-in:");
           stderr.write(`\n  ${style.cyan(style.underline(session.url))}\n\n`);
+          stderr.write(`  ${style.dim("If the browser is on another computer, the page shows a sign-in code after you")}\n`);
+          stderr.write(`  ${style.dim("approve. Paste it here and press Enter.")}\n\n`);
         }
-        const grant = await ui.step("Waiting for approval in the browser", () => session.grant, "Approved in the browser")
+        const waiting = "Waiting for approval in the browser";
+        let pasted = false;
+        const grant = await ui.step(waiting, ({ update }) => {
+          // The browser's POST and a pasted code race; whichever arrives first
+          // settles the grant, and that stops the other.
+          const stop = readLoginCodes(dependencies.stdin ?? process.stdin, {
+            submit: (code) => {
+              session.redeem(code);
+              pasted = true;
+            },
+            rejected: (message) => {
+              if (ui.interactive) stderr.write("\r\x1b[2K");
+              ui.warn(message);
+              update(waiting);
+            },
+            typing: (length) => update(length > 0 ? "Press Enter to sign in with the pasted code" : waiting),
+            cancel: () => {
+              update(waiting);
+              cancel();
+            },
+          });
+          return session.grant.finally(stop);
+        }, () => pasted ? "Approved with the pasted code" : "Approved in the browser")
           .catch((error: unknown) => {
             if (error instanceof LoginDeniedError) throw new Error("Sign-in was cancelled in the browser; nothing was saved");
             throw error;
           });
+        checkGrantBaseUrl(grant.baseUrl, global.baseUrl);
         const region = await ui.step("Checking the new key", () =>
           validate({ apiKey: grant.apiKey, region: grant.region, baseUrl: grant.baseUrl }), "Key works");
 
