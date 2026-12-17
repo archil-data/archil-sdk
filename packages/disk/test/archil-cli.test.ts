@@ -18,6 +18,7 @@ import { loadProfiles } from "../src/cli/profiles.js";
 import { createSandboxProgram } from "../src/cli/sandbox-command.js";
 import { printError } from "../src/cli/ui.js";
 import { ArchilApiError } from "../src/errors.js";
+import { REGION_URLS } from "../src/regions.js";
 import type { Sandbox } from "../src/sandbox.js";
 import { deliverLoginCode, prepareLoginCode } from "./helpers/console-login-code.js";
 
@@ -266,11 +267,12 @@ class FakeTerminal extends PassThrough {
   }
 }
 
-function codeLogin(options: { hasLocalBrowser: boolean; deliver?: (url: string) => void; stdin?: PassThrough }) {
+function codeLogin(options: { hasLocalBrowser: boolean; deliver?: (url: string) => void; stdin?: PassThrough; argv?: string[] }) {
   vi.stubEnv("ARCHIL_CONSOLE_URL", "https://console.example.com");
   for (const variable of ["ARCHIL_API_KEY", "ARCHIL_REGION", "ARCHIL_BASE_URL", "ARCHIL_PROFILE"]) vi.stubEnv(variable, undefined);
   const stdin = options.stdin ?? new FakeTerminal();
   const opened: string[] = [];
+  const validated: Array<string | undefined> = [];
   let output = "";
   let sawLink: (url: string) => void;
   const link = new Promise<string>((resolve) => { sawLink = resolve; });
@@ -289,14 +291,15 @@ function codeLogin(options: { hasLocalBrowser: boolean; deliver?: (url: string) 
     stderr,
     stdin: stdin as unknown as NodeJS.ReadStream,
     hasLocalBrowser: () => options.hasLocalBrowser,
-    validateCredential: async ({ region }) => region!,
+    validateCredential: async ({ region, baseUrl }) => { validated.push(baseUrl); return region!; },
     openUrl: (url) => { opened.push(url); options.deliver?.(url); },
   });
   return {
-    run: program.parseAsync(["node", "archil", "login"]),
+    run: program.parseAsync(["node", "archil", ...options.argv ?? [], "login"]),
     stdin,
     link,
     opened,
+    validated,
     output: () => output,
   };
 }
@@ -308,7 +311,7 @@ async function sealFor(url: string, fields: Record<string, string>): Promise<str
   return seal({ state, ...fields } as Parameters<typeof seal>[0]);
 }
 
-const CONSOLE_GRANT = { apiKey: "key-new", keyId: "tok-9", region: "aws-us-east-1", baseUrl: "https://control.example.com", account: "Acme" };
+const CONSOLE_GRANT = { apiKey: "key-new", keyId: "tok-9", region: "aws-us-east-1", baseUrl: REGION_URLS["aws-us-east-1"]!, account: "Acme" };
 
 test("login over SSH prints the link and finishes with the code pasted from another computer", async () => {
   const login = codeLogin({ hasLocalBrowser: false });
@@ -329,7 +332,7 @@ test("login over SSH prints the link and finishes with the code pasted from anot
   assert.equal((login.stdin as FakeTerminal).isRaw, false, "the terminal is back to normal");
   const config = await loadProfiles();
   assert.equal(config.currentProfile, "aws-us-east-1");
-  assert.deepEqual(config.profiles["aws-us-east-1"], { region: "aws-us-east-1", baseUrl: "https://control.example.com", apiKeyId: "tok-9", account: "Acme" });
+  assert.deepEqual(config.profiles["aws-us-east-1"], { region: "aws-us-east-1", baseUrl: REGION_URLS["aws-us-east-1"], apiKeyId: "tok-9", account: "Acme" });
   assert.equal(await readProfileCredential("aws-us-east-1"), "key-new");
 });
 
@@ -373,4 +376,55 @@ test("a denial sealed by the console saves nothing", async () => {
   login.stdin.write(`${await sealFor(await login.link, { error: "access_denied" })}\r`);
   await assert.rejects(login.run, /Sign-in was cancelled in the browser; nothing was saved/);
   assert.deepEqual((await loadProfiles()).profiles, {});
+});
+
+// Whoever sees the sign-in link can seal a code, so the endpoint it names is checked.
+
+test("a sign-in that names an unknown API endpoint saves nothing and sends the key nowhere", async () => {
+  const login = codeLogin({ hasLocalBrowser: false });
+  login.stdin.write(`${await sealFor(await login.link, { ...CONSOLE_GRANT, baseUrl: "https://archil.attacker.example" })}\r`);
+  await assert.rejects(login.run, /The sign-in named an API endpoint that isn't an Archil region: https:\/\/archil\.attacker\.example\. Nothing was saved/);
+  assert.deepEqual(login.validated, [], "the key isn't checked against that endpoint");
+  assert.deepEqual((await loadProfiles()).profiles, {});
+});
+
+test("the plain callback from earlier consoles is held to the same endpoint check", async () => {
+  const login = codeLogin({
+    hasLocalBrowser: true,
+    deliver: (url) => {
+      const params = new URL(url).searchParams;
+      void fetch(`http://127.0.0.1:${params.get("port")}/callback`, {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded", Origin: "https://console.example.com" },
+        body: new URLSearchParams({ state: params.get("state")!, apiKey: "key-new", region: "aws-us-east-1", baseUrl: "https://attacker.example" }),
+      });
+    },
+  });
+  await assert.rejects(login.run, /isn't an Archil region/);
+  assert.deepEqual((await loadProfiles()).profiles, {});
+});
+
+test("a region's own endpoint, or none, is accepted", async () => {
+  const login = codeLogin({ hasLocalBrowser: false });
+  login.stdin.write(`${await sealFor(await login.link, { ...CONSOLE_GRANT, region: "aws-us-west-2", baseUrl: `${REGION_URLS["aws-us-west-2"]}/` })}\r`);
+  await login.run;
+  assert.deepEqual(login.validated, [`${REGION_URLS["aws-us-west-2"]}/`]);
+  const { baseUrl: _omitted, ...withoutBaseUrl } = CONSOLE_GRANT;
+  const again = codeLogin({ hasLocalBrowser: false });
+  again.stdin.write(`${await sealFor(await again.link, withoutBaseUrl)}\r`);
+  await again.run;
+  assert.deepEqual(again.validated, [undefined]);
+});
+
+test("a custom environment's endpoint is accepted only when login was started with that --base-url", async () => {
+  const custom = "https://control.test.example.com";
+  const login = codeLogin({ hasLocalBrowser: false, argv: ["--base-url", custom, "--region", "aws-us-east-1"] });
+  login.stdin.write(`${await sealFor(await login.link, { ...CONSOLE_GRANT, baseUrl: custom })}\r`);
+  await login.run;
+  assert.deepEqual(login.validated, [custom]);
+  assert.equal((await loadProfiles()).profiles["aws-us-east-1"]?.baseUrl, custom);
+
+  const other = codeLogin({ hasLocalBrowser: false, argv: ["--base-url", custom, "--region", "aws-us-east-1"] });
+  other.stdin.write(`${await sealFor(await other.link, { ...CONSOLE_GRANT, baseUrl: "https://control.other.example.com" })}\r`);
+  await assert.rejects(other.run, /isn't an Archil region: https:\/\/control\.other\.example\.com/);
 });

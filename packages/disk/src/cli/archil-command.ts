@@ -15,7 +15,7 @@ import { Command } from "./command.js";
 import { addGlobalOptions, addProfileCommands, type CliGlobalOptions } from "./common.js";
 import { validateCredentialAndResolveRegion } from "./credential-validation.js";
 import { deleteProfileCredential, resolveCliCredentials, writeProfileCredential } from "./credentials.js";
-import { consoleUrl, hasLocalBrowser, LoginDeniedError, readLoginCodes, startLoginSession } from "./login.js";
+import { checkGrantBaseUrl, consoleUrl, hasLocalBrowser, LoginDeniedError, readLoginCodes, startLoginSession } from "./login.js";
 import { deleteProfile, loadProfiles, saveProfiles } from "./profiles.js";
 import { createUi } from "./ui.js";
 import { completionScript } from "./completion.js";
@@ -267,6 +267,7 @@ ARCHIL_API_KEY and ARCHIL_REGION.
             if (error instanceof LoginDeniedError) throw new Error("Sign-in was cancelled in the browser; nothing was saved");
             throw error;
           });
+        checkGrantBaseUrl(grant.baseUrl, global.baseUrl);
         const region = await ui.step("Checking the new key", () =>
           validate({ apiKey: grant.apiKey, region: grant.region, baseUrl: grant.baseUrl }), "Key works");
 

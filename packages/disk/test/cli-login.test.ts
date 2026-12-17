@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { PassThrough } from "node:stream";
 import { test } from "vitest";
+import { REGION_URLS } from "../src/regions.js";
 import {
+  checkGrantBaseUrl,
   hasLocalBrowser,
   InvalidLoginCodeError,
   LOGIN_CODE_PREFIX,
@@ -405,4 +407,23 @@ test("a browser opens only where the user can see it", () => {
   assert.equal(hasLocalBrowser({}, "linux"), false);
   assert.equal(hasLocalBrowser({ DISPLAY: ":0" }, "linux"), true);
   assert.equal(hasLocalBrowser({ WAYLAND_DISPLAY: "wayland-0" }, "freebsd"), true);
+});
+
+test("a sign-in's API endpoint must be absent, an Archil region's, or the --base-url given", () => {
+  assert.equal(checkGrantBaseUrl(undefined, undefined), undefined);
+  assert.equal(checkGrantBaseUrl("", undefined), undefined);
+  for (const url of Object.values(REGION_URLS)) {
+    assert.equal(checkGrantBaseUrl(url, undefined), url);
+    assert.equal(checkGrantBaseUrl(`${url}/`, undefined), `${url}/`);
+  }
+  assert.equal(checkGrantBaseUrl("https://control.test.example.com/", "https://control.test.example.com"), "https://control.test.example.com/");
+  for (const url of [
+    "https://attacker.example",
+    "http://control.green.us-east-1.aws.prod.archil.com",
+    "https://control.green.us-east-1.aws.prod.archil.com.attacker.example",
+    "https://control.green.us-east-1.aws.prod.archil.com/../x",
+  ]) {
+    assert.throws(() => checkGrantBaseUrl(url, undefined), /isn't an Archil region/, url);
+  }
+  assert.throws(() => checkGrantBaseUrl("https://attacker.example", "https://control.test.example.com"), /Nothing was saved/);
 });

@@ -17,6 +17,7 @@
 import { createDecipheriv, createECDH, hkdfSync, randomBytes, timingSafeEqual, type ECDH } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { hostname } from "node:os";
+import { REGION_URLS } from "../regions.js";
 
 export const DEFAULT_CONSOLE_URL = "https://console.archil.com";
 /** Every sign-in code starts with this; it also names the key derivation. */
@@ -73,6 +74,23 @@ export function hasLocalBrowser(env: NodeJS.ProcessEnv = process.env, platform: 
   if (env.SSH_CONNECTION || env.SSH_TTY) return false;
   if (platform === "darwin" || platform === "win32") return true;
   return Boolean(env.DISPLAY || env.WAYLAND_DISPLAY);
+}
+
+/**
+ * Checks the API endpoint a sign-in names before anything is sent to it or
+ * saved. Whoever can see the sign-in link (its state and public key) can seal
+ * a code this login accepts, so the endpoint can't be taken on trust: a forged
+ * one would send every later command, with the key, elsewhere. Accept no
+ * endpoint (the region finds it), an Archil region's endpoint, or the
+ * --base-url this login was started with. Returns the endpoint to save.
+ */
+export function checkGrantBaseUrl(granted: string | undefined, requested: string | undefined): string | undefined {
+  if (!granted) return undefined;
+  const normalize = (url: string) => url.replace(/\/+$/, "");
+  const url = normalize(granted);
+  if (requested !== undefined && normalize(requested) === url) return granted;
+  if (Object.values(REGION_URLS).some((known) => normalize(known) === url)) return granted;
+  throw new Error(`The sign-in named an API endpoint that isn't an Archil region: ${granted}. Nothing was saved. Sign in again with the link this command prints; for a custom environment, pass its URL with --base-url.`);
 }
 
 /**
