@@ -175,6 +175,22 @@ async def test_concurrent_and_sequential_processes_share_one_connection_until_it
 
 
 @pytest.mark.asyncio
+async def test_a_new_command_skips_an_expired_socket_even_if_its_idle_timer_is_late(runtime, monkeypatch):
+    async def connect():
+        return RuntimeSocket("wss://runtime.example/connect", ["archil.connect.v2"])
+
+    connection = connection_module.ProcessConnection(connect)
+    first = await connection.open()
+    first.finish()
+    loop = asyncio.get_running_loop()
+    now = loop.time
+    monkeypatch.setattr(loop, "time", lambda: now() + 4.9)
+    await connection.open()
+    assert len(RuntimeSocket.instances) == 2
+    connection.disconnect()
+
+
+@pytest.mark.asyncio
 async def test_an_error_fetching_the_connection_endpoint_reaches_the_caller(archil, router, runtime):
     sandbox = await archil.sandboxes.get.aio("sbx-1")
     router.set(lambda request: error_envelope(403, "You are no longer a member of this organization"))

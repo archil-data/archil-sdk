@@ -138,7 +138,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-test("concurrent and sequential processes reuse one authorized binary connection, which closes after five idle seconds", async () => {
+test("concurrent and sequential processes reuse one authorized binary connection, which closes after four idle seconds", async () => {
   vi.useFakeTimers();
   const { processes, sandbox, post } = setup();
   const [first, second] = await Promise.all([
@@ -158,6 +158,8 @@ test("concurrent and sequential processes reuse one authorized binary connection
       [2, "windowUpdate"],
     ],
   );
+  await vi.advanceTimersByTimeAsync(6000);
+  assert.equal(socket.readyState, RuntimeSocket.OPEN);
   socket.emit(2, {
     case: "stdout",
     value: { data: new Uint8Array([0, 255, 65]), offset: 0n },
@@ -170,7 +172,7 @@ test("concurrent and sequential processes reuse one authorized binary connection
   socket.exit(3);
   await third.wait();
   assert.equal(post.mock.calls.length, 1);
-  await vi.advanceTimersByTimeAsync(4999);
+  await vi.advanceTimersByTimeAsync(3999);
   assert.equal(socket.readyState, 1);
   await vi.advanceTimersByTimeAsync(1);
   assert.equal(socket.readyState, 3);
@@ -179,6 +181,23 @@ test("concurrent and sequential processes reuse one authorized binary connection
   RuntimeSocket.instances[1].exit(1);
   await fourth.wait();
   await processes.disconnect();
+});
+
+test("a new command skips an expired socket even if its idle timer is late", async () => {
+  let now = 0;
+  vi.stubGlobal("performance", { now: () => now });
+  const { sandbox, post } = setup();
+  const first = await sandbox.run("one");
+  const socket = RuntimeSocket.instances[0];
+  socket.exit(1);
+  await first.wait();
+
+  now += 4900;
+  const second = await sandbox.run("two");
+  assert.equal(post.mock.calls.length, 2);
+  assert.equal(socket.sent.filter((frame) => frame.body.case === "start").length, 1);
+  RuntimeSocket.instances[1].exit(1);
+  await second.wait();
 });
 
 test("a process started after a lifecycle change opens a fresh connection", async () => {
