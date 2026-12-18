@@ -12,7 +12,7 @@
     "execMaxChannels": 32,
     "execStreamPath": "/api/exec/stream",
     "execMountRoot": "/mnt/archil",
-    "idleMs": 5000,
+    "idleMs": 4000,
     "maxBufferedWrite": 262144,
     "receiveWindow": 8388608,
     "defaultTerminalCols": 80,

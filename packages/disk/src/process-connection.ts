@@ -118,7 +118,7 @@ export class ProcessConnection {
 
   async open(): Promise<ChannelCore> {
     for (;;) {
-      if (this.binary?.core.canOpen) return this.binary.core.open();
+      if (this.binary?.canOpen) return this.binary.core.open();
       if (!this.opening) {
         const opening = this.connect().finally(() => {
           if (this.opening === opening) this.opening = undefined;
@@ -128,7 +128,7 @@ export class ProcessConnection {
       // Callers that waited on the same connect may have filled it, or it
       // may have drained meanwhile; those that find no room open another.
       const binary = await this.opening;
-      if (binary.core.canOpen) return binary.core.open();
+      if (binary.canOpen) return binary.core.open();
     }
   }
 
@@ -167,6 +167,7 @@ export class ProcessConnection {
 class BinaryConnection implements ConnectionHost {
   readonly core: ConnectionCore;
   private idle?: ReturnType<typeof setTimeout>;
+  private idleDeadline = Infinity;
   private polling = false;
 
   constructor(
@@ -181,6 +182,11 @@ class BinaryConnection implements ConnectionHost {
     });
     socket.addEventListener("close", () => this.core.close(connectionError(messages.closedBeforeExit)), { once: true });
     socket.addEventListener("error", () => this.core.close(connectionError(messages.connectionFailed)), { once: true });
+  }
+
+  get canOpen(): boolean {
+    // The event loop may run a new command before an overdue idle timer.
+    return this.core.canOpen && performance.now() < this.idleDeadline;
   }
 
   send(frame: Parameters<ConnectionHost["send"]>[0]): void {
@@ -215,12 +221,14 @@ class BinaryConnection implements ConnectionHost {
 
   startIdleTimer(): void {
     this.cancelIdleTimer();
+    this.idleDeadline = performance.now() + IDLE_MS;
     this.idle = setTimeout(() => this.core.idleExpired(), IDLE_MS);
   }
 
   cancelIdleTimer(): void {
     clearTimeout(this.idle);
     this.idle = undefined;
+    this.idleDeadline = Infinity;
   }
 
   closed(): void {

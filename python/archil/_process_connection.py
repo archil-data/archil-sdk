@@ -79,7 +79,7 @@ class ProcessConnection:
 
     async def open(self) -> ChannelCore:
         while True:
-            if self._binary is not None and self._binary.core.can_open:
+            if self._binary is not None and self._binary.can_open:
                 return self._binary.core.open()
             if self._opening is None:
                 opening = asyncio.ensure_future(self._connect())
@@ -95,7 +95,7 @@ class ProcessConnection:
             # Callers that waited on the same connect may have filled it, or it
             # may have drained meanwhile; those that find no room open another.
             binary = await asyncio.shield(self._opening)
-            if binary.core.can_open:
+            if binary.can_open:
                 return binary.core.open()
 
     async def _connect(self) -> _BinaryConnection:
@@ -140,6 +140,11 @@ class _BinaryConnection:
         self._closing: Optional[asyncio.Task[None]] = None
         self.core = ConnectionCore(self, max_channels)
         self._reader = self._loop.create_task(self._read())
+
+    @property
+    def can_open(self) -> bool:
+        # The event loop may run a new command before an overdue idle timer.
+        return self.core.can_open and (self._idle is None or self._loop.time() < self._idle.when())
 
     async def _read(self) -> None:
         reason: BaseException = connection_error(messages.closed_before_exit)
